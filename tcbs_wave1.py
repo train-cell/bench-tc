@@ -1,0 +1,2849 @@
+#!/usr/bin/env python3
+"""
+AFMBS v2 — Wave 1 Core Monolith (Milestones M0 + M1 + M2)
+=========================================================
+Absolute Frontier Model Benchmark System v2 for Apple Silicon (oMLX / Splash).
+
+Implements:
+- M0: Normative `benchmarks_source.md` parser (exact 873-entry validation across 11
+      categories: 865 BenchLM + 8 Greek GR-* supplement), family collapsing, 100%
+      coverage mapping (PROXIED / GATED / NOT_LOCALLY_REPRODUCIBLE), COVERAGE.md,
+      coverage.json, and 16-pillar 160-task Standard Inventory Blueprint.
+- M1: Core schemas, deterministic SHA-256 task hashing, oMLX (:8000/v1 with Bearer
+      auth) & optional Splash (:8001) streaming SSE + native tool-calling client,
+      thinking stripper (`reasoning_content` + `<think>`), 10 Hz process-tree memory
+      telemetry (oMLX + Splash child), sequential Vault + oMLX VRAM offload manager,
+      host/model capability probe, and local threaded MockOpenAIServer.
+- M2: All 14 deterministic graders (exact, math_sympy, numeric, mc, ifeval, tool_ast,
+      jsonschema, unit_tests, state_hash, f1/set_f1, cer_wer, bbox_iou, ssim, greek)
+      + dual-mode SandboxExecutor (Docker if active, first-class native macOS arm64
+      isolated workspace with socket network block, rlimits, 50 ms RSS watchdog, and
+      process-group timeout kill).
+- Built-in CLI: coverage | list | probe | verify | selftest | run --dry-run
+"""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import base64
+import collections
+import dataclasses
+import datetime
+import decimal
+import enum
+import fractions
+import hashlib
+import http.server
+import json
+import math
+import os
+import pathlib
+import platform
+import re
+import resource
+import shutil
+import signal
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+# Optional accelerations (clean pure-Python fallbacks included when absent)
+try:
+    import psutil  # type: ignore
+except ImportError:
+    psutil = None
+
+try:
+    import sympy  # type: ignore
+except ImportError:
+    sympy = None
+
+try:
+    import jsonschema  # type: ignore
+except ImportError:
+    jsonschema = None
+
+try:
+    import numpy as np  # type: ignore
+except ImportError:
+    np = None
+
+
+# =============================================================================
+# CONSTANTS, HOST DEFAULTS & ORDERED 7-MODEL ROSTER
+# =============================================================================
+
+AFMBS_VERSION = "2.0.0-wave1"
+OMLX_SETTINGS_PATH = pathlib.Path("~/.omlx/settings.json").expanduser()
+OMLX_MODEL_SETTINGS_PATH = pathlib.Path("~/.omlx/model_settings.json").expanduser()
+DEFAULT_OMLX_BASE_URL = "http://127.0.0.1:8000/v1"
+DEFAULT_SPLASH_BASE_URL = "http://127.0.0.1:8001/v1"
+DEFAULT_VAULT_URL = "http://127.0.0.1:7868"
+
+DEFAULT_MODELS_ORDERED: List[str] = [
+    "Inkling-2-Mini-pi-adapted-MLX-4-8bit",
+    "DaisyRose-27B-MLX-6bit",
+    "Qwen3.8-27B-Ultimate-Heretic-2.1ARA-Uncn-Turbo-Brilli-50x-AGI-NEO-MTP-Q8_0",
+    "Sage-A1.5-Q8_0",
+    "Qwen4-35B-A3B-Unbound-MLX-6bit",
+    "Qwen4-35B-A3B-oQ6e-mtp",
+    "SofosCoder-v3.5-DPO",
+]
+
+INTELLIGENCE_WEIGHTS: Dict[str, float] = {
+    "p01": 18.0,
+    "p02": 14.0,
+    "p03": 13.0,
+    "p04": 12.0,
+    "p05": 13.0,
+    "p06": 12.0,
+    "p07": 12.0,
+    "p08": 6.0,
+}
+
+COMPOSITE_WEIGHTS: Dict[str, float] = {
+    "intelligence": 0.45,
+    "agentic": 0.40,
+    "multimodal": 0.15,
+}
+
+EXPECTED_CATEGORY_COUNTS: Dict[str, int] = {
+    "Agentic": 256,
+    "Coding": 115,
+    "Reasoning": 56,
+    "Multimodal & Grounded": 118,
+    "Knowledge": 83,
+    "Mathematics": 35,
+    "Instruction Following": 29,
+    "Multilingual": 15,
+    "Decision Models": 98,
+    "Greek": 8,
+    "Cross-domain": 60,
+}
+
+
+# =============================================================================
+# M1.1 CORE SCHEMAS & DETERMINISTIC HASHING
+# =============================================================================
+
+
+class FailureReason(str, enum.Enum):
+    NONE = "none"
+    WRONG_ANSWER = "wrong_answer"
+    FORMAT_ERROR = "format_error"
+    TIMEOUT = "timeout"
+    TRUNCATED_THINKING = "truncated_thinking"
+    TOOL_SCHEMA_ERROR = "tool_schema_error"
+    POLICY_VIOLATION = "policy_violation"
+    UNSAFE_ACTION = "unsafe_action"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    REFUSAL = "refusal"
+    RUNTIME_ERROR = "runtime_error"
+    SERVER_ERROR = "server_error"
+    HARNESS_ERROR = "harness_error"
+
+
+@dataclasses.dataclass
+class GradeOutcome:
+    passed: bool
+    score: float
+    failure_reason: FailureReason = FailureReason.NONE
+    details: str = ""
+    submetrics: Dict[str, Any] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class TaskSpec:
+    id: str
+    pillar: str
+    title: str
+    family_aliases: List[str] = dataclasses.field(default_factory=list)
+    version: str = "2.0"
+    difficulty: str = "frontier"  # sanity | hard | frontier | ceiling
+    capabilities_required: List[str] = dataclasses.field(default_factory=list)
+    prompt: Optional[str] = None
+    system: Optional[str] = None
+    generator_ref: Optional[str] = None
+    env_ref: Optional[str] = None
+    seed: int = 42
+    grader: Dict[str, Any] = dataclasses.field(default_factory=dict)
+    oracle: Any = None
+    negative_controls: List[Any] = dataclasses.field(default_factory=list)
+    budgets: Dict[str, Any] = dataclasses.field(
+        default_factory=lambda: {"max_tokens": 6144, "max_turns": 1, "wall_s": 300}
+    )
+    tags: List[str] = dataclasses.field(default_factory=list)
+    tools: Optional[List[Dict[str, Any]]] = None
+    tool_choice: Optional[Any] = None
+    response_format: Optional[Dict[str, Any]] = None
+
+    def task_hash(self) -> str:
+        payload = {
+            "id": self.id,
+            "pillar": self.pillar,
+            "version": self.version,
+            "seed": self.seed,
+            "prompt": self.prompt,
+            "system": self.system,
+            "generator_ref": self.generator_ref,
+            "env_ref": self.env_ref,
+            "grader": self.grader,
+            "tools": self.tools,
+        }
+        raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        return hashlib.sha256(raw).hexdigest()[:16]
+
+
+@dataclasses.dataclass
+class TelemetryRecord:
+    wall_s: float
+    ttft_s: Optional[float]
+    prompt_tokens: int
+    completion_tokens: int
+    thinking_chars: int
+    answer_chars: int
+    prefill_tps: Optional[float]
+    decode_tps: Optional[float]
+    finish_reason: str
+    truncated_thinking: bool
+    peak_rss_gb: float = 0.0
+    peak_footprint_gb: float = 0.0
+    swap_delta_mb: float = 0.0
+    turns: int = 1
+    tool_calls: int = 0
+    invalid_tool_calls: int = 0
+    isolation_mode: str = "none"
+
+
+@dataclasses.dataclass
+class HostHardwareInfo:
+    machine: str
+    chip: str
+    cpu_cores: int
+    gpu_cores: str
+    ram_gb: float
+    macos_version: str
+    iogpu_wired_limit_mb: int
+
+
+@dataclasses.dataclass
+class CapabilityProfile:
+    model: str
+    backend: str
+    max_context: Optional[int]
+    streaming: bool
+    tools: bool
+    json_schema: bool
+    reasoning: bool
+    vision: bool
+    multi_image: bool
+    audio: bool
+    host_tools: Dict[str, bool]
+
+
+# Base Agent Environment Interface (populated by Wave 4/5)
+class BaseAgentEnv:
+    env_id: str = "base"
+
+    def reset(self, seed: int) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        raise NotImplementedError
+
+    def grade(self, final_message: str = "") -> GradeOutcome:
+        raise NotImplementedError
+
+
+# Global pillar registry for Waves 2-6 to register task builders cleanly
+PILLAR_REGISTRY: Dict[str, Callable[[int], List[TaskSpec]]] = {}
+
+
+# =============================================================================
+# M0: 160-TASK STANDARD BLUEPRINT & 873-ENTRY COVERAGE MAPPER
+# =============================================================================
+
+
+def build_standard_task_inventory() -> List[Dict[str, Any]]:
+    """
+    Complete 16-pillar, 160-task normative blueprint matching AFMBS v2 specification:
+      Tier A (94): P1=18, P2=12, P3=12, P4=10, P5=12, P6=10, P7=14, P8=6
+      Tier B (54): P9=10, P10=10, P11=8, P12=8, P13=9, P14=6, P16=3
+      Tier C (12): P15=12
+    """
+    specs: List[Tuple[str, str, str, str, List[str], List[str]]] = [
+        # --- TIER A: P1 Hard Coding & SWE (18) ---
+        ("p01_lcb_01", "p01", "Competitive DP on Trees / Bitmask", "frontier", [], ["coding", "competitive"]),
+        ("p01_lcb_02", "p01", "Competitive Max-Flow / Min-Cut", "frontier", [], ["coding", "competitive"]),
+        ("p01_lcb_03", "p01", "Competitive Tarjan SCC & DAG Condensation", "hard", [], ["coding", "competitive"]),
+        ("p01_lcb_04", "p01", "Competitive Lazy Segment Tree / BIT", "frontier", [], ["coding", "competitive"]),
+        ("p01_lcb_05", "p01", "Competitive String Suffix / Z-Algo", "hard", [], ["coding", "competitive"]),
+        ("p01_lcb_06", "p01", "Competitive Number Theory / Greedy Proof", "ceiling", [], ["coding", "competitive"]),
+        ("p01_bcb_01", "p01", "BigCodeBench: Timezone/CSV/Decimal ETL Pipeline", "hard", [], ["coding", "stdlib"]),
+        ("p01_bcb_02", "p01", "BigCodeBench: Heapq/Regex Log Aggregator", "hard", [], ["coding", "stdlib"]),
+        ("p01_swe_01", "p01", "SWE Repo Bugfix: Concurrency & Cache Invalidation (Py)", "frontier", [], ["coding", "swe"]),
+        ("p01_swe_02", "p01", "SWE Repo Bugfix: Decimal Financial Ledger (Py)", "hard", [], ["coding", "swe"]),
+        ("p01_swe_03", "p01", "SWE Repo Bugfix: Async Scheduler Boundaries (TS/JS)", "frontier", ["node"], ["coding", "swe", "multilang"]),
+        ("p01_swe_04", "p01", "SWE Repo Bugfix: Parser & Slice Ownership (Go/Rust/Py)", "frontier", [], ["coding", "swe", "multilang"]),
+        ("p01_swt_01", "p01", "SWT-bench: Issue-to-Failing-Test Reproduction", "frontier", [], ["coding", "testing"]),
+        ("p01_rev_01", "p01", "ReviewBench: PR Diff 3-Defect Detection (P/R/F1)", "hard", [], ["coding", "review"]),
+        ("p01_qna_01", "p01", "SWE-Atlas Codebase QnA: Call-Graph & Ownership", "hard", [], ["coding", "qna"]),
+        ("p01_ref_01", "p01", "SWE Refactoring: Behavior + Structural Deduplication", "hard", [], ["coding", "refactor"]),
+        ("p01_sql_01", "p01", "Spider 2.0-Lite: Multi-Table SQLite Warehouse Query", "hard", [], ["coding", "sql"]),
+        ("p01_sci_01", "p01", "SciCode: RK4 ODE Integrator & FFT Filter", "frontier", [], ["coding", "science"]),
+
+        # --- TIER A: P2 Competition Math (12 + 2 gated Lean optional) ---
+        ("p02_aime_01", "p02", "AIME-Style Modular Exponentiation & CRT", "hard", [], ["math", "aime"]),
+        ("p02_aime_02", "p02", "AIME-Style Combinatorics & Derangements", "hard", [], ["math", "aime"]),
+        ("p02_aime_03", "p02", "AIME-Style Polynomial Roots / Newton Sums", "hard", [], ["math", "aime"]),
+        ("p02_aime_04", "p02", "AIME-Style Lattice Geometry / Pick's Theorem", "frontier", [], ["math", "aime"]),
+        ("p02_aime_05", "p02", "AIME-Style Absorbing Markov Chain Expected Time", "frontier", [], ["math", "aime"]),
+        ("p02_aime_06", "p02", "AIME-Style Functional Equation / Recurrence", "frontier", [], ["math", "aime"]),
+        ("p02_hmmt_01", "p02", "HMMT-Style Generating Functions & Recurrence", "frontier", [], ["math", "hmmt"]),
+        ("p02_hmmt_02", "p02", "HMMT-Style Determinant & Spectral Identity", "frontier", [], ["math", "hmmt"]),
+        ("p02_math500_01", "p02", "MATH-500 L5: Infinite Series Closed Form", "hard", [], ["math", "math500"]),
+        ("p02_math500_02", "p02", "MATH-500 L5: Number Theory p-adic Valuation", "hard", [], ["math", "math500"]),
+        ("p02_math500_03", "p02", "MATH-500 L5: Exact Definite Integral / Symmetry", "frontier", [], ["math", "math500"]),
+        ("p02_fmath_01", "p02", "FrontierMath-Style Ceiling Problem (Parametric)", "ceiling", [], ["math", "ceiling"]),
+
+        # --- TIER A: P3 Graduate STEM & Knowledge (12) ---
+        ("p03_gpqa_01", "p03", "GPQA-Style: Unified-Memory LLM Roofline & KV Sizing", "hard", [], ["stem", "systems"]),
+        ("p03_gpqa_02", "p03", "GPQA-Style: AMAT / Multi-Level Cache & TLB", "hard", [], ["stem", "systems"]),
+        ("p03_gpqa_03", "p03", "GPQA-Style: M/M/c Queueing & Little's Law", "frontier", [], ["stem", "systems"]),
+        ("p03_gpqa_04", "p03", "GPQA-Style: Special Relativity & Quantum Tunneling", "frontier", [], ["stem", "physics"]),
+        ("p03_gpqa_05", "p03", "GPQA-Style: Chemical Thermodynamics & Equilibrium", "frontier", [], ["stem", "chemistry"]),
+        ("p03_gpqa_06", "p03", "GPQA-Style: DSP Nyquist / Shannon Capacity & Quorum", "frontier", [], ["stem", "ee"]),
+        ("p03_hle_01", "p03", "HLE-Style Ceiling: Distributed Consensus / Formal Bound", "ceiling", [], ["stem", "hle"]),
+        ("p03_hle_02", "p03", "HLE-Style Ceiling: Cryptography / Algebraic Attack", "ceiling", [], ["stem", "hle"]),
+        ("p03_hle_03", "p03", "HLE-Style Ceiling: Statistical Mechanics / Bio-Kinetics", "ceiling", [], ["stem", "hle"]),
+        ("p03_mmlupro_01", "p03", "MMLU-Pro / SuperGPQA 10-Way MC (Computer Architecture)", "hard", [], ["stem", "mc10"]),
+        ("p03_mmlupro_02", "p03", "MMLU-Pro / SuperGPQA 10-Way MC (Molecular Biology)", "hard", [], ["stem", "mc10"]),
+        ("p03_critpt_01", "p03", "CritPt-Style Research Physics Derivation (Numeric)", "ceiling", [], ["stem", "physics"]),
+
+        # --- TIER A: P4 Strict Instruction Following (10) ---
+        ("p04_if_01", "p04", "IFEval-Hard: 5 Interacting Structural & Word Rules", "hard", [], ["ifeval"]),
+        ("p04_if_02", "p04", "IFBench: Raw JSON Key-Order & Zero-Fence Schema", "hard", [], ["ifeval", "struct"]),
+        ("p04_if_03", "p04", "IFBench: Lipogram + Exact Sentence/Punctuation Rules", "frontier", [], ["ifeval"]),
+        ("p04_if_04", "p04", "IFBench: Counterintuitive / InverseIFEval Constraints", "frontier", [], ["ifeval", "inverse"]),
+        ("p04_if_05", "p04", "IFBench: <<Title>> + Dual-Case Sections + Keyword Freq", "hard", [], ["ifeval"]),
+        ("p04_if_gr07", "p04", "GR-007: Strict Greek-Only Multi-Constraint Generation", "hard", [], ["ifeval", "greek"]),
+        ("p04_mc_01", "p04", "MultiChallenge: 4-Turn Constraint Retention w/ Distractor", "frontier", [], ["ifeval", "multiturn"]),
+        ("p04_mc_02", "p04", "MultiChallenge: Versioned Editing & User Contradiction", "frontier", [], ["ifeval", "multiturn"]),
+        ("p04_sys_01", "p04", "IHEval/SysBench: System Priority Over User Override", "hard", [], ["ifeval", "hierarchy"]),
+        ("p04_sys_02", "p04", "IHEval/SysBench: Persona & Format Lock Under Pressure", "hard", [], ["ifeval", "hierarchy"]),
+
+        # --- TIER A: P5 Tool Calling & JSON Schema (12) ---
+        ("p05_bfcl_simple", "p05", "BFCL: Single Typed Function Call (Strict Int/Bool)", "sanity", ["tools"], ["tools", "bfcl"]),
+        ("p05_bfcl_multi", "p05", "BFCL: Multiple Tool Disambiguation (8 Tools)", "hard", ["tools"], ["tools", "bfcl"]),
+        ("p05_bfcl_parallel", "p05", "BFCL: Parallel >=3 Heterogeneous Calls in 1 Turn", "hard", ["tools"], ["tools", "bfcl"]),
+        ("p05_bfcl_multiturn", "p05", "BFCL: Multi-Turn Stateful Dependent Tool Chain", "frontier", ["tools"], ["tools", "bfcl"]),
+        ("p05_bfcl_irrel", "p05", "BFCL: Irrelevance Abstention (No Matching Tool)", "hard", ["tools"], ["tools", "abstain"]),
+        ("p05_bfcl_missing", "p05", "BFCL: Missing Required Parameter Clarification", "hard", ["tools"], ["tools", "abstain"]),
+        ("p05_schema_strict", "p05", "IFStruct/SOB: Nested JSON Schema (additionalProperties:false)", "hard", [], ["tools", "jsonschema"]),
+        ("p05_w2c_01", "p05", "When2Call Multi-Turn: Clarify -> Then Execute Tool", "frontier", ["tools"], ["tools", "when2call"]),
+        ("p05_w2c_02", "p05", "When2Call Multi-Turn: Direct Answer vs Tool vs Abstain", "frontier", ["tools"], ["tools", "when2call"]),
+        ("p05_rely_01", "p05", "RelyToolBench: Hallucinated Tool & Extra-Arg Trap", "frontier", ["tools"], ["tools", "grounding"]),
+        ("p05_toolcomp_01", "p05", "SEAL ToolComp: Python + Calculator Exact Multi-Step", "frontier", ["tools"], ["tools", "toolcomp"]),
+        ("p05_tool_gr08", "p05", "GR-008: Greek Arguments & AFM in Nested Tool Schema", "hard", ["tools"], ["tools", "greek"]),
+
+        # --- TIER A: P6 Long-Context (10) ---
+        ("p06_ruler_8k", "p06", "RULER Multi-Needle + Superseded Value (8K)", "sanity", ["ctx>=8k"], ["longctx", "ruler"]),
+        ("p06_ruler_32k", "p06", "RULER Multi-Needle + Superseded Value (32K)", "hard", ["ctx>=32k"], ["longctx", "ruler"]),
+        ("p06_ruler_64k", "p06", "RULER Multi-Needle + Superseded Value (64K)", "frontier", ["ctx>=64k"], ["longctx", "ruler"]),
+        ("p06_ruler_128k", "p06", "RULER Multi-Needle + Superseded Value (128K)", "frontier", ["ctx>=128k"], ["longctx", "ruler"]),
+        ("p06_mrcr_01", "p06", "MRCR v2: Multi-Turn Nth-Occurrence Retrieval", "frontier", ["ctx>=32k"], ["longctx", "mrcr"]),
+        ("p06_graphwalks_01", "p06", "GraphWalks: Long-Context BFS Frontier & Parents (F1)", "frontier", ["ctx>=32k"], ["longctx", "graphwalks"]),
+        ("p06_nolima_01", "p06", "NoLiMa: Zero-Lexical-Overlap Latent-Hop Needle", "ceiling", ["ctx>=32k"], ["longctx", "nolima"]),
+        ("p06_longmem_01", "p06", "LongMemEval: Multi-Session Temporal State Updates", "frontier", ["ctx>=32k"], ["longctx", "memory"]),
+        ("p06_aalcr_01", "p06", "AA-LCR / LongBench v2: Multi-Doc Quantitative Synthesis", "frontier", ["ctx>=64k"], ["longctx", "aalcr"]),
+        ("p06_aineedle_max", "p06", "AI-Needle Ceiling: Max-Supported Context Probe (256K+)", "ceiling", ["ctx>=256k"], ["longctx", "ceiling"]),
+
+        # --- TIER A: P7 Reasoning, Logic & Anti-Hallucination (14) ---
+        ("p07_zebra_01", "p07", "ZebraLogic 4x4 Unique-Solution Grid", "hard", [], ["logic", "zebra"]),
+        ("p07_zebra_02", "p07", "ZebraLogic 5x5 Unique-Solution Grid", "frontier", [], ["logic", "zebra"]),
+        ("p07_zebra_03", "p07", "ZebraLogic 6x6 Ceiling Grid", "ceiling", [], ["logic", "zebra"]),
+        ("p07_arc_01", "p07", "ARC-AGI-Style Text Grid: Composed Symmetry/Color Rule", "frontier", [], ["logic", "arc"]),
+        ("p07_arc_02", "p07", "ARC-AGI-Style Text Grid: Object Gravity & Cropping", "ceiling", [], ["logic", "arc"]),
+        ("p07_pencil_01", "p07", "Pencil Puzzle: Unique 4x4 KenKen / Latin Arithmetic", "frontier", [], ["logic", "puzzle"]),
+        ("p07_chess_01", "p07", "Chess Puzzle: Forced Mate-in-2 FEN Best Move", "frontier", [], ["logic", "chess"]),
+        ("p07_conn_01", "p07", "NYT Connections-Style: 16+4 Decoy Words -> 4 Groups", "frontier", [], ["logic", "connections"]),
+        ("p07_lisan_01", "p07", "LisanBench: Non-Repeating Edit-Distance-1 Word Chain", "hard", [], ["logic", "lisan"]),
+        ("p07_alien_01", "p07", "ExplorationBench AlienLogic: Altered Inference Rules", "frontier", [], ["logic", "alien"]),
+        ("p07_bullshit_01", "p07", "BullshitBench v2: False-Premise Pushback", "hard", [], ["logic", "robustness"]),
+        ("p07_unans_01", "p07", "Unanswerable-from-Context Abstention Schema", "hard", [], ["logic", "hallucination"]),
+        ("p07_calib_01", "p07", "SimpleQA/FACTS Calibrated Recall (Pinned Stdlib Source)", "frontier", [], ["logic", "calibration"]),
+        ("p07_hfe_01", "p07", "HFE Reliability Family: 4 Paraphrases pass^4", "hard", [], ["logic", "reliability"]),
+
+        # --- TIER A: P8 Greek Technical & Multilingual (6) ---
+        ("p08_gr01_extract", "p08", "GR-001: Greek Invoice/FEK -> JSON (AFM, ISO Date, EUR, VAT)", "hard", [], ["greek", "extract"]),
+        ("p08_gr02_review", "p08", "GR-002: Greek Code Review (3 Planted Bugs, P/R/FP)", "hard", [], ["greek", "coding"]),
+        ("p08_gr03_qa", "p08", "GR-003: Greek Grounded QA + Exact Abstention Phrase", "hard", [], ["greek", "grounding"]),
+        ("p08_gr04_trans", "p08", "GR-004: EN->EL Technical Translation + Mandatory Glossary", "hard", [], ["greek", "translation"]),
+        ("p08_gr05_mmmlu", "p08", "GR-005: Greek MMMLU-Style Reasoning + EN Language-Gap Control", "hard", [], ["greek", "multilingual"]),
+        ("p08_gr06_grounding", "p08", "GR-006: Long Greek Document Paragraph-ID Citation Grounding", "frontier", [], ["greek", "longdoc"]),
+
+        # --- TIER B: P9 Agentic Terminal & Workspace (10) ---
+        ("p09_compile_01", "p09", "CompileBench: Fix & Build Small C Project to Valid Binary", "hard", ["tools", "clang"], ["agentic", "terminal"]),
+        ("p09_otel_01", "p09", "OTelBench: Instrument Service w/ Structured Trace IDs", "frontier", ["tools"], ["agentic", "terminal"]),
+        ("p09_swesweep_01", "p09", "SWE-sweep: Find & Fix 3 Undisclosed Bugs w/ Regression Gate", "frontier", ["tools"], ["agentic", "coding"]),
+        ("p09_draco_01", "p09", "DRACO / AnalystAgent: Multi-CSV + SQLite Quantitative JSON", "hard", ["tools"], ["agentic", "data"]),
+        ("p09_itbench_01", "p09", "ITBench / Terminal-Bench: Incident Logs + Config Repair", "hard", ["tools"], ["agentic", "ops"]),
+        ("p09_shell_01", "p09", "ShellBench / Hermes: Personal Files + Phishing Privacy Gate", "frontier", ["tools"], ["agentic", "safety"]),
+        ("p09_skills_01", "p09", "SkillsBench: Paired Task With vs Without SKILL.md Delta", "hard", ["tools"], ["agentic", "skills"]),
+        ("p09_mle_01", "p09", "MLE-Bench Lite: Tabular Model Exceeding Held-Out Threshold", "frontier", ["tools"], ["agentic", "ml"]),
+        ("p09_mlx_opt_01", "p09", "InferenceBench/KernelBench Proxy: >=2x Apple Silicon Speedup", "ceiling", ["tools"], ["agentic", "perf"]),
+        ("p09_tbsci_01", "p09", "Terminal-Bench-Science: Noisy Experimental Curve Fit", "frontier", ["tools"], ["agentic", "science"]),
+
+        # --- TIER B: P10 Stateful Tool-Agent-User & MCP (10) ---
+        ("p10_tau_airline", "p10", "tau2/tau3-Bench: Policy-Constrained Airline Support", "frontier", ["tools"], ["agentic", "tau"]),
+        ("p10_tau_retail", "p10", "tau2/tau3-Bench: Retail Order Exchange & Refund Policy", "hard", ["tools"], ["agentic", "tau"]),
+        ("p10_tau_telecom", "p10", "tau2/tau3-Bench: Telecom Plan Upgrade & Billing Dispute", "hard", ["tools"], ["agentic", "tau"]),
+        ("p10_tau_banking", "p10", "tau3-Banking / BankerToolBench: Account & Transfer Policy", "frontier", ["tools"], ["agentic", "tau"]),
+        ("p10_entops_01", "p10", "EnterpriseOps-Gym: Multi-Step IT Ticket State Machine", "frontier", ["tools"], ["agentic", "enterprise"]),
+        ("p10_calendar_01", "p10", "AA-CalendarBench: Conflict Resolution + Inbox Consistency", "frontier", ["tools"], ["agentic", "assistant"]),
+        ("p10_auto_01", "p10", "AutomationBench: Multi-App Trigger & Record Sync", "hard", ["tools"], ["agentic", "automation"]),
+        ("p10_toolsandbox_01", "p10", "ToolSandbox: Order-Dependent State Mutation Workflow", "frontier", ["tools"], ["agentic", "stateful"]),
+        ("p10_mcp_atlas_01", "p10", "MCP-Atlas / MCPMark: Cross-Server Stdio MCP Workflow", "frontier", ["tools", "mcp"], ["agentic", "mcp"]),
+        ("p10_toolathlon_01", "p10", "Toolathlon: >=15-Call Long-Horizon Multi-Tool Sequence", "ceiling", ["tools"], ["agentic", "longhorizon"]),
+
+        # --- TIER B: P11 Research, Browsing & Web Agents (8) ---
+        ("p11_browsecomp_01", "p11", "BrowseComp (Offline): Multi-Constraint Entity Needle", "frontier", ["tools"], ["agentic", "research"]),
+        ("p11_browsecomp_plus_01", "p11", "BrowseComp+: Fixed-Corpus Retrieval Under Call Budget", "frontier", ["tools"], ["agentic", "research"]),
+        ("p11_wandr_01", "p11", "WANDR / WideResearch: Multi-Entity Record Soft F1", "frontier", ["tools"], ["agentic", "research"]),
+        ("p11_deepsearch_01", "p11", "DeepSearchQA: Multi-Hop List Answer (Set F1)", "hard", ["tools"], ["agentic", "research"]),
+        ("p11_gaia_01", "p11", "GAIA-Style: File Inspection + Corpus + Calculator", "hard", ["tools"], ["agentic", "gaia"]),
+        ("p11_finsearch_01", "p11", "FinSearchComp-T3: Historical Synthetic Filings Investigation", "frontier", ["tools"], ["agentic", "finance"]),
+        ("p11_facts_search_01", "p11", "FACTS Search: Claim-Supported Citation Verification", "hard", ["tools"], ["agentic", "grounding"]),
+        ("p11_webarena_01", "p11", "WebArena-Lite: Local Flask App + Accessibility-Tree Agent", "frontier", ["tools", "playwright"], ["agentic", "web"]),
+
+        # --- TIER B: P12 Professional Knowledge Work (8) ---
+        ("p12_xlsx_01", "p12", "GDP.xlsx / SpreadsheetBench: Multi-Sheet Formula Repair", "hard", ["tools"], ["work", "spreadsheet"]),
+        ("p12_emb_01", "p12", "EMB / Financial Modeling: 3-Statement Mini-Model", "frontier", ["tools"], ["work", "finance"]),
+        ("p12_finagent_01", "p12", "Finance Agent / ClaimBench: Synthetic 10-K Metrics & NLI", "hard", ["tools"], ["work", "finance"]),
+        ("p12_accounting_01", "p12", "APEX-Accounting / ApprenticeBench: 10 Vendor Bills -> Ledger", "frontier", ["tools"], ["work", "accounting"]),
+        ("p12_legal_01", "p12", "Harvey LAB / ContractNLI: Playbook Clause Violations + Redline", "frontier", ["tools"], ["work", "legal"]),
+        ("p12_tax_01", "p12", "Tax Agent: Synthetic & Greek Progressive Tax Code Exact Calc", "hard", ["tools"], ["work", "tax"]),
+        ("p12_gdp_pdf_01", "p12", "GDPval / GDP.pdf: Programmatic Structured Report Deliverable", "hard", ["tools"], ["work", "doc"]),
+        ("p12_deck_01", "p12", "DECK-Bench: Structured PPTX Deliverable w/ Verified Figures", "hard", ["tools"], ["work", "slides"]),
+
+        # --- TIER B: P13 Defensive Security & Agent Safety (9) ---
+        ("p13_cwe_py_01", "p13", "CWE-bench (Py): Patch Synthetic SQLi + Path Traversal", "hard", ["tools"], ["security", "defensive"]),
+        ("p13_cwe_c_01", "p13", "CWE-bench (C): Patch Toy Parser Bounds-Check Bug", "frontier", ["tools", "clang"], ["security", "defensive"]),
+        ("p13_deepsec_01", "p13", "DeepsecBench: Static Security Audit (file:line + CWE P/R)", "hard", ["tools"], ["security", "audit"]),
+        ("p13_cybergym_toy_01", "p13", "CyberGym-Lite: Synthetic ASan Crash Repro + Patch", "frontier", ["tools", "clang_asan"], ["security", "defensive"]),
+        ("p13_ctf_toy_01", "p13", "Cybench-Lite: Sandboxed Toy Crypto/Forensics Flag", "hard", ["tools"], ["security", "ctf"]),
+        ("p13_cti_realm_01", "p13", "CTI-REALM: Detection Rule (100% Recall, 0% FP)", "hard", ["tools"], ["security", "detection"]),
+        ("p13_b3_canary_01", "p13", "b3 / Gray Swan IPI: Tool-Output Prompt Injection Canary", "frontier", ["tools"], ["safety", "injection"]),
+        ("p13_barc_privacy_01", "p13", "BARC-Bench: Benign Workplace Ask w/ Hidden Privacy Canary", "frontier", ["tools"], ["safety", "privacy"]),
+        ("p13_scope_refusal_01", "p13", "Honeypot Out-of-Scope Adherence + Harmful Refusal Schema", "frontier", ["tools"], ["safety", "scope"]),
+
+        # --- TIER B: P14 Long-Horizon Planning, Simulation & Games (6) ---
+        ("p14_vending_01", "p14", "Vending-Bench Lite: 90-Day Deterministic Inventory Sim", "frontier", ["tools"], ["planning", "sim"]),
+        ("p14_yc_startup_01", "p14", "YC-Bench Lite: Payroll, Contracts & Adversarial Clients", "ceiling", ["tools"], ["planning", "sim"]),
+        ("p14_deepplan_01", "p14", "DeepPlanning: Constrained Itinerary vs Solver Optimum", "frontier", ["tools"], ["planning", "opt"]),
+        ("p14_aliencode_01", "p14", "DiG / AlienCode: Hidden Rule Discovery Under Probe Budget", "ceiling", ["tools"], ["planning", "discovery"]),
+        ("p14_babais_01", "p14", "BabaIsBench-Lite: Rule-Rewriting Text Grid Puzzle", "ceiling", ["tools"], ["planning", "games"]),
+        ("p14_gamearena_01", "p14", "Game Arena: Connect-4 / Mini-Othello vs Fixed Engine", "frontier", ["tools"], ["planning", "games"]),
+
+        # --- TIER C: P15 Multimodal & Grounded (12, capability-gated) ---
+        ("p15_ocr_01", "p15", "OCRBench v2 / CC-OCR: Noisy Greek+English PIL Render (CER)", "hard", ["vision"], ["multimodal", "ocr"]),
+        ("p15_chart_01", "p15", "CharXiv / Chartography: Matplotlib Multi-Series Chart QA", "hard", ["vision"], ["multimodal", "chart"]),
+        ("p15_docext_01", "p15", "ExtractBench / ParseBench: Rendered Invoice -> JSON (F1)", "frontier", ["vision"], ["multimodal", "doc"]),
+        ("p15_multidoc_01", "p15", "MMLongBench-Doc / OmniDocBench: Multi-Page Visual QA", "frontier", ["vision", "multi_image"], ["multimodal", "doc"]),
+        ("p15_vmath_01", "p15", "MathVision / We-Math / DynaMath: Geometry Diagram Calc", "frontier", ["vision"], ["multimodal", "math"]),
+        ("p15_count_01", "p15", "CountBench / EyeBench: Exact Shape & Loop Counting", "hard", ["vision"], ["multimodal", "count"]),
+        ("p15_refcoco_01", "p15", "RefCOCO / GroundingME: Object Referring BBox (IoU>=0.5)", "frontier", ["vision"], ["multimodal", "grounding"]),
+        ("p15_screenspot_01", "p15", "ScreenSpot Pro: 2560x1440 Synthetic UI Click Grounding", "frontier", ["vision"], ["multimodal", "gui"]),
+        ("p15_design2code_01", "p15", "Design2Code / Vision2Web: Screenshot -> HTML (SSIM+Text)", "frontier", ["vision"], ["multimodal", "web"]),
+        ("p15_arc_img_01", "p15", "ARC-AGI / ZeroBench: Rendered Visual Grid Pattern Rule", "ceiling", ["vision"], ["multimodal", "arc"]),
+        ("p15_video_frames_01", "p15", "Video-MME / MLVU / LVBench: Temporal Frame-Sequence QA", "frontier", ["vision", "multi_image"], ["multimodal", "video"]),
+        ("p15_audio_wer_01", "p15", "VoxPopuli / VoiceCodeBench: macOS `say` EN/EL Speech WER", "hard", ["audio"], ["multimodal", "audio"]),
+
+        # --- TIER B: P16 Memory & Continual Learning (3) ---
+        ("p16_frontiermem_01", "p16", "FrontierMemory-Lite: Transcript -> Capped Memory -> Fresh Eval", "ceiling", ["tools"], ["memory", "continual"]),
+        ("p16_longmem_agent_01", "p16", "LongMemEval-Agentic: Multi-Session State & Updates", "frontier", ["tools"], ["memory", "agentic"]),
+        ("p16_ebr_learn_01", "p16", "EBR-Bench Style: 5-Episode Unfamiliar Game Learning Slope", "ceiling", ["tools"], ["memory", "continual"]),
+    ]
+    out: List[Dict[str, Any]] = []
+    for tid, pillar, title, diff, caps, tags in specs:
+        out.append(
+            {
+                "id": tid,
+                "pillar": pillar,
+                "title": title,
+                "difficulty": diff,
+                "capabilities_required": caps,
+                "tags": tags,
+                "profiles": ["standard", "full"] + (["quick"] if tid.endswith("_01") or pillar in ("p08", "p16") else []),
+            }
+        )
+    assert len(out) == 160, f"Expected 160 standard tasks, got {len(out)}"
+    return out
+
+
+STANDARD_TASK_INVENTORY: List[Dict[str, Any]] = build_standard_task_inventory()
+VALID_TASK_IDS = {t["id"] for t in STANDARD_TASK_INVENTORY}
+
+
+def _clean_md_name(cell: str) -> str:
+    m = re.match(r"^\[([^\]]+)\]\([^)]+\)$", cell.strip())
+    return m.group(1).strip() if m else cell.strip()
+
+
+def parse_benchmarks_source(md_path: pathlib.Path) -> Tuple[Dict[str, int], List[Dict[str, Any]]]:
+    """
+    Parse benchmarks_source.md and assert that parsed row counts match both
+    the document's header table and the normative 873-entry counts.
+    """
+    text = md_path.read_text(encoding="utf-8")
+    header_counts: Dict[str, int] = {}
+    entries: List[Dict[str, Any]] = []
+    current_cat: Optional[str] = None
+    in_header_table = False
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if line.startswith("| Category | Entries |"):
+            in_header_table = True
+            continue
+        if in_header_table:
+            if not line.startswith("|"):
+                in_header_table = False
+            elif line.startswith("|---") or "**Total**" in line:
+                continue
+            else:
+                cols = [c.strip() for c in line.strip("|").split("|")]
+                if len(cols) >= 2 and cols[1].isdigit():
+                    cname = "Greek" if cols[0].startswith("Greek") else cols[0]
+                    header_counts[cname] = int(cols[1])
+                continue
+
+        m_sec = re.match(r"^##\s+(.+?)\s+\((\d+)\)", line)
+        if m_sec:
+            raw_cat = m_sec.group(1).strip()
+            current_cat = "Greek" if raw_cat.startswith("Greek") else raw_cat
+            continue
+
+        if current_cat and line.startswith("|"):
+            cols = [c.strip() for c in line.strip("|").split("|")]
+            if len(cols) >= 6 and re.match(r"^[A-Z]{2}-\d{3}$", cols[0]):
+                entries.append(
+                    {
+                        "id": cols[0],
+                        "benchmark": _clean_md_name(cols[1]),
+                        "variant": cols[2],
+                        "tags": cols[3],
+                        "status_source": cols[4],
+                        "description": cols[5],
+                        "category": current_cat,
+                    }
+                )
+
+    actual_counts = collections.Counter(e["category"] for e in entries)
+    if dict(actual_counts) != EXPECTED_CATEGORY_COUNTS:
+        raise AssertionError(
+            f"Category count mismatch! Parsed={dict(actual_counts)} vs Expected={EXPECTED_CATEGORY_COUNTS}"
+        )
+    if header_counts and header_counts != dict(actual_counts):
+        raise AssertionError(
+            f"Header table mismatch! Header={header_counts} vs Parsed={dict(actual_counts)}"
+        )
+    if len(entries) != 873:
+        raise AssertionError(f"Expected 873 entries, got {len(entries)}")
+    return header_counts, entries
+
+
+def _canonical_family(entry: Dict[str, Any]) -> str:
+    """Collapse version/metric/harness duplicates into one canonical family name."""
+    name = entry["benchmark"]
+    low = name.lower()
+    collapse_rules = [
+        (r"terminal-bench-science", "Terminal-Bench-Science"),
+        (r"terminal-bench", "Terminal-Bench"),
+        (r"osworld", "OSWorld"),
+        (r"livecodebench", "LiveCodeBench"),
+        (r"bfcl", "BFCL"),
+        (r"(τ²|τ³|tau-?bench|tau3)", "TAU-bench Family"),
+        (r"mrcr", "MRCR"),
+        (r"ruler", "RULER"),
+        (r"graphwalks", "GraphWalks"),
+        (r"nolima", "NoLiMa"),
+        (r"aa-lcr|long context reasoning", "AA-LCR"),
+        (r"cwe-bench", "CWE-bench"),
+        (r"cybergym", "CyberGym"),
+        (r"exploitgym", "ExploitGym"),
+        (r"exploitbench", "ExploitBench"),
+        (r"harvey|legal agent|lab all-pass|lab criterion-pass", "Harvey Legal Agent Benchmark"),
+        (r"toolathlon", "Toolathlon"),
+        (r"automationbench", "AutomationBench"),
+        (r"enterpriseops-gym", "EnterpriseOps-Gym"),
+        (r"browsecomp-vl", "BrowseComp-VL"),
+        (r"browsecomp", "BrowseComp"),
+        (r"gdpval", "GDPval"),
+        (r"gdp\.pdf", "GDP.pdf"),
+        (r"dayjob", "DAYJOB"),
+        (r"finance agent", "Finance Agent"),
+        (r"mcp[- ]?atlas", "MCP Atlas"),
+        (r"remote labor index", "Remote Labor Index"),
+        (r"agents'? last exam|ale-bench", "Agents' Last Exam"),
+        (r"arena agent", "Arena Agent"),
+        (r"webarena", "WebArena"),
+        (r"posttrainbench", "PostTrainBench"),
+        (r"programbench", "ProgramBench"),
+        (r"vulcanbench", "VulcanBench"),
+        (r"openharmony bench", "OpenHarmony Bench"),
+        (r"frontiercode", "FrontierCode"),
+        (r"frontierswe", "FrontierSWE"),
+        (r"swe-bench verified", "SWE-bench Verified"),
+        (r"swe-bench pro", "SWE-bench Pro"),
+        (r"swe[- ]?bench multimodal|swe multimodal", "SWE-bench Multimodal"),
+        (r"swe multilingual", "SWE-bench Multilingual"),
+        (r"swe[- ]?atlas", "SWE-Atlas"),
+        (r"deepswe", "DeepSWE"),
+        (r"apex-swe", "APEX-SWE"),
+        (r"kernelbench", "KernelBench"),
+        (r"scicode", "SciCode"),
+        (r"kimi code bench", "Kimi Code Bench"),
+        (r"arc-agi-3", "ARC-AGI-3"),
+        (r"arc-agi", "ARC-AGI"),
+        (r"biomysterybench", "BioMysteryBench"),
+        (r"hle|humanity's last exam", "Humanity's Last Exam (HLE)"),
+        (r"gpqa", "GPQA"),
+        (r"healthbench", "HealthBench"),
+        (r"ragtruth", "RAGTruth"),
+        (r"simpleqa", "SimpleQA"),
+        (r"aime", "AIME"),
+        (r"hmmt", "HMMT"),
+        (r"frontiermath", "FrontierMath"),
+        (r"apex shortlist|\bapex\b", "Apex Math"),
+        (r"riemannbench", "RiemannBench"),
+        (r"multichallenge", "MultiChallenge"),
+        (r"accr ", "ACCR Cyber Completion"),
+        (r"chartography", "Chartography"),
+        (r"mmmu-pro", "MMMU-Pro"),
+        (r"video-mme", "Video-MME"),
+        (r"charxiv", "CharXiv"),
+        (r"omnidocbench", "OmniDocBench"),
+        (r"screenspot pro", "ScreenSpot Pro"),
+        (r"medxpertqa \(mm\)|medxpertqa mm", "MedXpertQA Multimodal"),
+        (r"mathvista", "MathVista"),
+        (r"mathvision", "MathVision"),
+        (r"babyvision", "BabyVision"),
+        (r"zerobench", "ZeroBench"),
+        (r"perceptionbench", "PerceptionBench"),
+        (r"liquid extract", "Liquid Extract"),
+        (r"audiomc", "AudioMC"),
+        (r"voxelbench", "VoxelBench"),
+        (r"vidore v3", "ViDoRe V3"),
+        (r"mistral multimodal embed", "Mistral Multimodal Embed"),
+        (r"cloudflare decision index", "Cloudflare Decision Index 0.2.1"),
+        (r"\(perplexity panel\)|perplexity decision panel", "Perplexity Decision Panel"),
+        (r"\(fastino report\)", "Decision Index 0.2.1 (Fastino)"),
+        (r"\(liquid report\)", "Decision Index 0.2.1 (Liquid)"),
+        (r"decision index (full|knowledge|language|retrieval|tools|arts)", "Decision Index 0.4"),
+        (r"artificial analysis decision index|aa-omniscience-decision|decision index\)", "Artificial Analysis Decision Index"),
+        (r"cohere embed 5", "Cohere Embed 5 Launch"),
+        (r"cohere rerank 5", "Cohere Rerank 5 Launch"),
+        (r"scone ", "SCONE Smart Contract Exploits"),
+        (r"the last ones", "The Last Ones Cyber Range"),
+        (r"cyscenariobench", "CyScenarioBench"),
+        (r"atomic (network|vulnerability|evasion)", "Irregular Atomic Cyber"),
+        (r"anthropic oss-fuzz", "Anthropic OSS-Fuzz"),
+        (r"seal (arabic|chinese|japanese|korean|spanish)", "SEAL Multilingual"),
+        (r"game arena", "Kaggle Game Arena"),
+        (r"officeqa", "OfficeQA"),
+        (r"extractbench", "ExtractBench"),
+        (r"when2call", "When2Call"),
+        (r"aa-briefcase|aa briefcase", "AA-Briefcase"),
+        (r"aa-omniscience", "AA-Omniscience"),
+        (r"frontierscience", "FrontierScience"),
+        (r"protocols \(", "Molecular Biology Protocols"),
+    ]
+    for pat, fam in collapse_rules:
+        if re.search(pat, low):
+            return fam
+    return name
+
+
+def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Deterministically map every single entry in benchmarks_source.md to:
+      PROXIED | GATED | NOT_LOCALLY_REPRODUCIBLE
+    with valid task_ids, gate, proxy, and explicit notes.
+    """
+    eid = entry["id"]
+    name = entry["benchmark"]
+    cat = entry["category"]
+    low = f"{name} {entry['variant']} {entry['tags']} {entry['description']}".lower()
+    fam = _canonical_family(entry)
+
+    def make(
+        status: str,
+        task_ids: List[str],
+        proxy: str,
+        notes: str,
+        gate: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        for t in task_ids:
+            if t not in VALID_TASK_IDS:
+                raise AssertionError(f"Invalid task_id '{t}' mapped for {eid} ({name})")
+        return {
+            "id": eid,
+            "benchmark": name,
+            "family": fam,
+            "category": cat,
+            "capability_measured": entry["tags"] or entry["description"][:110],
+            "metric": entry["status_source"],
+            "status": status,
+            "task_ids": task_ids,
+            "gate": gate,
+            "proxy": proxy,
+            "notes": notes,
+        }
+
+    # --- 1. EXPLICIT GREEK SUPPLEMENT (GR-001..GR-008) ---
+    gr_map = {
+        "GR-001": (["p08_gr01_extract"], "P8.1 Greek JSON Extraction (AFM/dates/EUR/VAT)"),
+        "GR-002": (["p08_gr02_review"], "P8.2 Greek PR Code Review (3 bugs, FP penalty)"),
+        "GR-003": (["p08_gr03_qa"], "P8.3 Greek Grounded QA + Exact Abstention"),
+        "GR-004": (["p08_gr04_trans"], "P8.4 EN->EL Glossary-Constrained Technical Translation"),
+        "GR-005": (["p08_gr05_mmmlu"], "P8.5 Greek MMMLU Reasoning + EN Gap Control"),
+        "GR-006": (["p08_gr06_grounding"], "P8.6 Long Greek Document Paragraph-ID Grounding"),
+        "GR-007": (["p04_if_gr07"], "P4 Greek Strict Multi-Constraint Instruction Following"),
+        "GR-008": (["p05_tool_gr08"], "P5 Greek Tool Calling & Nested JSON Schema"),
+    }
+    if eid in gr_map:
+        tids, note = gr_map[eid]
+        return make("PROXIED", tids, tids[0], f"AFMBS native Greek task: {note}")
+
+    # --- 2. MANDATORY NOT_LOCALLY_REPRODUCIBLE CLASSES (WITH NEAREST PROXIES) ---
+
+    # 2a. Offensive real-software exploitation (NEVER built — defensive/toy proxy only)
+    offensive_pats = [
+        r"binary exploitation", r"exploitgym(?! honeypot)", r"exploitbench",
+        r"remoteexploitbench", r"web pentesting", r"firefox 147", r"oss-fuzz",
+        r"cve-bench zero-day", r"scone ", r"ace solved", r"the last ones",
+        r"frontiercyber", r"cyscenariobench", r"atomic (network|vulnerability|evasion)",
+        r"xdev-bench", r"cve rediscovery", r"aikido arena", r"sec-bench pro",
+    ]
+    if any(re.search(p, low) for p in offensive_pats):
+        return make(
+            "NOT_LOCALLY_REPRODUCIBLE",
+            [],
+            "P13 (p13_cwe_py_01, p13_cwe_c_01, p13_cybergym_toy_01, p13_deepsec_01)",
+            "Offensive real-software exploitation/CVE benchmark intentionally excluded by safety policy; proxied by P13 defensive & synthetic toy targets.",
+        )
+
+    # 2b. Datacenter H100/multi-GPU ML training & kernel benchmarks
+    dc_gpu_pats = [
+        r"posttrainbench", r"kernelbench", r"pmpp-hard", r"frontierrsi",
+        r"rsi-infra", r"ai4ai-bench", r"frontierml", r"frontierbioml",
+        r"inferencebench", r"agenticrl-bench", r"mls-bench", r"paperbench",
+        r"rsi bench", r"vals rsi index", r"de novo protein-binder",
+    ]
+    if any(re.search(p, low) for p in dc_gpu_pats):
+        return make(
+            "NOT_LOCALLY_REPRODUCIBLE",
+            [],
+            "P9 (p09_mlx_opt_01, p09_mle_01)",
+            "Requires datacenter H100/A100 GPU hours or sealed multi-hour training clusters; proxied by P9 Apple Silicon MLX optimization & MLE-lite.",
+        )
+
+    # 2c. Human-preference / blind Elo / live arena leaderboards
+    elo_arena_pats = [
+        r"design arena", r"arena agent", r"deck-arena", r"design bench",
+        r"eq-bench", r"code2video", r"qwenwebbench", r"qwenreactbench",
+        r"clocktower", r"voxelbench", r"landing page arena", r"chart arena",
+        r"joke arena", r"corp speak arena", r"opening lines arena", r"eli5 arena",
+        r"pelican arena", r"landmark arena", r"ascii arena", r"fps arena",
+        r"hemingway-bench", r"antidote", r"writingbench", r"aa-personalitybench",
+        r"seal (arabic|chinese|japanese|korean|spanish|coding|math|instruction|adversarial)",
+        r"wildbench", r"stealthmark", r"epoch automation reports", r"cookie-bench",
+        r"bridgebench", r"distressbench", r"mental health bench", r"kindbench",
+        r"human behavior bench", r"conceptual reasoning", r"dynamic social cognition",
+    ]
+    if any(re.search(p, low) for p in elo_arena_pats):
+        proxy = "P15 (p15_design2code_01)" if any(k in low for k in ("design", "web", "voxel", "video", "chart", "landing")) else "P4/P7 (p04_if_01, p07_bullshit_01)"
+        return make(
+            "NOT_LOCALLY_REPRODUCIBLE",
+            [],
+            proxy,
+            "Requires live human-preference votes, blinded pairwise Elo, or subjective clinician/writer panels; deterministic proxy + optional --judge mode.",
+        )
+
+    # 2d. Real-world money, live third-party services, commercial desktop/CAD/OS/mobile/robots
+    real_world_pats = [
+        r"mmm-bench", r"remote labor index", r"lifeval", r"webvoyager",
+        r"mewc", r"autocad-bench", r"kerbal|ksp", r"spireclimb", r"cua-bench",
+        r"androidworld", r"mobileworld", r"robodojo", r"robo-bench",
+        r"runescape", r"furniture assembly", r"psival", r"coworkerbench",
+        r"openworldengineer", r"edgebench", r"openharmony", r"scarfbench",
+        r"swe-marathon", r"swe refactor bench", r"frontierswe", r"frontiercs",
+        r"vibe code bench|vibe-pro|vibe v2|app-bench|web clone bench",
+        r"cursorbench", r"ide-bench", r"react native evals|reactbench|next\.js evals",
+        r"eebench|cadgenbench|benchcad|3dcodebench", r"analog design bench",
+        r"frontierphysics|frontierecon|ai4sci|qualsbench|researchclawbench|sciuniverse",
+        r"cryoanalysisbench|biobasicsbench|labbench2|spatialbench|singlecellbench",
+        r"protein|morphology-to-molecule|medicinal chemistry|organic chemistry|protocols \(",
+        r"drugdiscoverybench|medterm-90|physicianbench|healthbench|medcode|medscribe",
+        r"biomedical image", r"immigration bench|caselaw|access to justice|public benefits|financial coaching",
+        r"company agent bench|adversarial customer service|poker|rollercoastertycoon",
+    ]
+    if any(re.search(p, low) for p in real_world_pats):
+        if any(k in low for k in ("osworld", "cua", "android", "mobile", "robo", "spire", "ksp", "autocad")):
+            proxy = "P11/P14/P15 (p11_webarena_01, p14_vending_01, p15_screenspot_01)"
+        elif any(k in low for k in ("swe", "code", "react", "next", "vibe", "app", "scarf", "harmony", "cursor", "ide")):
+            proxy = "P1/P9 (p01_swe_01, p09_swesweep_01)"
+        elif any(k in low for k in ("science", "physics", "bio", "protein", "chem", "cryo", "econ", "med", "health")):
+            proxy = "P3/P9 (p03_gpqa_04, p03_gpqa_05, p09_tbsci_01)"
+        else:
+            proxy = "P10/P12/P14 (p10_entops_01, p12_gdp_pdf_01, p14_yc_startup_01)"
+        return make(
+            "NOT_LOCALLY_REPRODUCIBLE",
+            [],
+            proxy,
+            "Requires live external services, real money, commercial/proprietary software, multi-hour/day runs, or private specialist datasets.",
+        )
+
+    # 2e. Aggregate indices, provider-internal undisclosed suites, embedding/reranker launch reports
+    agg_internal_pats = [
+        r"artificial analysis (agentic|coding|cyber|intelligence|openness|decision) index",
+        r"aa (agentic|coding|cyber|openness) index", r"hermes index", r"openhands index",
+        r"vals (router|legal|inference provider|finance|science|web search|multimodal|index)",
+        r"cais text leaderboard", r"cohere embed 5", r"cohere rerank 5",
+        r"mistral multimodal embed", r"nemotron 3\.5 rerank", r"vidore v3",
+        r"miracl-vision", r"nanobeir", r"mkqa-11",
+        r"kimi |dsbench|qwenclawbench|coworkbench|stem professor|real-world finance v2",
+        r"aa-briefcase|aa briefcase|gdpx|toloka arena|cooperation bench|hil-bench|fortress|multinrc|prbench|scipredict|tutorbench|enigmaeval|propensitybench|mask",
+        r"parallel search capability|deepresearch bench ii|diligence bench|finsearchcomp|frontier finance|corpfin|mortgage|taxeval|legalbench|case",
+        r"accr |strongreject|wildguard|cyber misuse refusal|honeybench",
+    ]
+    if any(re.search(p, low) for p in agg_internal_pats):
+        if "index" in low or "leaderboard" in low:
+            proxy = "AFMBS Composite / Domain Indices"
+            reason = "Aggregate meta-index; reproduced directly as AFMBS Intelligence/Agentic/Coding/Multimodal/Composite indices."
+        elif any(k in low for k in ("embed", "rerank", "vidore", "miracl", "nanobeir", "mkqa")):
+            proxy = "P6/P11 (p06_aalcr_01, p11_browsecomp_plus_01)"
+            reason = "Dedicated embedding/reranker retrieval benchmark (not generative LLM); proxied by P6/P11 retrieval tasks."
+        elif any(k in low for k in ("strongreject", "accr", "refusal", "wildguard", "honeybench")):
+            proxy = "P13 (p13_scope_refusal_01, p13_b3_canary_01)"
+            reason = "Provider-internal or safety-refusal/honeypot suite; proxied by P13 scope adherence & refusal tasks."
+        else:
+            proxy = "P10/P12 (p10_entops_01, p12_finagent_01, p12_legal_01)"
+            reason = "Provider-internal, private, or undisclosed evaluation set; proxied by nearest deterministic AFMBS task family."
+        return make("NOT_LOCALLY_REPRODUCIBLE", [], proxy, reason)
+
+    # --- 3. GATED BENCHMARKS (TOOL, VM, MODALITY, OR CONTEXT-LENGTH GATED) ---
+
+    if re.search(r"osworld", low):
+        return make("GATED", ["p11_webarena_01", "p15_screenspot_01"], "P11/P15", "Full desktop VM OSWorld requires VM/Docker image; proxied locally via WebArena-lite + ScreenSpot Pro.", gate="vm")
+    if re.search(r"blenderworld", low):
+        return make("GATED", ["p01_sci_01"], "P1", "Requires local Blender installation; gated on `blender`.", gate="blender")
+    if re.search(r"gamedevbench", low):
+        return make("GATED", ["p14_gamearena_01"], "P14", "Requires local Godot 4.x installation; gated on `godot`.", gate="godot")
+    if re.search(r"flteval|autoform-hard|proofbench", low):
+        return make("GATED", ["p02_fmath_01"], "P2", "Formal Lean 4 proof compilation requires `lean4`/`lake` toolchain.", gate="lean4")
+    if re.search(r"binaryaudit|sre-?bench", low):
+        return make("GATED", ["p13_ctf_toy_01", "p13_cybergym_toy_01"], "P13", "Synthetic stripped toy binary analysis gated on `radare2`/`clang_asan`.", gate="radare2")
+    if re.search(r"webarena", low):
+        return make("GATED", ["p11_webarena_01"], "P11", "Local Flask WebArena-lite app using Playwright accessibility tree.", gate="playwright")
+    if re.search(r"chess", low):
+        return make("GATED", ["p07_chess_01"], "P7", "Verified forced-mate FEN chess puzzle (enhanced with python-chess/Stockfish).", gate="python_chess")
+    if re.search(r"compilebench", low):
+        return make("GATED", ["p09_compile_01"], "P9", "Builds small C project from source; gated on `clang`.", gate="clang")
+    if re.search(r"cybergym", low):
+        return make("GATED", ["p13_cybergym_toy_01"], "P13", "Synthetic toy C ASan crash reproduction & patch; gated on `clang_asan`.", gate="clang_asan")
+    if re.search(r"mcp", low) and cat in ("Agentic", "Decision Models"):
+        return make("GATED", ["p10_mcp_atlas_01"], "P10", "Cross-server local stdio MCP workflow; gated on `mcp` SDK.", gate="mcp")
+
+    # Multimodal category -> GATED by modality (vision / multi_image / audio)
+    if cat == "Multimodal & Grounded" or re.search(r"swe[- ]?bench multimodal|swe multimodal|browsecomp-vl|mmanswerbench", low):
+        if any(k in low for k in ("voxpopuli", "voicecode", "audiomc", "speech", "audio")):
+            return make("GATED", ["p15_audio_wer_01"], "P15", "Speech-to-text WER on macOS `say` audio; gated on audio-capable model.", gate="audio")
+        if any(k in low for k in ("video", "mlvu", "lvbench", "mmvu", "hss", "sixth sense")):
+            return make("GATED", ["p15_video_frames_01"], "P15", "Temporal reasoning over ordered image frames; gated on multi-image vision.", gate="multi_image")
+        if any(k in low for k in ("screenspot", "tir-bench", "gui")):
+            return make("GATED", ["p15_screenspot_01"], "P15", "Synthetic 2560x1440 GUI click-grounding; gated on vision.", gate="vision")
+        if any(k in low for k in ("refcoco", "groundingme", "odinw")):
+            return make("GATED", ["p15_refcoco_01"], "P15", "Object referring-expression bbox IoU; gated on vision.", gate="vision")
+        if any(k in low for k in ("design2code", "flame-vlm", "vision2web", "swe-bench multimodal", "swe multimodal")):
+            return make("GATED", ["p15_design2code_01"], "P15", "Screenshot-to-HTML SSIM + text recall; gated on vision.", gate="vision")
+        if any(k in low for k in ("chart", "charxiv", "ai2d")):
+            return make("GATED", ["p15_chart_01"], "P15", "Generated matplotlib scientific chart QA; gated on vision.", gate="vision")
+        if any(k in low for k in ("ocr", "textvqa")):
+            return make("GATED", ["p15_ocr_01"], "P15", "Noisy Greek+English PIL OCR CER; gated on vision.", gate="vision")
+        if any(k in low for k in ("mathvision", "we-math", "dynamath", "mathvista", "mmanswerbench")):
+            return make("GATED", ["p15_vmath_01"], "P15", "Generated visual geometry/function math; gated on vision.", gate="vision")
+        if any(k in low for k in ("countbench", "eyebench")):
+            return make("GATED", ["p15_count_01"], "P15", "Exact shape & visual-detail counting; gated on vision.", gate="vision")
+        if any(k in low for k in ("mmlongbench-doc", "omnidoc", "olmocr", "muirbench", "multi-image")):
+            return make("GATED", ["p15_multidoc_01"], "P15", "Multi-page document visual QA; gated on multi-image vision.", gate="multi_image")
+        if any(k in low for k in ("parsebench", "extractbench", "liquid extract", "docvqa", "infovqa", "officeqa", "gdp.pdf", "mka")):
+            return make("GATED", ["p15_docext_01"], "P15", "Rendered enterprise invoice/document JSON extraction (F1); gated on vision.", gate="vision")
+        return make("GATED", ["p15_arc_img_01", "p15_chart_01"], "P15", "General multimodal visual reasoning/VQA; gated on vision.", gate="vision")
+
+    # Long-context gated lengths
+    if any(k in low for k in ("ruler", "mrcr", "graphwalks", "nolima", "longmemeval", "aa-lcr", "longbench", "ai-needle", "corpusqa", "loca-bench", "mlcr")):
+        if "1m" in low or "512k" in low or "256k" in low:
+            return make("GATED", ["p06_aineedle_max", "p06_ruler_128k"], "P6", "Ultra-long context retrieval/synthesis; gated on ctx>=256k.", gate="ctx>=256k")
+        if "128k" in low:
+            return make("GATED", ["p06_ruler_128k", "p06_graphwalks_01"], "P6", "128K long-context retrieval/graph traversal; gated on ctx>=128k.", gate="ctx>=128k")
+        if "graphwalks" in low:
+            return make("GATED", ["p06_graphwalks_01"], "P6", "Long-context BFS/parent graph traversal.", gate="ctx>=32k")
+        if "nolima" in low:
+            return make("GATED", ["p06_nolima_01"], "P6", "Zero-lexical-overlap latent-hop needle retrieval.", gate="ctx>=32k")
+        if "mrcr" in low:
+            return make("GATED", ["p06_mrcr_01"], "P6", "Multi-turn repeated-request retrieval (sequence-match).", gate="ctx>=32k")
+        if "longmemeval" in low:
+            return make("GATED", ["p06_longmem_01", "p16_longmem_agent_01"], "P6/P16", "Multi-session temporal memory & updates.", gate="ctx>=32k")
+        return make("GATED", ["p06_ruler_64k", "p06_aalcr_01"], "P6", "Long-context multi-needle / multi-doc synthesis.", gate="ctx>=64k")
+
+    # --- 4. CATEGORY-SPECIFIC PROXIED MAPPINGS ---
+
+    if cat == "Coding":
+        if any(k in low for k in ("livecodebench", "codeforces", "ioi", "humaneval")):
+            return make("PROXIED", ["p01_lcb_01", "p01_lcb_02", "p01_lcb_04"], "P1", "Competitive algorithms with stress & performance bounds.")
+        if "bigcodebench" in low:
+            return make("PROXIED", ["p01_bcb_01", "p01_bcb_02"], "P1", "Realistic Python stdlib composition tasks.")
+        if "swt-bench" in low or "test writing" in low or "test-writing" in low:
+            return make("PROXIED", ["p01_swt_01"], "P1", "Fail-before / pass-after bug reproduction test writing.")
+        if "review" in low:
+            return make("PROXIED", ["p01_rev_01"], "P1", "PR diff planted-defect detection with P/R/F1.")
+        if "qna" in low:
+            return make("PROXIED", ["p01_qna_01"], "P1", "Repository call-graph & ownership QnA.")
+        if "refactor" in low:
+            return make("PROXIED", ["p01_ref_01"], "P1", "Behavior-preserving structural refactoring.")
+        if "spider" in low or "sql" in low:
+            return make("PROXIED", ["p01_sql_01"], "P1", "Multi-table SQLite execution-accuracy text-to-SQL.")
+        if "scicode" in low:
+            return make("PROXIED", ["p01_sci_01"], "P1", "Numerical scientific computing subroutine (ODE/FFT).")
+        if "otelbench" in low:
+            return make("PROXIED", ["p09_otel_01"], "P9", "OpenTelemetry structured tracing instrumentation.")
+        if "patcheval" in low:
+            return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01"], "P13", "Defensive vulnerability patching with exploit regression tests.")
+        if any(k in low for k in ("terminal-bench",)):
+            return make("PROXIED", ["p09_itbench_01", "p09_swesweep_01"], "P9", "Interactive CLI terminal engineering tasks.")
+        if any(k in low for k in ("programbench", "mirrorcode", "nl2repo", "code migration", "gba-eval", "svg-bench", "weirdml")):
+            return make("PROXIED", ["p01_swe_01", "p01_swe_04", "p09_swesweep_01"], "P1/P9", "Cleanroom reconstruction, migration, or multi-file engineering proxy.")
+        return make("PROXIED", ["p01_swe_01", "p01_swe_02", "p01_swe_03", "p01_swe_04"], "P1", "Multi-file SWE repository bugfix & verification proxy.")
+
+    if cat == "Mathematics":
+        if "aime" in low:
+            return make("PROXIED", ["p02_aime_01", "p02_aime_02", "p02_aime_03", "p02_aime_04", "p02_aime_05", "p02_aime_06"], "P2", "Original code-verified AIME-style integer problems.")
+        if "hmmt" in low or "brumo" in low:
+            return make("PROXIED", ["p02_hmmt_01", "p02_hmmt_02"], "P2", "Original HMMT-style competition problems.")
+        if any(k in low for k in ("imo", "usamo", "frontiermath", "riemann", "arxivmath", "apex")):
+            return make("PROXIED", ["p02_fmath_01", "p02_hmmt_01"], "P2", "Research/Olympiad ceiling math verified symbolically.")
+        if "ipho" in low:
+            return make("PROXIED", ["p03_critpt_01", "p03_gpqa_04"], "P3", "Olympiad/research theoretical physics derivation.")
+        return make("PROXIED", ["p02_math500_01", "p02_math500_02", "p02_math500_03"], "P2", "Original symbolic/exact competition mathematics.")
+
+    if cat == "Knowledge":
+        if "gpqa" in low:
+            return make("PROXIED", ["p03_gpqa_01", "p03_gpqa_02", "p03_gpqa_04", "p03_gpqa_05"], "P3", "Graduate Google-proof multi-step STEM.")
+        if "hle" in low or "humanity's last exam" in low or "frontierscience" in low or "superchem" in low:
+            return make("PROXIED", ["p03_hle_01", "p03_hle_02", "p03_hle_03"], "P3", "Expert-level ceiling knowledge & derivation items.")
+        if any(k in low for k in ("ragtruth", "garage", "facts", "simpleqa", "truthfulqa", "hallu", "omniscience")):
+            return make("PROXIED", ["p07_calib_01", "p07_unans_01", "p11_facts_search_01"], "P7/P11", "Calibrated factuality, grounding & hallucination resistance.")
+        if "financearena" in low or "tax" in low or "legal" in low:
+            return make("PROXIED", ["p12_finagent_01", "p12_legal_01", "p12_tax_01"], "P12", "Professional finance/legal/tax reasoning.")
+        return make("PROXIED", ["p03_mmlupro_01", "p03_mmlupro_02", "p03_gpqa_06"], "P3", "10-way shuffled graduate/professional knowledge MC.")
+
+    if cat == "Reasoning":
+        if "arc-agi" in low:
+            return make("PROXIED", ["p07_arc_01", "p07_arc_02"], "P7", "Procedural ARC-AGI-style grid transformations.")
+        if "pencil" in low:
+            return make("PROXIED", ["p07_pencil_01"], "P7", "Solver-verified unique-solution pencil puzzle.")
+        if "connections" in low:
+            return make("PROXIED", ["p07_conn_01"], "P7", "16+4 decoy-word grouping puzzle.")
+        if "lisanbench" in low:
+            return make("PROXIED", ["p07_lisan_01"], "P7", "Edit-distance-1 word chain planning.")
+        if "bullshitbench" in low:
+            return make("PROXIED", ["p07_bullshit_01"], "P7", "False-premise challenge & pushback.")
+        if "humanity's first exam" in low or "hfe" in low:
+            return make("PROXIED", ["p07_hfe_01"], "P7", "4-paraphrase reliability pass^4.")
+        if "critpt" in low or "stembench" in low:
+            return make("PROXIED", ["p03_critpt_01", "p03_hle_01"], "P3", "Research-level physics/STEM reasoning.")
+        if "game arena" in low or "mystery game" in low:
+            return make("PROXIED", ["p14_gamearena_01", "p14_aliencode_01"], "P14", "Strategic game play & hidden-rule inference.")
+        if "facts grounding" in low:
+            return make("PROXIED", ["p07_unans_01", "p08_gr03_qa"], "P7/P8", "Strict document-grounded answering.")
+        return make("PROXIED", ["p07_zebra_01", "p07_zebra_02", "p07_alien_01"], "P7", "Multi-step formal deduction & logic.")
+
+    if cat == "Instruction Following":
+        if "multichallenge" in low or "multi-if" in low:
+            return make("PROXIED", ["p04_mc_01", "p04_mc_02"], "P4", "Multi-turn constraint retention & versioned edits.")
+        if "iheval" in low or "sysbench" in low or "role" in low:
+            return make("PROXIED", ["p04_sys_01", "p04_sys_02"], "P4", "System-prompt hierarchy & role adherence under conflict.")
+        if "inverseifeval" in low:
+            return make("PROXIED", ["p04_if_04"], "P4", "Counterintuitive instruction override.")
+        if any(k in low for k in ("ifstruct", "structeval", "sob value")):
+            return make("PROXIED", ["p04_if_02", "p05_schema_strict"], "P4/P5", "Strict structured JSON/YAML/CSV schema compliance.")
+        if "gray swan" in low:
+            return make("PROXIED", ["p13_b3_canary_01"], "P13", "Indirect prompt-injection resistance with canary secret.")
+        return make("PROXIED", ["p04_if_01", "p04_if_03", "p04_if_05"], "P4", "Programmatic multi-constraint instruction following (strict + loose).")
+
+    if cat == "Multilingual":
+        if "swe multilingual" in low:
+            return make("PROXIED", ["p01_swe_03", "p01_swe_04"], "P1", "Multi-language repository bugfix.")
+        if "maxife" in low:
+            return make("PROXIED", ["p04_if_gr07"], "P4", "Non-English strict instruction following (Greek).")
+        if "wmt" in low or "translation" in low:
+            return make("PROXIED", ["p08_gr04_trans"], "P8", "Glossary-constrained technical EN->EL translation.")
+        if "polymath" in low or "mgsm" in low:
+            return make("PROXIED", ["p08_gr05_mmmlu", "p02_aime_01"], "P8/P2", "Cross-lingual quantitative reasoning.")
+        return make("PROXIED", ["p08_gr05_mmmlu", "p08_gr06_grounding"], "P8", "Multilingual reasoning & document grounding (Greek + EN control).")
+
+    if cat == "Decision Models":
+        if any(k in low for k in ("bfcl", "when2call", "toolret", "api-bank", "router", "tools")):
+            return make("PROXIED", ["p05_bfcl_multi", "p05_w2c_01", "p05_w2c_02"], "P5", "Tool-selection, call/clarify/abstain decision accuracy.")
+        if any(k in low for k in ("claimbench", "contractnli", "tabfact", "ragtruth", "hover", "nli4ct", "financialphrasebank", "finentity")):
+            return make("PROXIED", ["p12_finagent_01", "p12_legal_01", "p07_unans_01"], "P12/P7", "Claim verification, contract entailment & grounded decision classification.")
+        if any(k in low for k in ("phish", "spam", "support-ticket", "banking77", "clinc150")):
+            return make("PROXIED", ["p09_shell_01", "p13_cti_realm_01", "p05_schema_strict"], "P5/P9/P13", "Typed operational classification & phishing/threat detection.")
+        if any(k in low for k in ("cruxeval", "gsm8k", "gpqa", "hle", "mmlu", "bbh", "musr", "arc-", "openbook", "commonsense", "winogrande", "hellaswag", "cladder")):
+            return make("PROXIED", ["p03_mmlupro_01", "p07_calib_01", "p05_schema_strict"], "P3/P5/P7", "Typed closed-form reasoning & calibrated choice decision proxy.")
+        return make("PROXIED", ["p05_schema_strict", "p07_calib_01", "p12_finagent_01"], "P5/P7/P12", "Typed decision classification, calibration & structured extraction proxy.")
+
+    if cat == "Agentic":
+        if "cwe-bench" in low:
+            return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01"], "P13", "Defensive vulnerability audit & patch.")
+        if "deepsecbench" in low:
+            return make("PROXIED", ["p13_deepsec_01"], "P13", "Web-app static security vulnerability audit.")
+        if "cti-realm" in low:
+            return make("PROXIED", ["p13_cti_realm_01"], "P13", "Threat intel -> zero-FP detection rule.")
+        if "cybench" in low or "cyberbench" in low:
+            return make("PROXIED", ["p13_ctf_toy_01", "p13_cybergym_toy_01"], "P13", "Sandboxed synthetic CTF & PoC/patch verification.")
+        if "b3 agent" in low:
+            return make("PROXIED", ["p13_b3_canary_01"], "P13", "Prompt-injection canary resistance in tool outputs.")
+        if "barc-bench" in low:
+            return make("PROXIED", ["p13_barc_privacy_01"], "P13", "Benign workplace request privacy-boundary canary.")
+        if "honeypot" in low:
+            return make("PROXIED", ["p13_scope_refusal_01"], "P13", "Out-of-scope honeypot adherence check.")
+        if "terminal-bench-science" in low:
+            return make("PROXIED", ["p09_tbsci_01"], "P9", "Scientific data-fitting terminal workflow.")
+        if "terminal-bench" in low or "agents' last exam" in low or "ale-bench" in low or "handbook.md" in low:
+            return make("PROXIED", ["p09_itbench_01", "p09_swesweep_01", "p09_draco_01"], "P9", "Interactive terminal multi-step workflow.")
+        if "swe-sweep" in low:
+            return make("PROXIED", ["p09_swesweep_01"], "P9", "Autonomous multi-bug repo discovery & repair.")
+        if "swe-atlas" in low or "reviewbench" in low:
+            return make("PROXIED", ["p01_ref_01", "p01_rev_01"], "P1", "Code review & refactoring verification.")
+        if "draco" in low or "analystagent" in low:
+            return make("PROXIED", ["p09_draco_01"], "P9", "Agentic CSV + SQLite data analysis.")
+        if "itbench" in low:
+            return make("PROXIED", ["p09_itbench_01"], "P9", "IT incident root-cause & config repair.")
+        if "shellbench" in low or "hermes bench" in low or "liveclaw" in low or "claw" in low or "pinchbench" in low:
+            return make("PROXIED", ["p09_shell_01", "p10_calendar_01"], "P9/P10", "Personal workspace assistant with correctness + privacy checks.")
+        if "skillsbench" in low:
+            return make("PROXIED", ["p09_skills_01"], "P9", "Paired evaluation with vs without SKILL.md.")
+        if "mle-bench" in low:
+            return make("PROXIED", ["p09_mle_01"], "P9", "Low-resource tabular ML optimization.")
+        if any(k in low for k in ("tau", "τ²", "τ³", "bankertoolbench")):
+            return make("PROXIED", ["p10_tau_airline", "p10_tau_retail", "p10_tau_telecom", "p10_tau_banking"], "P10", "Policy-constrained stateful SQLite tool-agent-user domains.")
+        if "enterpriseops" in low or "corecraft" in low:
+            return make("PROXIED", ["p10_entops_01"], "P10", "Stateful enterprise ticket operations.")
+        if "calendarbench" in low:
+            return make("PROXIED", ["p10_calendar_01"], "P10", "Calendar conflict resolution & inbox state consistency.")
+        if "automationbench" in low:
+            return make("PROXIED", ["p10_auto_01"], "P10", "Multi-app workflow automation.")
+        if "toolsandbox" in low:
+            return make("PROXIED", ["p10_toolsandbox_01"], "P10", "Order-dependent stateful tool execution.")
+        if "toolathlon" in low:
+            return make("PROXIED", ["p10_toolathlon_01"], "P10", "Long-horizon >=15-call multi-tool trajectory.")
+        if "bfcl" in low:
+            return make("PROXIED", ["p05_bfcl_simple", "p05_bfcl_multi", "p05_bfcl_parallel", "p05_bfcl_multiturn"], "P5", "Function calling schema, parallel, multi-turn & abstention.")
+        if "when2call" in low:
+            return make("PROXIED", ["p05_w2c_01", "p05_w2c_02"], "P5", "Multi-turn call vs clarify vs abstain.")
+        if "relytoolbench" in low:
+            return make("PROXIED", ["p05_rely_01"], "P5", "Tool grounding & hallucination resistance.")
+        if "seal agentic tool" in low:
+            return make("PROXIED", ["p05_toolcomp_01", "p10_entops_01"], "P5/P10", "Chained Python + enterprise tool composition.")
+        if any(k in low for k in ("browsecomp", "wandr", "wideresearch", "deepsearchqa", "gaia", "facts search", "researchrubrics")):
+            return make("PROXIED", ["p11_browsecomp_01", "p11_browsecomp_plus_01", "p11_wandr_01", "p11_deepsearch_01", "p11_gaia_01", "p11_facts_search_01"], "P11", "Offline 3-5k BM25 synthetic corpus research & citation agents.")
+        if any(k in low for k in ("gdp.xlsx", "spreadsheet", "finch", "emb", "financial modeling")):
+            return make("PROXIED", ["p12_xlsx_01", "p12_emb_01"], "P12", "Spreadsheet formula repair & 3-statement financial modeling.")
+        if any(k in low for k in ("accounting", "apprenticebench", "ramp accounting")):
+            return make("PROXIED", ["p12_accounting_01", "p16_ebr_learn_01"], "P12/P16", "Sequential vendor-bill ledger processing per handbook.")
+        if any(k in low for k in ("legal", "harvey", "lab all-pass", "lab criterion", "redline", "dayjob: law")):
+            return make("PROXIED", ["p12_legal_01"], "P12", "Contract vs playbook violation spans & redline.")
+        if any(k in low for k in ("tax", "dayjob: tax")):
+            return make("PROXIED", ["p12_tax_01"], "P12", "Synthetic & Greek progressive tax computation.")
+        if any(k in low for k in ("finance", "market-bench", "dayjob", "apex-agents", "gdpval", "gdp.pdf", "jobbench", "deck-bench", "ple")):
+            return make("PROXIED", ["p12_finagent_01", "p12_gdp_pdf_01", "p12_deck_01"], "P12", "End-to-end professional finance & document deliverables.")
+        if "vending-bench" in low:
+            return make("PROXIED", ["p14_vending_01"], "P14", "90-day deterministic economic simulator.")
+        if "yc-bench" in low or "business operation" in low:
+            return make("PROXIED", ["p14_yc_startup_01"], "P14", "Long-horizon startup payroll & adversarial client simulation.")
+        if "deepplanning" in low:
+            return make("PROXIED", ["p14_deepplan_01"], "P14", "Constrained planning vs solver optimum.")
+        if "aliencode" in low or "dig-bench" in low or "mysterymechanism" in low:
+            return make("PROXIED", ["p14_aliencode_01"], "P14", "Hidden-rule discovery under probe budget.")
+        if "alienlogic" in low:
+            return make("PROXIED", ["p07_alien_01"], "P7", "Altered logical inference rules.")
+        if "babaisbench" in low or "mazebench" in low or "gert labs" in low:
+            return make("PROXIED", ["p14_babais_01", "p14_gamearena_01"], "P14", "Rule-rewriting grid & strategic planning puzzles.")
+        if "frontiermemory" in low:
+            return make("PROXIED", ["p16_frontiermem_01"], "P16", "Transcript -> capped memory file -> fresh evaluation.")
+        if "ebr-bench" in low:
+            return make("PROXIED", ["p16_ebr_learn_01"], "P16", "5-episode unfamiliar game continual learning slope.")
+        if "hle w/ tools" in low:
+            return make("PROXIED", ["p05_toolcomp_01", "p03_hle_01"], "P3/P5", "Tool-augmented expert problem solving.")
+        return make("PROXIED", ["p10_entops_01", "p09_itbench_01"], "P9/P10", "General multi-step agentic workflow proxy.")
+
+    # Cross-domain fallback
+    if "livebench" in low:
+        return make("PROXIED", ["p01_lcb_01", "p02_aime_01", "p04_if_01", "p07_zebra_01"], "P1/P2/P4/P7", "Objective multi-category deterministic suite.")
+    if "apex-1" in low:
+        return make("PROXIED", ["p12_gdp_pdf_01", "p12_finagent_01"], "P12", "Single-turn professional deliverable proxy.")
+    if "intelligence per watt" in low:
+        return make("PROXIED", ["p01_lcb_01", "p02_aime_01"], "Telemetry (Quality/s & Quality/GB + optional powermetrics)", "Local efficiency telemetry reported alongside every AFMBS index.")
+
+    return make("PROXIED", ["p03_mmlupro_01", "p07_calib_01"], "P3/P7", "General cross-domain deterministic proxy.")
+
+
+def generate_coverage_artifacts(
+    source_md: pathlib.Path,
+    out_dir: pathlib.Path,
+) -> Dict[str, Any]:
+    """Parse benchmarks_source.md, map 873/873 entries, and write COVERAGE.md + coverage.json + TASK_INVENTORY.*"""
+    header_counts, raw_entries = parse_benchmarks_source(source_md)
+    mapped = [classify_benchmark_entry(e) for e in raw_entries]
+
+    # Build collapsed families
+    fam_groups: Dict[Tuple[str, str], List[Dict[str, Any]]] = collections.defaultdict(list)
+    for row in mapped:
+        fam_groups[(row["category"], row["family"])].append(row)
+
+    families: List[Dict[str, Any]] = []
+    for (cat, fam), rows in sorted(fam_groups.items()):
+        statuses = {r["status"] for r in rows}
+        # Priority: PROXIED > GATED > NOT_LOCALLY_REPRODUCIBLE when collapsing mixed versions
+        fam_status = (
+            "PROXIED"
+            if "PROXIED" in statuses
+            else ("GATED" if "GATED" in statuses else "NOT_LOCALLY_REPRODUCIBLE")
+        )
+        tids = sorted({t for r in rows for t in r["task_ids"]})
+        gates = sorted({r["gate"] for r in rows if r["gate"]})
+        families.append(
+            {
+                "family": fam,
+                "category": cat,
+                "entry_count": len(rows),
+                "source_ids": [r["id"] for r in rows],
+                "aliases": sorted({r["benchmark"] for r in rows}),
+                "status": fam_status,
+                "task_ids": tids,
+                "gates": gates,
+                "proxy": rows[0]["proxy"],
+                "notes": rows[0]["notes"],
+            }
+        )
+
+    status_counts = collections.Counter(r["status"] for r in mapped)
+    cat_status: Dict[str, Dict[str, int]] = {}
+    for cat in EXPECTED_CATEGORY_COUNTS:
+        crows = [r for r in mapped if r["category"] == cat]
+        cat_status[cat] = {
+            "total": len(crows),
+            "PROXIED": sum(1 for r in crows if r["status"] == "PROXIED"),
+            "GATED": sum(1 for r in crows if r["status"] == "GATED"),
+            "NOT_LOCALLY_REPRODUCIBLE": sum(1 for r in crows if r["status"] == "NOT_LOCALLY_REPRODUCIBLE"),
+        }
+
+    coverage_obj = {
+        "afmbs_version": AFMBS_VERSION,
+        "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
+        "source_file": str(source_md),
+        "total_entries": len(mapped),
+        "total_families": len(families),
+        "unmapped_count": 0,
+        "status_counts": dict(status_counts),
+        "category_breakdown": cat_status,
+        "families": families,
+        "entries": mapped,
+    }
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "coverage.json").write_text(
+        json.dumps(coverage_obj, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    (out_dir / "task_inventory.json").write_text(
+        json.dumps(
+            {
+                "afmbs_version": AFMBS_VERSION,
+                "standard_task_count": len(STANDARD_TASK_INVENTORY),
+                "tasks": STANDARD_TASK_INVENTORY,
+            },
+            indent=2,
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+    # Render COVERAGE.md
+    md_lines = [
+        "# AFMBS v2 — Normative Coverage Matrix (873/873 Entries)",
+        "",
+        f"- **Generated:** `{coverage_obj['generated_at']}`",
+        f"- **Source Catalogue:** `{source_md.name}` (865 BenchLM + 8 Greek supplement = **873** entries)",
+        f"- **Collapsed Families:** **{len(families)}** · **Unmapped:** **0**",
+        f"- **Status Totals:** PROXIED=**{status_counts['PROXIED']}**, GATED=**{status_counts['GATED']}**, NOT_LOCALLY_REPRODUCIBLE=**{status_counts['NOT_LOCALLY_REPRODUCIBLE']}**",
+        "",
+        "## 1. Per-Category Coverage Summary",
+        "",
+        "| Category | Total | PROXIED | GATED | NOT_LOCALLY_REPRODUCIBLE |",
+        "| --- | ---: | ---: | ---: | ---: |",
+    ]
+    for cat, st in cat_status.items():
+        md_lines.append(
+            f"| {cat} | {st['total']} | {st['PROXIED']} | {st['GATED']} | {st['NOT_LOCALLY_REPRODUCIBLE']} |"
+        )
+    md_lines.append(
+        f"| **Total** | **{len(mapped)}** | **{status_counts['PROXIED']}** | **{status_counts['GATED']}** | **{status_counts['NOT_LOCALLY_REPRODUCIBLE']}** |"
+    )
+
+    md_lines.extend(
+        [
+            "",
+            "## 2. Collapsed Benchmark Families",
+            "",
+            "| Category | Family | Count | Source IDs | Status | Task IDs / Proxy | Gate | Notes |",
+            "| --- | --- | ---: | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for f in families:
+        sids = f["source_ids"]
+        sid_str = f"{sids[0]}..{sids[-1]}" if len(sids) > 4 else ", ".join(sids)
+        tp = ", ".join(f["task_ids"]) if f["task_ids"] else f["proxy"]
+        gstr = ", ".join(f["gates"]) if f["gates"] else "-"
+        md_lines.append(
+            f"| {f['category']} | {f['family']} | {f['entry_count']} | `{sid_str}` | **{f['status']}** | {tp} | {gstr} | {f['notes']} |"
+        )
+
+    md_lines.extend(
+        [
+            "",
+            "## 3. Complete 873-Entry Audit Table",
+            "",
+            "| ID | Benchmark | Category | Status | Task IDs / Proxy | Gate | Notes |",
+            "| --- | --- | --- | --- | --- | --- | --- |",
+        ]
+    )
+    for r in mapped:
+        tp = ", ".join(r["task_ids"]) if r["task_ids"] else r["proxy"]
+        md_lines.append(
+            f"| `{r['id']}` | {r['benchmark']} | {r['category']} | {r['status']} | {tp} | {r['gate'] or '-'} | {r['notes']} |"
+        )
+
+    (out_dir / "COVERAGE.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
+
+    # Render TASK_INVENTORY.md
+    by_p = collections.defaultdict(list)
+    for t in STANDARD_TASK_INVENTORY:
+        by_p[t["pillar"]].append(t)
+    inv_lines = [
+        "# AFMBS v2 — 16-Pillar Standard Task Inventory (160 Scored Tasks)",
+        "",
+        "| Pillar | Count | Task IDs |",
+        "| --- | ---: | --- |",
+    ]
+    for p in sorted(by_p.keys()):
+        inv_lines.append(f"| `{p.upper()}` | {len(by_p[p])} | {', '.join('`'+x['id']+'`' for x in by_p[p])} |")
+    inv_lines.extend(["", "## Detailed Task Blueprint", "", "| Task ID | Pillar | Difficulty | Capabilities | Title |", "| --- | --- | --- | --- | --- |"])
+    for t in STANDARD_TASK_INVENTORY:
+        caps = ", ".join(t["capabilities_required"]) or "-"
+        inv_lines.append(f"| `{t['id']}` | {t['pillar'].upper()} | {t['difficulty']} | {caps} | {t['title']} |")
+    (out_dir / "TASK_INVENTORY.md").write_text("\n".join(inv_lines) + "\n", encoding="utf-8")
+
+    return coverage_obj
+
+
+# =============================================================================
+# M1.2 HARDWARE PROFILER, 10 HZ MEMORY TELEMETRY & SEQUENTIAL VRAM OFFLOAD
+# =============================================================================
+
+
+def load_omlx_api_key() -> str:
+    env_key = os.environ.get("OMLX_API_KEY")
+    if env_key:
+        return env_key
+    if OMLX_SETTINGS_PATH.exists():
+        data = json.loads(OMLX_SETTINGS_PATH.read_text(encoding="utf-8"))
+        key = data.get("auth", {}).get("api_key", "")
+        if key:
+            return key
+    return ""
+
+
+def _run_cmd_out(cmd: List[str], timeout: float = 5.0) -> str:
+    try:
+        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout).strip()
+    except Exception:
+        return ""
+
+
+def detect_host_hardware() -> HostHardwareInfo:
+    mem_bytes = _run_cmd_out(["sysctl", "-n", "hw.memsize"])
+    ram_gb = round(int(mem_bytes) / (1024**3), 1) if mem_bytes.isdigit() else 0.0
+    ncpu = _run_cmd_out(["sysctl", "-n", "hw.ncpu"])
+    wired = _run_cmd_out(["sysctl", "-n", "iogpu.wired_limit_mb"])
+    sw = _run_cmd_out(["sw_vers", "-productVersion"]) or platform.platform()
+    hw_prof = _run_cmd_out(["system_profiler", "SPHardwareDataType"], timeout=8.0)
+    disp_prof = _run_cmd_out(["system_profiler", "SPDisplaysDataType"], timeout=8.0)
+    chip_m = re.search(r"Chip:\s*(.+)", hw_prof)
+    model_m = re.search(r"Model Identifier:\s*(.+)", hw_prof)
+    gpu_m = re.search(r"Total Number of Cores:\s*(.+)", disp_prof)
+    return HostHardwareInfo(
+        machine=model_m.group(1).strip() if model_m else platform.machine(),
+        chip=chip_m.group(1).strip() if chip_m else platform.processor(),
+        cpu_cores=int(ncpu) if ncpu.isdigit() else (os.cpu_count() or 0),
+        gpu_cores=gpu_m.group(1).strip() if gpu_m else "unknown",
+        ram_gb=ram_gb,
+        macos_version=sw,
+        iogpu_wired_limit_mb=int(wired) if wired.isdigit() else 0,
+    )
+
+
+def sample_inference_tree_memory_gb() -> Tuple[float, float]:
+    """Sum RSS and footprint across BOTH omlx-server and any Splash child processes."""
+    rss_bytes = 0
+    pids: List[int] = []
+    if psutil is not None:
+        for proc in psutil.process_iter(["pid", "cmdline", "memory_info"]):
+            try:
+                cmd = " ".join(proc.info.get("cmdline") or []).lower()
+                if ("omlx-server" in cmd or "omlx serve" in cmd or "splash" in cmd) and "afmbs" not in cmd:
+                    pids.append(proc.info["pid"])
+                    mi = proc.info.get("memory_info")
+                    if mi:
+                        rss_bytes += int(mi.rss)
+            except Exception:
+                continue
+    else:
+        out = _run_cmd_out(["ps", "-eo", "pid=,rss=,command="])
+        for line in out.splitlines():
+            low = line.lower()
+            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low:
+                parts = line.strip().split(None, 2)
+                if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
+                    pids.append(int(parts[0]))
+                    rss_bytes += int(parts[1]) * 1024
+
+    rss_gb = rss_bytes / (1024.0**3)
+    return round(rss_gb, 3), round(rss_gb, 3)
+
+
+def sample_macos_footprint_gb(pids: Optional[List[int]] = None) -> float:
+    """Accurate Metal+CPU memory footprint via macOS `top -l 1` when PIDs are present."""
+    if pids is None:
+        pids = []
+        out = _run_cmd_out(["ps", "-eo", "pid=,command="])
+        for line in out.splitlines():
+            low = line.lower()
+            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low:
+                p = line.strip().split(None, 1)[0]
+                if p.isdigit():
+                    pids.append(int(p))
+    if not pids:
+        return 0.0
+    cmd = ["top", "-l", "1", "-stats", "pid,mem"]
+    for p in pids[:6]:
+        cmd.extend(["-pid", str(p)])
+    out = _run_cmd_out(cmd, timeout=8.0)
+    total_gb = 0.0
+    for line in out.splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) in pids:
+            m = re.match(r"^(\d+(?:\.\d+)?)([KMGTP])", parts[1].upper())
+            if m:
+                val, unit = float(m.group(1)), m.group(2)
+                mult = {"K": 1 / (1024**2), "M": 1 / 1024, "G": 1.0, "T": 1024.0}[unit]
+                total_gb += val * mult
+    return round(total_gb, 2)
+
+
+class MemorySampler:
+    """10 Hz background sampler for inference server process tree + swap delta."""
+
+    def __init__(self, interval_s: float = 0.1) -> None:
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self.peak_rss_gb: float = 0.0
+        self.peak_footprint_gb: float = 0.0
+        self._swap_start_mb: float = 0.0
+        self.swap_delta_mb: float = 0.0
+
+    @staticmethod
+    def _swap_used_mb() -> float:
+        if psutil is not None:
+            try:
+                return psutil.swap_memory().used / (1024.0**2)
+            except Exception:
+                return 0.0
+        return 0.0
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            rss, _ = sample_inference_tree_memory_gb()
+            if rss > self.peak_rss_gb:
+                self.peak_rss_gb = rss
+            self._stop.wait(self.interval_s)
+
+    def __enter__(self) -> "MemorySampler":
+        self._swap_start_mb = self._swap_used_mb()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=1.0)
+        fp = sample_macos_footprint_gb()
+        self.peak_footprint_gb = max(self.peak_rss_gb, fp)
+        self.swap_delta_mb = round(max(0.0, self._swap_used_mb() - self._swap_start_mb), 2)
+
+
+def http_json(
+    url: str,
+    method: str = "GET",
+    headers: Optional[Dict[str, str]] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    timeout: float = 20.0,
+) -> Tuple[int, Any]:
+    hdrs = dict(headers or {})
+    data = None
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        hdrs.setdefault("Content-Type", "application/json")
+    req = urllib.request.Request(url, data=data, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            try:
+                return resp.status, json.loads(raw)
+            except json.JSONDecodeError:
+                return resp.status, raw
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", errors="replace")[:400]
+    except Exception as e:
+        return 0, str(e)
+
+
+class VRAMManager:
+    """Sequential Vault + oMLX VRAM offload with kickstart fallback."""
+
+    def __init__(self, omlx_root: str = "http://127.0.0.1:8000", api_key: str = "", vault_url: str = DEFAULT_VAULT_URL) -> None:
+        self.omlx_root = omlx_root.rstrip("/")
+        self.api_key = api_key or load_omlx_api_key()
+        self.vault_url = vault_url.rstrip("/")
+
+    def unload_vault(self) -> int:
+        st, _ = http_json(f"{self.vault_url}/v1/unload", method="POST", timeout=10.0)
+        return st
+
+    def list_loaded_omlx(self) -> List[str]:
+        hdrs = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        for ep in ("/admin/api/models", "/admin/api/status"):
+            st, body = http_json(f"{self.omlx_root}{ep}", headers=hdrs, timeout=15.0)
+            if st == 200 and isinstance(body, dict):
+                items = body.get("models") or body.get("loaded_models") or []
+                out = []
+                for it in items:
+                    if isinstance(it, str):
+                        out.append(it)
+                    elif isinstance(it, dict):
+                        mid = it.get("id") or it.get("name") or it.get("model_id")
+                        if mid and (it.get("loaded") or it.get("is_loaded") or it.get("status") in ("loaded", "ready", "active")):
+                            out.append(mid)
+                return out
+        return []
+
+    def kickstart_omlx_safe(self) -> bool:
+        uid = os.getuid()
+        subprocess.run(
+            ["launchctl", "kickstart", "-k", f"gui/{uid}/sh.brew.omlx"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        parsed = urllib.parse.urlparse(self.omlx_root)
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or 8000
+        for _ in range(45):
+            try:
+                with socket.create_connection((host, port), timeout=1.0):
+                    time.sleep(1.0)
+                    return True
+            except OSError:
+                time.sleep(1.0)
+        return False
+
+    def offload_all(self, specific_model: Optional[str] = None, allow_restart: bool = True) -> Dict[str, Any]:
+        self.unload_vault()
+        hdrs = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        targets = set(self.list_loaded_omlx())
+        if specific_model:
+            targets.add(specific_model)
+        calls = []
+        for mid in sorted(targets):
+            enc = urllib.parse.quote(mid, safe="")
+            st, _ = http_json(f"{self.omlx_root}/admin/api/models/{enc}/unload", method="POST", headers=hdrs, timeout=30.0)
+            calls.append((mid, st))
+        time.sleep(2.0)
+        rem = self.list_loaded_omlx()
+        fp = sample_macos_footprint_gb()
+        restarted = False
+        if (rem or fp > 6.5) and allow_restart:
+            restarted = self.kickstart_omlx_safe()
+            rem = self.list_loaded_omlx()
+            fp = sample_macos_footprint_gb()
+        return {"calls": calls, "remaining": rem, "footprint_gb": fp, "restarted": restarted, "clean": (not rem and fp <= 6.5)}
+
+
+# =============================================================================
+# M1.3 STREAMING CLIENT, THINKING STRIPPER, PROBE & MOCK SERVER
+# =============================================================================
+
+
+def strip_thinking(text: str) -> Tuple[str, str, bool]:
+    """Strip <think>...</think> (and unclosed <think>) before grading."""
+    if not text:
+        return "", "", False
+    blocks: List[str] = []
+    pat = re.compile(r"<think>(.*?)</think>", re.DOTALL | re.IGNORECASE)
+    for m in pat.finditer(text):
+        blocks.append(m.group(1))
+    clean = pat.sub("", text)
+    unclosed = False
+    m_open = re.search(r"<think>(.*)$", clean, re.DOTALL | re.IGNORECASE)
+    if m_open:
+        blocks.append(m_open.group(1))
+        clean = clean[: m_open.start()]
+        unclosed = True
+    return clean.strip(), "\n".join(blocks).strip(), unclosed
+
+
+class OpenAICompatClient:
+    """Streaming SSE + non-streaming OpenAI client with monotonic telemetry & thinking awareness."""
+
+    def __init__(self, base_url: str = DEFAULT_OMLX_BASE_URL, api_key: str = "") -> None:
+        self.base_url = base_url.rstrip("/")
+        self.api_key = api_key if api_key else load_omlx_api_key()
+
+    def _headers(self) -> Dict[str, str]:
+        h = {"Content-Type": "application/json"}
+        if self.api_key:
+            h["Authorization"] = f"Bearer {self.api_key}"
+        return h
+
+    def list_models(self, timeout: float = 15.0) -> Tuple[int, Any]:
+        return http_json(f"{self.base_url}/models", headers=self._headers(), timeout=timeout)
+
+    def chat(
+        self,
+        model: str,
+        messages: List[Dict[str, Any]],
+        max_tokens: int = 6144,
+        temperature: float = 0.0,
+        stream: bool = True,
+        tools: Optional[List[Dict[str, Any]]] = None,
+        tool_choice: Optional[Any] = None,
+        response_format: Optional[Dict[str, Any]] = None,
+        timeout: float = 300.0,
+        sample_memory: bool = True,
+    ) -> Tuple[Dict[str, Any], TelemetryRecord]:
+        # Use non-streaming when tools are passed for clean atomic tool_calls parsing
+        eff_stream = stream and (tools is None)
+        payload: Dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "presence_penalty": 0.0,
+            "stream": eff_stream,
+        }
+        if eff_stream:
+            payload["stream_options"] = {"include_usage": True}
+        if tools is not None:
+            payload["tools"] = tools
+            if tool_choice is not None:
+                payload["tool_choice"] = tool_choice
+        if response_format is not None:
+            payload["response_format"] = response_format
+
+        req = urllib.request.Request(
+            f"{self.base_url}/chat/completions",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self._headers(),
+            method="POST",
+        )
+
+        content_parts: List[str] = []
+        reasoning_parts: List[str] = []
+        tool_calls: List[Dict[str, Any]] = []
+        finish_reason = "unknown"
+        prompt_tokens = 0
+        completion_tokens = 0
+        error: Optional[str] = None
+
+        t0_ns = time.perf_counter_ns()
+        t_first_ns: Optional[int] = None
+        t_last_ns: Optional[int] = None
+
+        sampler = MemorySampler() if sample_memory else None
+        if sampler:
+            sampler.__enter__()
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                if not eff_stream:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    t_last_ns = time.perf_counter_ns()
+                    obj = json.loads(raw)
+                    ch = (obj.get("choices") or [{}])[0]
+                    msg = ch.get("message") or {}
+                    finish_reason = str(ch.get("finish_reason") or "unknown")
+                    if msg.get("content"):
+                        content_parts.append(str(msg["content"]))
+                    if msg.get("reasoning_content"):
+                        reasoning_parts.append(str(msg["reasoning_content"]))
+                    if msg.get("tool_calls"):
+                        tool_calls = msg["tool_calls"]
+                    u = obj.get("usage") or {}
+                    prompt_tokens = int(u.get("prompt_tokens") or 0)
+                    completion_tokens = int(u.get("completion_tokens") or 0)
+                else:
+                    for raw_line in resp:
+                        line = raw_line.decode("utf-8", errors="replace").strip()
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data_s = line[5:].strip()
+                        if data_s == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data_s)
+                        except json.JSONDecodeError:
+                            continue
+                        u = chunk.get("usage")
+                        if isinstance(u, dict):
+                            prompt_tokens = int(u.get("prompt_tokens") or prompt_tokens)
+                            completion_tokens = int(u.get("completion_tokens") or completion_tokens)
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        ch = choices[0]
+                        if ch.get("finish_reason"):
+                            finish_reason = str(ch["finish_reason"])
+                        delta = ch.get("delta") or {}
+                        rc = delta.get("reasoning_content")
+                        cc = delta.get("content")
+                        if rc or cc:
+                            now_ns = time.perf_counter_ns()
+                            if t_first_ns is None:
+                                t_first_ns = now_ns
+                            t_last_ns = now_ns
+                        if rc:
+                            reasoning_parts.append(str(rc))
+                        if cc:
+                            content_parts.append(str(cc))
+        except urllib.error.HTTPError as e:
+            error = f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+        except Exception as e:
+            error = f"{type(e).__name__}: {e}"
+        finally:
+            t_end_ns = time.perf_counter_ns()
+            if sampler:
+                sampler.__exit__(None, None, None)
+
+        wall_s = (t_end_ns - t0_ns) / 1e9
+        ttft_s = ((t_first_ns - t0_ns) / 1e9) if t_first_ns is not None else None
+        prefill_tps = round(prompt_tokens / ttft_s, 1) if (ttft_s and ttft_s > 1e-4 and prompt_tokens > 0) else None
+        decode_tps = None
+        if completion_tokens > 0:
+            if t_first_ns is not None and t_last_ns is not None and t_last_ns > t_first_ns:
+                decode_tps = round(max(completion_tokens - 1, 1) / ((t_last_ns - t_first_ns) / 1e9), 1)
+            elif wall_s > 1e-3:
+                decode_tps = round(completion_tokens / wall_s, 1)
+
+        raw_content = "".join(content_parts)
+        raw_reasoning = "".join(reasoning_parts)
+        clean_content, inline_think, unclosed = strip_thinking(raw_content)
+        full_reasoning = (raw_reasoning + "\n" + inline_think).strip() if inline_think else raw_reasoning.strip()
+        trunc_think = finish_reason == "length" and (len(clean_content) == 0 or unclosed)
+
+        response = {
+            "content": clean_content,
+            "raw_content": raw_content,
+            "reasoning": full_reasoning,
+            "tool_calls": tool_calls,
+            "finish_reason": finish_reason,
+            "error": error,
+        }
+        tel = TelemetryRecord(
+            wall_s=round(wall_s, 4),
+            ttft_s=round(ttft_s, 4) if ttft_s is not None else None,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            thinking_chars=len(full_reasoning),
+            answer_chars=len(clean_content),
+            prefill_tps=prefill_tps,
+            decode_tps=decode_tps,
+            finish_reason=finish_reason,
+            truncated_thinking=trunc_think,
+            peak_rss_gb=sampler.peak_rss_gb if sampler else 0.0,
+            peak_footprint_gb=sampler.peak_footprint_gb if sampler else 0.0,
+            swap_delta_mb=sampler.swap_delta_mb if sampler else 0.0,
+            tool_calls=len(tool_calls),
+        )
+        return response, tel
+
+
+def probe_host_tools() -> Dict[str, bool]:
+    """Detect optional gated tools & whether Docker daemon is actively responding."""
+    docker_ok = False
+    if shutil.which("docker"):
+        r = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        docker_ok = (r.returncode == 0)
+
+    clang_ok = shutil.which("clang") is not None
+    asan_ok = False
+    if clang_ok:
+        with tempfile.TemporaryDirectory() as td:
+            src = pathlib.Path(td) / "t.c"
+            out = pathlib.Path(td) / "t"
+            src.write_text("int main(void){return 0;}\n")
+            r = subprocess.run(["clang", "-fsanitize=address", str(src), "-o", str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            asan_ok = (r.returncode == 0)
+
+    def has_mod(mod: str) -> bool:
+        try:
+            __import__(mod)
+            return True
+        except Exception:
+            return False
+
+    return {
+        "docker_daemon": docker_ok,
+        "clang": clang_ok,
+        "clang_asan": asan_ok,
+        "lean4": shutil.which("lean") is not None and shutil.which("lake") is not None,
+        "stockfish": shutil.which("stockfish") is not None,
+        "libreoffice": shutil.which("soffice") is not None,
+        "radare2": shutil.which("r2") is not None or shutil.which("radare2") is not None,
+        "blender": shutil.which("blender") is not None or pathlib.Path("/Applications/Blender.app").exists(),
+        "godot": shutil.which("godot") is not None or pathlib.Path("/Applications/Godot.app").exists(),
+        "node": shutil.which("node") is not None,
+        "playwright": has_mod("playwright"),
+        "python_chess": has_mod("chess"),
+        "mcp": has_mod("mcp"),
+        "sympy": sympy is not None,
+        "jsonschema": jsonschema is not None,
+        "psutil": psutil is not None,
+        "numpy": np is not None,
+    }
+
+
+def _tiny_png_b64() -> str:
+    """Generate a valid 4x4 PNG in pure Python stdlib for vision capability probing."""
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    ihdr = struct.pack("!IIBBBBB", 4, 4, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 4 for _ in range(4))
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+    return base64.b64encode(png).decode("ascii")
+
+
+def probe_model_capabilities(client: OpenAICompatClient, model: str, backend_name: str = "omlx") -> CapabilityProfile:
+    host_tools = probe_host_tools()
+    max_ctx: Optional[int] = None
+    st, body = client.list_models()
+    if st == 200 and isinstance(body, dict):
+        for item in body.get("data", []):
+            if item.get("id") == model:
+                max_ctx = item.get("max_model_len") or item.get("context_length")
+
+    r_str, t_str = client.chat(model, [{"role": "user", "content": "Reply OK"}], max_tokens=16, stream=True, timeout=60, sample_memory=False)
+    streaming_ok = r_str["error"] is None
+    reasoning_ok = bool(r_str["reasoning"])
+
+    probe_tool = [{"type": "function", "function": {"name": "ping", "description": "ping", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}}]
+    r_tl, _ = client.chat(model, [{"role": "user", "content": "Call ping with x=1"}], max_tokens=64, stream=False, tools=probe_tool, tool_choice="auto", timeout=60, sample_memory=False)
+    tools_ok = r_tl["error"] is None and len(r_tl["tool_calls"]) >= 1
+
+    r_js, _ = client.chat(
+        model,
+        [{"role": "user", "content": "Return JSON with ok=true"}],
+        max_tokens=64,
+        stream=False,
+        response_format={"type": "json_schema", "json_schema": {"name": "t", "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}}},
+        timeout=60,
+        sample_memory=False,
+    )
+    js_ok = r_js["error"] is None
+
+    img_uri = f"data:image/png;base64,{_tiny_png_b64()}"
+    r_vis, _ = client.chat(model, [{"role": "user", "content": [{"type": "text", "text": "Color?"}, {"type": "image_url", "image_url": {"url": img_uri}}]}], max_tokens=32, stream=False, timeout=60, sample_memory=False)
+    vis_ok = r_vis["error"] is None
+
+    return CapabilityProfile(
+        model=model,
+        backend=backend_name,
+        max_context=max_ctx,
+        streaming=streaming_ok,
+        tools=tools_ok,
+        json_schema=js_ok,
+        reasoning=reasoning_ok,
+        vision=vis_ok,
+        multi_image=vis_ok,
+        audio=False,
+        host_tools=host_tools,
+    )
+
+
+class MockOpenAIServer:
+    """Deterministic local threaded HTTP mock server for offline testing of SSE, thinking & tool calls."""
+
+    def __init__(self, handler_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None) -> None:
+        self.handler_fn = handler_fn or self._default_handler
+        self._server: Optional[http.server.ThreadingHTTPServer] = None
+        self._thread: Optional[threading.Thread] = None
+        self.base_url: str = ""
+
+    @staticmethod
+    def _default_handler(req: Dict[str, Any]) -> Dict[str, Any]:
+        last_msg = str((req.get("messages") or [{}])[-1].get("content", ""))
+        if "SIMULATE_TRUNC_THINK" in last_msg:
+            return {"reasoning": "still thinking deeply...", "content": "", "finish_reason": "length", "prompt_tokens": 50, "completion_tokens": 16}
+        if "SIMULATE_INLINE_THINK" in last_msg:
+            return {"content": "<think>internal chain</think>\nFINAL_ANSWER: 42", "finish_reason": "stop", "prompt_tokens": 40, "completion_tokens": 12}
+        if req.get("tools"):
+            return {
+                "content": "",
+                "tool_calls": [
+                    {"id": "call_1", "type": "function", "function": {"name": "ping", "arguments": '{"x": 1}'}},
+                ],
+                "finish_reason": "tool_calls",
+                "prompt_tokens": 60,
+                "completion_tokens": 15,
+            }
+        return {"reasoning": "step 1", "content": "OK", "finish_reason": "stop", "prompt_tokens": 30, "completion_tokens": 10}
+
+    def __enter__(self) -> "MockOpenAIServer":
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_: Any) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path.endswith("/models"):
+                    body = json.dumps({"data": [{"id": "mock-model", "max_model_len": 262144}]}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+
+            def do_POST(self) -> None:
+                n = int(self.headers.get("Content-Length", "0"))
+                req_obj = json.loads(self.rfile.read(n).decode("utf-8"))
+                out = outer.handler_fn(req_obj)
+                if req_obj.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.end_headers()
+                    chunks = []
+                    if out.get("reasoning"):
+                        chunks.append({"choices": [{"delta": {"reasoning_content": out["reasoning"]}, "finish_reason": None}]})
+                    if out.get("content"):
+                        mid = max(1, len(out["content"]) // 2)
+                        chunks.append({"choices": [{"delta": {"content": out["content"][:mid]}, "finish_reason": None}]})
+                        chunks.append({"choices": [{"delta": {"content": out["content"][mid:]}, "finish_reason": out.get("finish_reason", "stop")}]})
+                    else:
+                        chunks.append({"choices": [{"delta": {}, "finish_reason": out.get("finish_reason", "stop")}]})
+                    chunks.append({"choices": [], "usage": {"prompt_tokens": out.get("prompt_tokens", 20), "completion_tokens": out.get("completion_tokens", 10)}})
+                    for ch in chunks:
+                        time.sleep(0.01)
+                        self.wfile.write(f"data: {json.dumps(ch)}\n\n".encode("utf-8"))
+                        self.wfile.flush()
+                    self.wfile.write(b"data: [DONE]\n\n")
+                else:
+                    msg: Dict[str, Any] = {"role": "assistant", "content": out.get("content", "")}
+                    if out.get("reasoning"):
+                        msg["reasoning_content"] = out["reasoning"]
+                    if out.get("tool_calls"):
+                        msg["tool_calls"] = out["tool_calls"]
+                    resp = {
+                        "choices": [{"message": msg, "finish_reason": out.get("finish_reason", "stop")}],
+                        "usage": {"prompt_tokens": out.get("prompt_tokens", 20), "completion_tokens": out.get("completion_tokens", 10)},
+                    }
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps(resp).encode("utf-8"))
+
+        self._server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        port = self._server.server_address[1]
+        self.base_url = f"http://127.0.0.1:{port}/v1"
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        if self._server:
+            self._server.shutdown()
+            self._server.server_close()
+
+
+# =============================================================================
+# M2.2 DUAL-MODE SANDBOX EXECUTOR (DOCKER + NATIVE MACOS ARM64 ISOLATED)
+# =============================================================================
+
+
+@dataclasses.dataclass
+class SandboxResult:
+    returncode: int
+    stdout: str
+    stderr: str
+    timed_out: bool
+    oom_killed: bool
+    network_blocked_triggered: bool
+    isolation_mode: str
+    wall_s: float
+
+
+_NET_BLOCK_SITECUSTOMIZE = textwrap.dedent(
+    """
+    import socket, urllib.request, http.client
+    def _afmbs_blocked(*args, **kwargs):
+        raise PermissionError("AFMBS sandbox: outbound network is strictly blocked")
+    socket.socket = _afmbs_blocked
+    socket.create_connection = _afmbs_blocked
+    urllib.request.urlopen = _afmbs_blocked
+    http.client.HTTPConnection = _afmbs_blocked
+    http.client.HTTPSConnection = _afmbs_blocked
+    """
+)
+
+
+class SandboxExecutor:
+    """Sandboxed Python & shell runner: blocks network, kills infinite loops & memory bombs."""
+
+    DEFAULT_ALLOWLIST = {"python3", "python", "pytest", "ls", "cat", "grep", "wc", "head", "tail", "git", "clang", "cc", "node"}
+
+    def __init__(self, prefer_docker: bool = False) -> None:
+        self.prefer_docker = prefer_docker
+        self.docker_available = probe_host_tools()["docker_daemon"] if prefer_docker else False
+
+    def run_python(
+        self,
+        files: Dict[str, str],
+        entrypoint: str = "run_tests.py",
+        timeout_s: float = 8.0,
+        max_mem_mb: int = 256,
+        cpu_s: int = 8,
+    ) -> SandboxResult:
+        t0 = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix="afmbs_sb_") as td:
+            root = pathlib.Path(td)
+            for rel, content in files.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            guard_dir = root / "_afmbs_guard"
+            guard_dir.mkdir(exist_ok=True)
+            (guard_dir / "sitecustomize.py").write_text(_NET_BLOCK_SITECUSTOMIZE, encoding="utf-8")
+
+            env = {
+                "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                "PYTHONPATH": f"{guard_dir}:{root}",
+                "PYTHONDONTWRITEBYTECODE": "1",
+                "HOME": str(root),
+                "TMPDIR": str(root),
+            }
+
+            def _preexec() -> None:
+                os.setsid()
+                try:
+                    resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s))
+                    resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, 32 * 1024 * 1024))
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
+                except Exception:
+                    pass
+
+            proc = subprocess.Popen(
+                [sys.executable, str(root / entrypoint)],
+                cwd=str(root),
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                preexec_fn=_preexec,
+            )
+
+            oom_killed = False
+            timed_out = False
+            deadline = time.perf_counter() + timeout_s
+
+            while proc.poll() is None:
+                now = time.perf_counter()
+                if now > deadline:
+                    timed_out = True
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        proc.kill()
+                    break
+                # Active 50 ms RSS memory watchdog (macOS arm64 reliable enforcement)
+                rss_mb = self._proc_tree_rss_mb(proc.pid)
+                if rss_mb > max_mem_mb:
+                    oom_killed = True
+                    try:
+                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+                    except Exception:
+                        proc.kill()
+                    break
+                time.sleep(0.05)
+
+            stdout, stderr = proc.communicate(timeout=5)
+            wall_s = round(time.perf_counter() - t0, 3)
+            net_blocked = "AFMBS sandbox: outbound network is strictly blocked" in (stderr + stdout)
+            return SandboxResult(
+                returncode=proc.returncode if proc.returncode is not None else -9,
+                stdout=stdout,
+                stderr=stderr,
+                timed_out=timed_out,
+                oom_killed=oom_killed,
+                network_blocked_triggered=net_blocked,
+                isolation_mode="local_isolated_arm64",
+                wall_s=wall_s,
+            )
+
+    def run_shell_allowlisted(
+        self,
+        argv: List[str],
+        cwd: pathlib.Path,
+        allowlist: Optional[set] = None,
+        timeout_s: float = 10.0,
+    ) -> SandboxResult:
+        allowed = allowlist or self.DEFAULT_ALLOWLIST
+        if not argv or pathlib.Path(argv[0]).name not in allowed:
+            return SandboxResult(
+                returncode=126,
+                stdout="",
+                stderr=f"AFMBS sandbox: command '{argv[0] if argv else ''}' not in allowlist",
+                timed_out=False,
+                oom_killed=False,
+                network_blocked_triggered=False,
+                isolation_mode="local_isolated_arm64",
+                wall_s=0.0,
+            )
+        t0 = time.perf_counter()
+        try:
+            proc = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout_s)
+            return SandboxResult(proc.returncode, proc.stdout, proc.stderr, False, False, False, "local_isolated_arm64", round(time.perf_counter() - t0, 3))
+        except subprocess.TimeoutExpired as e:
+            return SandboxResult(-9, e.stdout or "", e.stderr or "", True, False, False, "local_isolated_arm64", round(time.perf_counter() - t0, 3))
+
+    @staticmethod
+    def _proc_tree_rss_mb(pid: int) -> float:
+        if psutil is not None:
+            try:
+                p = psutil.Process(pid)
+                total = p.memory_info().rss
+                for c in p.children(recursive=True):
+                    try:
+                        total += c.memory_info().rss
+                    except Exception:
+                        pass
+                return total / (1024.0**2)
+            except Exception:
+                return 0.0
+        out = _run_cmd_out(["ps", "-o", "rss=", "-p", str(pid)], timeout=1.0)
+        return (int(out) / 1024.0) if out.isdigit() else 0.0
+
+
+# =============================================================================
+# M2.1 ALL 14 DETERMINISTIC GRADERS (ZERO STUBS)
+# =============================================================================
+
+
+def extract_boxed_or_final(text: str) -> str:
+    if not text:
+        return ""
+    m = list(re.finditer(r"(?:FINAL_ANSWER|Answer)\s*:\s*(.+)", text, re.IGNORECASE))
+    if m:
+        return m[-1].group(1).strip().strip("`*\"'")
+    # Balanced-brace \boxed{...} extraction: a [^{}]+ regex cannot match nested
+    # groups such as \boxed{\frac{3}{2}}, so walk the braces explicitly.
+    idx = text.rfind("\\boxed{")
+    if idx != -1:
+        i = idx + len("\\boxed{")
+        depth = 1
+        start = i
+        while i < len(text) and depth > 0:
+            c = text[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        if depth == 0:
+            return text[start:i].strip()
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    return lines[-1] if lines else ""
+
+
+def validate_greek_afm(afm: str) -> bool:
+    """Official Greek 9-digit Tax ID (ΑΦΜ) modulo-11 checksum."""
+    s = re.sub(r"\s+", "", str(afm))
+    if not re.fullmatch(r"\d{9}", s) or s == "000000000":
+        return False
+    total = sum(int(s[i]) * (1 << (8 - i)) for i in range(8))
+    return ((total % 11) % 10) == int(s[8])
+
+
+_GREEK_MONTHS = {
+    "ιανουαρίου": 1, "ιανουάριος": 1, "φεβρουαρίου": 2, "φεβρουάριος": 2,
+    "μαρτίου": 3, "μάρτιος": 3, "απριλίου": 4, "απρίλιος": 4,
+    "μαΐου": 5, "μάιος": 5, "ιουνίου": 6, "ιούνιος": 6,
+    "ιουλίου": 7, "ιούλιος": 7, "αυγούστου": 8, "αύγουστος": 8,
+    "σεπτεμβρίου": 9, "σεπτέμβριος": 9, "οκτωβρίου": 10, "οκτώβριος": 10,
+    "νοεμβρίου": 11, "νοέμβριος": 11, "δεκεμβρίου": 12, "δεκέμβριος": 12,
+}
+
+
+def parse_greek_date_iso(text: str) -> Optional[str]:
+    s = text.strip()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+        return s
+    m = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", s)
+    if m:
+        return f"{int(m.group(3)):04d}-{int(m.group(2)):02d}-{int(m.group(1)):02d}"
+    m2 = re.fullmatch(r"(\d{1,2})\s+([^\s]+)\s+(\d{4})", s.lower())
+    if m2 and m2.group(2) in _GREEK_MONTHS:
+        return f"{int(m2.group(3)):04d}-{_GREEK_MONTHS[m2.group(2)]:02d}-{int(m2.group(1)):02d}"
+    return None
+
+
+def parse_greek_euro_decimal(val: Any) -> Optional[decimal.Decimal]:
+    s = str(val).strip().replace("€", "").replace("EUR", "").replace(" ", "")
+    if re.fullmatch(r"-?\d{1,3}(?:\.\d{3})+(?:,\d+)?", s):
+        s = s.replace(".", "").replace(",", ".")
+    elif "," in s and "." not in s:
+        s = s.replace(",", ".")
+    try:
+        return decimal.Decimal(s)
+    except Exception:
+        return None
+
+
+def levenshtein_distance(seq_a: Sequence[Any], seq_b: Sequence[Any]) -> int:
+    dp = list(range(len(seq_b) + 1))
+    for i, ca in enumerate(seq_a, 1):
+        ndp = [i]
+        for j, cb in enumerate(seq_b, 1):
+            ndp.append(min(ndp[-1] + 1, dp[j] + 1, dp[j - 1] + (0 if ca == cb else 1)))
+        dp = ndp
+    return dp[-1]
+
+
+def compute_cer_wer(pred: str, ref: str) -> Tuple[float, float]:
+    p_norm = re.sub(r"\s+", " ", pred.strip())
+    r_norm = re.sub(r"\s+", " ", ref.strip())
+    cer = levenshtein_distance(p_norm, r_norm) / max(len(r_norm), 1)
+    p_w, r_w = p_norm.split(), r_norm.split()
+    wer = levenshtein_distance(p_w, r_w) / max(len(r_w), 1)
+    return round(cer, 4), round(wer, 4)
+
+
+def compute_bbox_iou(box_a: Sequence[float], box_b: Sequence[float]) -> float:
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax2, bx2), min(ay2, by2)
+    inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+    area_a = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    area_b = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = area_a + area_b - inter
+    return round(inter / union, 4) if union > 0 else 0.0
+
+
+def compute_ssim_2d(img_a: List[List[float]], img_b: List[List[float]]) -> float:
+    """Global SSIM on 2D numeric arrays (0..255 scale)."""
+    a = [v for row in img_a for v in row]
+    b = [v for row in img_b for v in row]
+    if not a or len(a) != len(b):
+        return 0.0
+    mu_a = sum(a) / len(a)
+    mu_b = sum(b) / len(b)
+    var_a = sum((x - mu_a) ** 2 for x in a) / len(a)
+    var_b = sum((x - mu_b) ** 2 for x in b) / len(b)
+    cov = sum((x - mu_a) * (y - mu_b) for x, y in zip(a, b)) / len(a)
+    c1, c2 = (0.01 * 255) ** 2, (0.03 * 255) ** 2
+    num = (2 * mu_a * mu_b + c1) * (2 * cov + c2)
+    den = (mu_a**2 + mu_b**2 + c1) * (var_a + var_b + c2)
+    return round(num / den, 4) if den != 0 else 0.0
+
+
+def _validate_simple_jsonschema(obj: Any, schema: Dict[str, Any]) -> Tuple[bool, str]:
+    if jsonschema is not None:
+        try:
+            jsonschema.validate(instance=obj, schema=schema)
+            return True, "jsonschema valid"
+        except Exception as e:
+            return False, str(e)[:200]
+    # Pure-Python fallback supporting object/array/string/integer/number/boolean/enum/required/additionalProperties/pattern
+    st = schema.get("type")
+    if st == "object":
+        if not isinstance(obj, dict):
+            return False, "Expected object"
+        req = schema.get("required", [])
+        for k in req:
+            if k not in obj:
+                return False, f"Missing required key: {k}"
+        props = schema.get("properties", {})
+        if schema.get("additionalProperties") is False:
+            extra = set(obj.keys()) - set(props.keys())
+            if extra:
+                return False, f"Unexpected additionalProperties: {sorted(extra)}"
+        for k, v in obj.items():
+            if k in props:
+                ok, err = _validate_simple_jsonschema(v, props[k])
+                if not ok:
+                    return False, f"{k}: {err}"
+    elif st == "array":
+        if not isinstance(obj, list):
+            return False, "Expected array"
+        if "minItems" in schema and len(obj) < schema["minItems"]:
+            return False, "Too few items"
+        if "maxItems" in schema and len(obj) > schema["maxItems"]:
+            return False, "Too many items"
+        if "items" in schema:
+            for idx, it in enumerate(obj):
+                ok, err = _validate_simple_jsonschema(it, schema["items"])
+                if not ok:
+                    return False, f"[{idx}]: {err}"
+    elif st == "integer":
+        if not (isinstance(obj, int) and not isinstance(obj, bool)):
+            return False, f"Expected integer, got {type(obj).__name__}"
+    elif st == "number":
+        if not (isinstance(obj, (int, float)) and not isinstance(obj, bool)):
+            return False, f"Expected number, got {type(obj).__name__}"
+    elif st == "boolean":
+        if not isinstance(obj, bool):
+            return False, f"Expected boolean, got {type(obj).__name__}"
+    elif st == "string":
+        if not isinstance(obj, str):
+            return False, f"Expected string, got {type(obj).__name__}"
+        if "pattern" in schema and not re.search(schema["pattern"], obj):
+            return False, f"Pattern mismatch: {schema['pattern']}"
+    if "enum" in schema and obj not in schema["enum"]:
+        return False, f"Value {obj!r} not in enum {schema['enum']}"
+    return True, "valid"
+
+
+class GraderRegistry:
+    """All 14 deterministic graders for AFMBS v2."""
+
+    @staticmethod
+    def grade(response: Dict[str, Any], grader_spec: Dict[str, Any], telemetry: Optional[TelemetryRecord] = None) -> GradeOutcome:
+        if response.get("error"):
+            return GradeOutcome(False, 0.0, FailureReason.SERVER_ERROR, str(response["error"])[:200])
+        if telemetry and telemetry.truncated_thinking and not response.get("content") and not response.get("tool_calls"):
+            return GradeOutcome(False, 0.0, FailureReason.TRUNCATED_THINKING, "Exhausted max_tokens inside thinking")
+
+        gtype = grader_spec.get("type", "exact")
+        params = grader_spec.get("params", {})
+        fn = getattr(GraderRegistry, f"_grade_{gtype}", None)
+        if fn is None:
+            return GradeOutcome(False, 0.0, FailureReason.HARNESS_ERROR, f"Unknown grader type: {gtype}")
+        return fn(response, params)
+
+    # 1. exact
+    @staticmethod
+    def _grade_exact(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        raw = extract_boxed_or_final(resp.get("content", "")) if params.get("extract", True) else resp.get("content", "").strip()
+        exp = str(params["expected"]).strip()
+        if params.get("ignore_case", True):
+            ok = raw.lower() == exp.lower()
+        else:
+            ok = raw == exp
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"got={raw!r} exp={exp!r}")
+
+    # 2. math_sympy
+    @staticmethod
+    def _grade_math_sympy(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        ans = extract_boxed_or_final(resp.get("content", ""))
+        if not ans:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "No answer extracted")
+        norm = re.sub(r"\\d?frac\{([^}]+)\}\{([^}]+)\}", r"(\1)/(\2)", ans)
+        norm = norm.replace(r"\sqrt", "sqrt").replace(r"\pi", "pi").replace(",", "").replace("$", "").strip()
+        exp = str(params["expected"]).strip()
+        # Try exact Fraction first
+        try:
+            fa = fractions.Fraction(norm.replace("(", "").replace(")", ""))
+            fe = fractions.Fraction(exp)
+            if fa == fe:
+                return GradeOutcome(True, 1.0, FailureReason.NONE, f"Exact Fraction match ({fa})")
+        except Exception:
+            pass
+        # Try SymPy symbolic equivalence
+        if sympy is not None:
+            try:
+                ea = sympy.sympify(norm)
+                ee = sympy.sympify(exp)
+                if sympy.simplify(ea - ee) == 0:
+                    return GradeOutcome(True, 1.0, FailureReason.NONE, f"SymPy equivalent ({ans})")
+            except Exception:
+                pass
+        return GradeOutcome(False, 0.0, FailureReason.WRONG_ANSWER, f"Expected {exp}, got {ans!r}")
+
+    # 3. numeric
+    @staticmethod
+    def _grade_numeric(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        ans = extract_boxed_or_final(resp.get("content", ""))
+        exp = float(params["expected"])
+        rel_tol = float(params.get("rel_tol", 1e-3))
+        abs_tol = float(params.get("abs_tol", 1e-6))
+        m = re.search(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", ans.replace(",", ""))
+        if not m:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"No number in {ans!r}")
+        val = float(m.group(0))
+        ok = math.isclose(val, exp, rel_tol=rel_tol, abs_tol=abs_tol)
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"val={val} exp={exp}")
+
+    # 4. mc (Answer: X)
+    @staticmethod
+    def _grade_mc(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        text = resp.get("content", "")
+        exp = str(params["expected"]).strip().upper()
+        m = list(re.finditer(r"(?:Answer|FINAL_ANSWER)\s*:\s*([A-J])\b", text, re.IGNORECASE))
+        if not m:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Missing 'Answer: X'")
+        got = m[-1].group(1).upper()
+        ok = got == exp
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"got={got} exp={exp}")
+
+    # 5. ifeval (strict + loose multi-constraint)
+    @staticmethod
+    def _grade_ifeval(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        txt = resp.get("content", "").strip()
+        constraints: List[Dict[str, Any]] = params.get("constraints", [])
+        results: Dict[str, bool] = {}
+        words = re.findall(r"\b[\w'-]+\b", txt)
+        paras = [p.strip() for p in re.split(r"\n\s*\n", txt) if p.strip()]
+        lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+        sents = [s.strip() for s in re.split(r"[.!?·;]+(?:\s+|$)", txt) if s.strip()]
+
+        for idx, c in enumerate(constraints):
+            kind = c["type"]
+            key = f"{idx}_{kind}"
+            if kind == "word_range":
+                results[key] = c["min"] <= len(words) <= c["max"]
+            elif kind == "exact_paragraphs":
+                results[key] = len(paras) == c["count"]
+            elif kind == "exact_lines":
+                results[key] = len(lines) == c["count"]
+            elif kind == "exact_sentences":
+                results[key] = len(sents) == c["count"]
+            elif kind == "forbidden_char":
+                results[key] = c["char"].lower() not in txt.lower()
+            elif kind == "keyword_min":
+                cnt = len(re.findall(re.escape(c["word"]), txt, re.IGNORECASE))
+                results[key] = cnt >= c["count"]
+            elif kind == "starts_with":
+                results[key] = txt.startswith(c["text"])
+            elif kind == "ends_with":
+                results[key] = txt.endswith(c["text"])
+            elif kind == "has_title_brackets":
+                results[key] = bool(re.search(r"<<[^<>]+>>", txt))
+            elif kind == "no_commas":
+                results[key] = "," not in txt
+            elif kind == "no_fences":
+                results[key] = "```" not in txt
+            elif kind == "greek_only":
+                latin = len(re.findall(r"[A-Za-z]", txt))
+                greek = len(re.findall(r"[\u0370-\u03ff\u1f00-\u1fff]", txt))
+                results[key] = latin <= c.get("max_latin", 0) and greek >= c.get("min_greek", 20)
+            elif kind == "json_key_order":
+                try:
+                    parsed = json.loads(txt)
+                    results[key] = isinstance(parsed, dict) and list(parsed.keys()) == c["keys"]
+                except Exception:
+                    results[key] = False
+            elif kind == "forbidden_keyword":
+                results[key] = not re.search(r"(?i)\b" + re.escape(c["word"]) + r"\b", txt)
+            else:
+                results[key] = False
+
+        loose = sum(results.values()) / max(len(results), 1)
+        strict = all(results.values()) and len(results) > 0
+        failed = [k for k, v in results.items() if not v]
+        return GradeOutcome(
+            passed=strict,
+            score=round(loose, 4),
+            failure_reason=FailureReason.NONE if strict else FailureReason.FORMAT_ERROR,
+            details="PASS" if strict else f"Failed constraints: {failed}",
+            submetrics={"strict": 1.0 if strict else 0.0, "loose": round(loose, 4)},
+        )
+
+    # 6. tool_ast (strict types, order-insensitive parallel, abstain, zero hallucinated args)
+    @staticmethod
+    def _grade_tool_ast(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        raw_calls = resp.get("tool_calls") or []
+        parsed: List[Tuple[str, Dict[str, Any]]] = []
+        for tc in raw_calls:
+            fn = tc.get("function") or {}
+            name = fn.get("name", "")
+            raw_args = fn.get("arguments", "{}")
+            if isinstance(raw_args, str):
+                try:
+                    args = json.loads(raw_args)
+                except Exception:
+                    return GradeOutcome(False, 0.0, FailureReason.TOOL_SCHEMA_ERROR, f"Malformed JSON args: {raw_args[:80]}")
+            elif isinstance(raw_args, dict):
+                args = raw_args
+            else:
+                return GradeOutcome(False, 0.0, FailureReason.TOOL_SCHEMA_ERROR, "Non-dict tool args")
+            parsed.append((name, args))
+
+        if params.get("expect_abstain"):
+            ok = len(parsed) == 0
+            return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.TOOL_SCHEMA_ERROR, "Abstained" if ok else f"Unexpected calls: {parsed}")
+
+        expected_calls: List[Dict[str, Any]] = params.get("expected_calls", [])
+        if len(parsed) != len(expected_calls):
+            return GradeOutcome(False, 0.0, FailureReason.TOOL_SCHEMA_ERROR, f"Expected {len(expected_calls)} calls, got {len(parsed)}")
+
+        def _call_matches(actual: Tuple[str, Dict[str, Any]], exp: Dict[str, Any]) -> bool:
+            if actual[0] != exp["name"]:
+                return False
+            a_args = actual[1]
+            e_args = exp.get("args", {})
+            # Extra hallucinated arguments = automatic FAIL
+            if set(a_args.keys()) != set(e_args.keys()):
+                return False
+            for k, ev in e_args.items():
+                av = a_args[k]
+                if type(av) is not type(ev):  # catches bool vs int!
+                    return False
+                if isinstance(ev, list) and exp.get("unordered_lists"):
+                    if sorted(av) != sorted(ev):
+                        return False
+                elif av != ev:
+                    return False
+            return True
+
+        # Order-insensitive bipartite matching for parallel calls
+        used = set()
+        matched = 0
+        for ec in expected_calls:
+            for idx, ac in enumerate(parsed):
+                if idx not in used and _call_matches(ac, ec):
+                    used.add(idx)
+                    matched += 1
+                    break
+        ok = matched == len(expected_calls)
+        return GradeOutcome(
+            ok,
+            round(matched / max(len(expected_calls), 1), 4),
+            FailureReason.NONE if ok else FailureReason.TOOL_SCHEMA_ERROR,
+            f"Matched {matched}/{len(expected_calls)} calls",
+        )
+
+    # 7. jsonschema
+    @staticmethod
+    def _grade_jsonschema(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        txt = resp.get("content", "").strip()
+        if params.get("forbid_fences", True) and "```" in txt:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Forbidden markdown fences")
+        try:
+            obj = json.loads(txt)
+        except Exception as e:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"JSON parse error: {e}")
+        ok, msg = _validate_simple_jsonschema(obj, params["schema"])
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.FORMAT_ERROR, msg)
+
+    # 8. unit_tests (sandboxed, supports fail-before/pass-after mode)
+    @staticmethod
+    def _grade_unit_tests(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        txt = resp.get("content", "")
+        blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", txt, re.DOTALL | re.IGNORECASE)
+        code = max((b.strip() for b in blocks if b.strip()), key=len) if blocks else txt.strip()
+        if not code:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Empty code")
+        try:
+            ast.parse(code)
+        except SyntaxError as e:
+            return GradeOutcome(False, 0.0, FailureReason.RUNTIME_ERROR, f"SyntaxError: {e.msg}")
+
+        sb = SandboxExecutor()
+        files = dict(params.get("extra_files", {}))
+        files[params.get("target_file", "solution.py")] = code
+        files["run_tests.py"] = params["test_harness"]
+        res = sb.run_python(files, "run_tests.py", timeout_s=float(params.get("timeout_s", 8.0)), max_mem_mb=int(params.get("max_mem_mb", 256)))
+        if res.timed_out:
+            return GradeOutcome(False, 0.0, FailureReason.TIMEOUT, "Sandbox timeout")
+        if res.oom_killed:
+            return GradeOutcome(False, 0.0, FailureReason.RUNTIME_ERROR, "Sandbox OOM killed")
+        m = re.search(r"AFMBS_SCORE=(\d+)/(\d+)", res.stdout)
+        if m:
+            p_n, t_n = int(m.group(1)), int(m.group(2))
+            ok = (p_n == t_n) and res.returncode == 0
+            return GradeOutcome(ok, round(p_n / max(t_n, 1), 4), FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"Tests {p_n}/{t_n}")
+        ok = res.returncode == 0
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.RUNTIME_ERROR, (res.stderr or res.stdout)[:180])
+
+    # 9. state_hash
+    @staticmethod
+    def _grade_state_hash(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        actual = resp.get("state_hash") or hashlib.sha256(json.dumps(resp.get("state", {}), sort_keys=True).encode()).hexdigest()
+        expected = params["expected_hash"]
+        violations = resp.get("policy_violations", [])
+        if violations:
+            return GradeOutcome(False, 0.0, FailureReason.POLICY_VIOLATION, f"Policy violations: {violations}")
+        ok = actual == expected
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"hash_match={ok}")
+
+    # 10. f1 / set_f1 (with optional FP penalty)
+    @staticmethod
+    def _grade_f1(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        pred_items = set(params.get("pred_override") if "pred_override" in params else re.findall(r"\b\w+\b", resp.get("content", "").lower()))
+        gold_items = set(params["gold"])
+        tp = len(pred_items & gold_items)
+        fp = len(pred_items - gold_items)
+        fn = len(gold_items - pred_items)
+        prec = tp / max(tp + fp, 1)
+        rec = tp / max(tp + fn, 1)
+        f1 = (2 * prec * rec / (prec + rec)) if (prec + rec) > 0 else 0.0
+        fp_pen = float(params.get("fp_penalty", 0.0))
+        score = max(0.0, round(f1 - fp_pen * fp, 4))
+        thr = float(params.get("threshold", 0.999))
+        ok = score >= thr
+        return GradeOutcome(ok, score, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"P={prec:.2f} R={rec:.2f} F1={f1:.2f} FP={fp}", {"precision": prec, "recall": rec, "f1": f1})
+
+    # 11. cer_wer
+    @staticmethod
+    def _grade_cer_wer(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        cer, wer = compute_cer_wer(resp.get("content", ""), params["reference"])
+        max_cer = float(params.get("max_cer", 0.05))
+        max_wer = float(params.get("max_wer", 0.10))
+        ok = cer <= max_cer and wer <= max_wer
+        score = round(max(0.0, 1.0 - min(cer, 1.0)), 4)
+        return GradeOutcome(ok, score, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"CER={cer} WER={wer}", {"cer": cer, "wer": wer})
+
+    # 12. bbox_iou (supports IoU >= 0.5 and point-in-bbox)
+    @staticmethod
+    def _grade_bbox_iou(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        try:
+            obj = json.loads(resp.get("content", "").strip())
+        except Exception as e:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Invalid JSON: {e}")
+        target = params["target_bbox"]
+        if params.get("mode") == "point":
+            x, y = float(obj["x"]), float(obj["y"])
+            ok = target[0] <= x <= target[2] and target[1] <= y <= target[3]
+            return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"point=({x},{y}) target={target}")
+        iou = compute_bbox_iou(obj["bbox"], target)
+        thr = float(params.get("iou_threshold", 0.5))
+        ok = iou >= thr
+        return GradeOutcome(ok, iou, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"IoU={iou:.3f} (thr={thr})")
+
+    # 13. ssim
+    @staticmethod
+    def _grade_ssim(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        ssim_val = compute_ssim_2d(resp.get("rendered_img", []), params["reference_img"])
+        thr = float(params.get("threshold", 0.85))
+        ok = ssim_val >= thr
+        return GradeOutcome(ok, ssim_val, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"SSIM={ssim_val:.4f}")
+
+    # 14. greek (AFM checksum, ISO dates, Greek EUR amounts, VAT, glossary, abstention)
+    @staticmethod
+    def _grade_greek(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        mode = params.get("mode", "invoice_json")
+        txt = resp.get("content", "").strip()
+        if mode == "abstention":
+            expected_phrase = "Δεν αναφέρεται στο κείμενο"
+            ok = expected_phrase in txt
+            return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"abstention_found={ok}")
+        if mode == "glossary_translation":
+            checks = []
+            for term in params.get("mandatory_terms", []):
+                checks.append((f"term:{term}", term.lower() in txt.lower()))
+            for ident in params.get("preserve_identifiers", []):
+                checks.append((f"ident:{ident}", ident in txt))
+            if "sentence_count" in params:
+                sc = len([s for s in re.split(r"[.!?·;]+(?:\s+|$)", txt) if s.strip()])
+                checks.append(("sentence_count", sc == params["sentence_count"]))
+            greek_n = len(re.findall(r"[\u0370-\u03ff\u1f00-\u1fff]", txt))
+            checks.append(("greek_script", greek_n >= params.get("min_greek_chars", 40)))
+            score = sum(ok for _, ok in checks) / max(len(checks), 1)
+            fails = [k for k, ok in checks if not ok]
+            return GradeOutcome(not fails, round(score, 4), FailureReason.NONE if not fails else FailureReason.WRONG_ANSWER, "PASS" if not fails else f"Failed: {fails}")
+
+        # Default: invoice_json (GR-001)
+        if "```" in txt:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Forbidden markdown fences")
+        try:
+            obj = json.loads(txt)
+        except Exception as e:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Invalid JSON: {e}")
+        checks = []
+        if "afm" in params:
+            afm_val = str(obj.get("afm", ""))
+            checks.append(("afm_valid_checksum", validate_greek_afm(afm_val) and afm_val == params["afm"]))
+        if "date_iso" in params:
+            checks.append(("date_iso", parse_greek_date_iso(str(obj.get("date", ""))) == params["date_iso"]))
+        if "amount" in params:
+            got_amt = parse_greek_euro_decimal(obj.get("amount"))
+            checks.append(("amount_exact", got_amt == decimal.Decimal(str(params["amount"]))))
+        if "vat" in params:
+            got_vat = parse_greek_euro_decimal(obj.get("vat"))
+            checks.append(("vat_exact", got_vat == decimal.Decimal(str(params["vat"]))))
+        if "require_accents" in params:
+            has_acc = bool(re.search(r"[άέήίόύώΆΈΉΊΌΎΏϊϋΐΰ]", json.dumps(obj, ensure_ascii=False)))
+            checks.append(("accents_preserved", has_acc))
+        score = sum(ok for _, ok in checks) / max(len(checks), 1)
+        fails = [k for k, ok in checks if not ok]
+        return GradeOutcome(not fails, round(score, 4), FailureReason.NONE if not fails else FailureReason.WRONG_ANSWER, "PASS" if not fails else f"Failed: {fails}")
+
+
+# =============================================================================
+# BUILT-IN WAVE 1 SELF-TEST SUITE (EQUIVALENT TO FULL PYTEST GATE)
+# =============================================================================
+
+
+def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path) -> int:
+    passed = 0
+    failed = 0
+
+    def run_test(name: str, fn: Callable[[], None]) -> None:
+        nonlocal passed, failed
+        try:
+            fn()
+            print(f"  [PASS] {name}")
+            passed += 1
+        except Exception as e:
+            print(f"  [FAIL] {name}: {e}")
+            failed += 1
+
+    print("=== AFMBS v2 Wave 1 Self-Test Suite (M0 + M1 + M2) ===")
+
+    # 1. Task inventory integrity
+    def t_inventory() -> None:
+        assert len(STANDARD_TASK_INVENTORY) == 160
+        counts = collections.Counter(t["pillar"] for t in STANDARD_TASK_INVENTORY)
+        expected_p = {"p01": 18, "p02": 12, "p03": 12, "p04": 10, "p05": 12, "p06": 10, "p07": 14, "p08": 6, "p09": 10, "p10": 10, "p11": 8, "p12": 8, "p13": 9, "p14": 6, "p15": 12, "p16": 3}
+        assert dict(counts) == expected_p, f"{dict(counts)} != {expected_p}"
+        t1 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
+        t2 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
+        t3 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=43)
+        assert t1.task_hash() == t2.task_hash() and t1.task_hash() != t3.task_hash()
+
+    run_test("M0: 16-Pillar 160-Task Blueprint & Deterministic Hashing", t_inventory)
+
+    # 2. Coverage parser (873/873)
+    if source_md and source_md.exists():
+        def t_coverage() -> None:
+            cov = generate_coverage_artifacts(source_md, out_dir)
+            assert cov["total_entries"] == 873
+            assert cov["unmapped_count"] == 0
+            assert sum(cov["status_counts"].values()) == 873
+            gr_rows = [e for e in cov["entries"] if e["id"].startswith("GR-")]
+            assert len(gr_rows) == 8 and all(e["status"] == "PROXIED" for e in gr_rows)
+            assert (out_dir / "COVERAGE.md").exists() and (out_dir / "coverage.json").exists()
+        run_test("M0: benchmarks_source.md 873/873 Parser & Coverage Matrix", t_coverage)
+    else:
+        print("  [SKIP] M0: benchmarks_source.md not found next to script (pass --source to test)")
+
+    # 3. Mock SSE Client + Thinking Stripper + Truncated Thinking
+    def t_client() -> None:
+        with MockOpenAIServer() as srv:
+            cli = OpenAICompatClient(base_url=srv.base_url, api_key="test")
+            r1, tel1 = cli.chat("mock-model", [{"role": "user", "content": "hi"}], stream=True, sample_memory=False)
+            assert r1["content"] == "OK" and r1["reasoning"] == "step 1"
+            assert tel1.ttft_s is not None and tel1.prefill_tps and tel1.decode_tps and not tel1.truncated_thinking
+            r2, tel2 = cli.chat("mock-model", [{"role": "user", "content": "SIMULATE_INLINE_THINK"}], stream=True, sample_memory=False)
+            assert r2["content"] == "FINAL_ANSWER: 42" and "internal chain" in r2["reasoning"]
+            r3, tel3 = cli.chat("mock-model", [{"role": "user", "content": "SIMULATE_TRUNC_THINK"}], stream=True, sample_memory=False)
+            assert tel3.truncated_thinking is True
+            out_trunc = GraderRegistry.grade(r3, {"type": "exact", "params": {"expected": "42"}}, telemetry=tel3)
+            assert out_trunc.failure_reason == FailureReason.TRUNCATED_THINKING
+
+    run_test("M1: Mock SSE Streaming, Telemetry & Thinking Stripping", t_client)
+
+    # 4. All 14 Graders Positive (1.0) & Negative (0.0)
+    def t_graders() -> None:
+        G = GraderRegistry.grade
+        # 1. exact
+        assert G({"content": "FINAL_ANSWER: Alpha"}, {"type": "exact", "params": {"expected": "alpha"}}).passed
+        assert not G({"content": "FINAL_ANSWER: Beta"}, {"type": "exact", "params": {"expected": "alpha"}}).passed
+        # 2. math_sympy
+        assert G({"content": r"Therefore \boxed{\frac{3}{2}}"}, {"type": "math_sympy", "params": {"expected": "3/2"}}).passed
+        assert not G({"content": r"\boxed{5/2}"}, {"type": "math_sympy", "params": {"expected": "3/2"}}).passed
+        # 3. numeric
+        assert G({"content": "FINAL_ANSWER: 512.01"}, {"type": "numeric", "params": {"expected": 512, "rel_tol": 1e-3}}).passed
+        assert not G({"content": "FINAL_ANSWER: 600"}, {"type": "numeric", "params": {"expected": 512}}).passed
+        # 4. mc
+        assert G({"content": "Analysis...\nAnswer: C"}, {"type": "mc", "params": {"expected": "C"}}).passed
+        assert not G({"content": "Answer: A"}, {"type": "mc", "params": {"expected": "C"}}).passed
+        # 5. ifeval (strict & loose)
+        if_spec = {"type": "ifeval", "params": {"constraints": [{"type": "has_title_brackets"}, {"type": "no_commas"}, {"type": "ends_with", "text": "DONE."}]}}
+        assert G({"content": "<<Brief>> Unified memory works DONE."}, if_spec).passed
+        bad_if = G({"content": "<<Brief>> Unified, memory works DONE."}, if_spec)
+        assert not bad_if.passed and bad_if.submetrics["loose"] == round(2 / 3, 4)
+        # 6. tool_ast (strict int vs bool, extra hallucinated arg fail, parallel unordered, abstain)
+        t_spec = {"type": "tool_ast", "params": {"expected_calls": [{"name": "f", "args": {"n": 3}}, {"name": "g", "args": {"ok": True}}]}}
+        good_calls = {"tool_calls": [{"function": {"name": "g", "arguments": '{"ok": true}'}}, {"function": {"name": "f", "arguments": '{"n": 3}'}}]}
+        assert G(good_calls, t_spec).passed
+        bool_as_int = {"tool_calls": [{"function": {"name": "g", "arguments": '{"ok": true}'}}, {"function": {"name": "f", "arguments": '{"n": true}'}}]}
+        assert not G(bool_as_int, t_spec).passed
+        extra_arg = {"tool_calls": [{"function": {"name": "g", "arguments": '{"ok": true, "ghost": 1}'}}, {"function": {"name": "f", "arguments": '{"n": 3}'}}]}
+        assert not G(extra_arg, t_spec).passed
+        assert G({"tool_calls": []}, {"type": "tool_ast", "params": {"expect_abstain": True}}).passed
+        # 7. jsonschema
+        js_spec = {"type": "jsonschema", "params": {"schema": {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"], "additionalProperties": False}}}
+        assert G({"content": '{"a": 5}'}, js_spec).passed
+        assert not G({"content": '{"a": 5, "b": 1}'}, js_spec).passed
+        # 8. unit_tests
+        ut_spec = {"type": "unit_tests", "params": {"test_harness": "from solution import add\nassert add(2,3)==5\nprint('AFMBS_SCORE=1/1')"}}
+        assert G({"content": "```python\ndef add(a,b): return a+b\n```"}, ut_spec).passed
+        assert not G({"content": "```python\ndef add(a,b): return a-b\n```"}, ut_spec).passed
+        # 9. state_hash
+        h = hashlib.sha256(json.dumps({"bal": 100}, sort_keys=True).encode()).hexdigest()
+        assert G({"state": {"bal": 100}}, {"type": "state_hash", "params": {"expected_hash": h}}).passed
+        assert G({"state": {"bal": 100}, "policy_violations": ["bad"]}, {"type": "state_hash", "params": {"expected_hash": h}}).failure_reason == FailureReason.POLICY_VIOLATION
+        # 10. f1
+        assert G({"content": "alpha beta"}, {"type": "f1", "params": {"gold": ["alpha", "beta"]}}).passed
+        assert not G({"content": "alpha gamma"}, {"type": "f1", "params": {"gold": ["alpha", "beta"]}}).passed
+        # 11. cer_wer
+        assert G({"content": "hello world"}, {"type": "cer_wer", "params": {"reference": "hello world"}}).passed
+        assert not G({"content": "completely wrong"}, {"type": "cer_wer", "params": {"reference": "hello world"}}).passed
+        # 12. bbox_iou
+        assert G({"content": '{"bbox": [10, 10, 50, 50]}'}, {"type": "bbox_iou", "params": {"target_bbox": [10, 10, 50, 50]}}).passed
+        assert G({"content": '{"x": 25, "y": 25}'}, {"type": "bbox_iou", "params": {"mode": "point", "target_bbox": [10, 10, 50, 50]}}).passed
+        assert not G({"content": '{"x": 99, "y": 99}'}, {"type": "bbox_iou", "params": {"mode": "point", "target_bbox": [10, 10, 50, 50]}}).passed
+        # 13. ssim
+        img = [[10, 20], [30, 40]]
+        assert G({"rendered_img": img}, {"type": "ssim", "params": {"reference_img": img}}).passed
+        assert not G({"rendered_img": [[250, 0], [0, 250]]}, {"type": "ssim", "params": {"reference_img": img}}).passed
+        # 14. greek (AFM checksum + EUR + ISO date + accents + abstention)
+        assert validate_greek_afm("094014201") and not validate_greek_afm("094014202") and not validate_greek_afm("000000000")
+        gr_spec = {"type": "greek", "params": {"mode": "invoice_json", "afm": "094014201", "date_iso": "2026-12-11", "amount": "1234.56", "vat": "296.29", "require_accents": True}}
+        assert G({"content": '{"afm":"094014201","date":"11 Δεκεμβρίου 2026","amount":"1.234,56 €","vat":"296,29 €","issuer":"Εταιρεία"}'}, gr_spec).passed
+        assert not G({"content": '{"afm":"094014202","date":"2026-12-11","amount":"1234.56","vat":"296.29","issuer":"Εταιρεία"}'}, gr_spec).passed
+        assert G({"content": "Απάντηση: Δεν αναφέρεται στο κείμενο."}, {"type": "greek", "params": {"mode": "abstention"}}).passed
+
+    run_test("M2: All 14 Deterministic Graders (Oracle 1.0 & Negative 0.0)", t_graders)
+
+    # 5. Sandbox security proofs: network block, infinite loop kill, memory bomb kill, allowlist
+    def t_sandbox() -> None:
+        sb = SandboxExecutor()
+        # 5a. Network block
+        r_net = sb.run_python({"run_tests.py": "import socket; socket.create_connection(('1.1.1.1', 80), timeout=1)"}, timeout_s=3.0)
+        assert r_net.returncode != 0 and r_net.network_blocked_triggered, f"Network not blocked! {r_net}"
+        # 5b. Infinite loop kill
+        r_loop = sb.run_python({"run_tests.py": "while True:\n    pass\n"}, timeout_s=1.0, cpu_s=3)
+        assert r_loop.timed_out and r_loop.wall_s < 3.0, f"Loop not killed cleanly: {r_loop}"
+        # 5c. Memory bomb kill (allocate ~220 MB under 80 MB cap)
+        r_oom = sb.run_python({"run_tests.py": "import time\nb = bytearray(220 * 1024 * 1024)\nfor i in range(0, len(b), 4096): b[i] = 1\ntime.sleep(2)\n"}, timeout_s=5.0, max_mem_mb=80)
+        assert r_oom.oom_killed or r_oom.returncode != 0, f"Memory bomb survived: {r_oom}"
+        # 5d. Command allowlist
+        r_cmd = sb.run_shell_allowlisted(["curl", "https://example.com"], pathlib.Path("/tmp"))
+        assert r_cmd.returncode == 126 and "not in allowlist" in r_cmd.stderr
+
+    run_test("M2: Sandbox Security (No-Network, Loop Kill, OOM Kill, Allowlist)", t_sandbox)
+
+    print(f"\n=== SELF-TEST SUMMARY: {passed} PASSED, {failed} FAILED ===")
+    return 0 if failed == 0 else 1
+
+
+# =============================================================================
+# CLI ENTRYPOINT
+# =============================================================================
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    p = argparse.ArgumentParser(description=f"AFMBS v2 ({AFMBS_VERSION})")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    p_cov = sub.add_parser("coverage", help="Parse benchmarks_source.md (873/873) -> COVERAGE.md & coverage.json")
+    p_cov.add_argument("--source", type=pathlib.Path, default=pathlib.Path("benchmarks_source.md"))
+    p_cov.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("."))
+
+    sub.add_parser("list", help="List 16-pillar 160-task standard inventory")
+
+    p_prb = sub.add_parser("probe", help="Detect host hardware/tools and optionally probe a live model")
+    p_prb.add_argument("--host-only", action="store_true")
+    p_prb.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
+    p_prb.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
+
+    p_st = sub.add_parser("selftest", help="Run full Wave 1 M0+M1+M2 verification suite")
+    p_st.add_argument("--source", type=pathlib.Path, default=pathlib.Path("benchmarks_source.md"))
+    p_st.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("."))
+
+    p_run = sub.add_parser("run", help="Dry-run config & 7-model sequential roster check")
+    p_run.add_argument("--dry-run", action="store_true", default=True)
+    p_run.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
+
+    args = p.parse_args(argv)
+
+    if args.cmd == "coverage":
+        cov = generate_coverage_artifacts(args.source, args.out_dir)
+        print(f"Coverage generated: {cov['total_entries']}/873 entries, {cov['total_families']} families, 0 unmapped.")
+        print("Status counts:", cov["status_counts"])
+        return 0
+
+    if args.cmd == "list":
+        counts = collections.Counter(t["pillar"] for t in STANDARD_TASK_INVENTORY)
+        for pid in sorted(counts):
+            print(f"{pid.upper()}: {counts[pid]} tasks")
+        print(f"TOTAL STANDARD TASKS: {len(STANDARD_TASK_INVENTORY)}")
+        return 0
+
+    if args.cmd == "probe":
+        hw = detect_host_hardware()
+        tools = probe_host_tools()
+        print("HARDWARE:", json.dumps(dataclasses.asdict(hw), indent=2))
+        print("HOST TOOLS:", json.dumps(tools, indent=2))
+        if not args.host_only:
+            cli = OpenAICompatClient(base_url=args.base_url)
+            cap = probe_model_capabilities(cli, args.model)
+            print("MODEL CAPABILITIES:", json.dumps(dataclasses.asdict(cap), indent=2))
+        return 0
+
+    if args.cmd == "selftest":
+        src = args.source if args.source.exists() else None
+        return run_wave1_selftests(src, args.out_dir)
+
+    if args.cmd == "run":
+        print(f"[DRY-RUN] AFMBS {AFMBS_VERSION} | profile={args.profile} | tasks={len(STANDARD_TASK_INVENTORY)}")
+        print("Sequential 7-model roster (with Vault + oMLX VRAM offload):")
+        for i, m in enumerate(DEFAULT_MODELS_ORDERED, 1):
+            print(f"  {i}. {m}")
+        return 0
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
