@@ -1,0 +1,43 @@
+[project]
+name = "train-cell-benchmark-suit"
+version = "2.0.0"
+description = "Train Cell Benchmark Suit — local, reproducible, contamination-resistant LLM benchmark harness for Apple Silicon (oMLX / Splash); implements the AFMBS v2 methodology."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Train Cell Benchmark Suit contributors" }]
+keywords = ["benchmark", "llm", "apple-silicon", "mlx", "evaluation", "omlx"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Science/Research",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Operating System :: MacOS :: MacOS X",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# Runtime is pure Python 3.11 stdlib. Optional accelerations below; the harness
+# ships clean pure-Python fallbacks for every one of them.
+dependencies = []
+
+[project.optional-dependencies]
+# Full feature set (telemetry, SymPy math equivalence, JSON-schema grading,
+# numeric kernels, crisp multimodal rendering).
+full = [
+    "psutil>=5.9",
+    "sympy>=1.12",
+    "jsonschema>=4.21",
+    "numpy>=1.26",
+    "pillow>=10.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+# Script-based project: run the modules directly from this directory.
+# `uv sync` installs the dependency groups without building/installing a package.
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

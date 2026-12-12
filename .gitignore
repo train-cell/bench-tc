@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+
+# Generated benchmark artifacts (regenerate with: afmbs_cli.py coverage / verify)
+runs/
+COVERAGE.md
+coverage.json
+TASK_INVENTORY.md
+task_inventory.json
+
+# Logs & OS
+*.log
+.DS_Store
