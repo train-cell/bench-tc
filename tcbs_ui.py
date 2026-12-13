@@ -66,15 +66,17 @@ LOGO = r"""
 ╚═════╝ ╚══════╝╚═╝  ╚═══╝╚═════╝╚═╝  ╚═╝      ╚═╝    ╚═════╝
 """
 LOGO_SUB = "T R A I N I N G   C E L L   ·   B E N C H - T C   ·   A F M B S"
-# Hermes-style gold -> amber -> bronze row gradient (ANSI 256).
-LOGO_ROW_COLORS = ["38;5;220", "38;5;220", "38;5;214", "38;5;214", "38;5;172", "38;5;172"]
+# Sea / pool palette: deep ocean blue -> azure -> cyan -> foam white (ANSI 256).
+LOGO_ROW_COLORS = ["38;5;25", "38;5;26", "38;5;32", "38;5;38", "38;5;117", "38;5;255"]
+SEA_SUB = "38;5;73"   # muted sea-grey/teal for the subtitle
+SEA_PANEL = "38;5;45"  # cyan panel border
 TAGLINE = "Absolute Frontier Model Benchmark System · deterministic · contamination-resistant · local"
 
 
 def _gradient_logo() -> str:
     rows = [l for l in LOGO.splitlines() if l.strip()]
     out = [_c(LOGO_ROW_COLORS[i % len(LOGO_ROW_COLORS)], l) for i, l in enumerate(rows)]
-    out.append(_c("38;5;172", LOGO_SUB))
+    out.append(_c(SEA_SUB, LOGO_SUB))
     return "\n".join(out)
 
 
@@ -97,7 +99,7 @@ def _hero(vault: Optional[pathlib.Path]) -> str:
         _c("96", "vault") + "   " + (str(vault) if vault else dim("(unset — TCBS_VAULT_DIR)")),
         _c("96", "tasks") + "   " + str(len(w1.STANDARD_TASK_INVENTORY)) + " scored · 16 pillars · 873-entry coverage",
     ]
-    return _gradient_logo() + "\n" + _box([dim(TAGLINE), *meta], "95")
+    return _gradient_logo() + "\n" + _box([dim(TAGLINE), *meta], SEA_PANEL)
 
 
 HELP_TEXT = """\
@@ -369,7 +371,7 @@ def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]
         if low in ("clear", "cls"):
             os.system("clear" if os.name != "nt" else "cls"); print(_hero(vault_dir)); continue
         if low in ("help", "/help", "?", "h"):
-            print(_box([_help_colored()], "95")); continue
+            print(_box([_help_colored()], SEA_PANEL)); continue
         if low.startswith("run"):
             _act_run(base_url, out_dir, vault_dir)
         elif low.startswith("judge"):
