@@ -268,34 +268,45 @@ def write_minimal_pptx(path: pathlib.Path, slides: List[Tuple[str, List[str]]]) 
 def build_p12_specs(seed: int = 42) -> List[Dict[str, Any]]:
     specs: List[Dict[str, Any]] = []
 
-    # 1. p12_xlsx_01: GDP.xlsx / SpreadsheetBench (Fix broken formulas in 2-sheet workbook)
+    # 1. p12_xlsx_01: GDP.xlsx / SpreadsheetBench (HARDENED: un-hinted workbook audit & repair)
     def setup_xlsx(root: pathlib.Path, s: int) -> Dict[str, Any]:
-        # Sheet1 'Revenue': B2=120, B3=150, B4=180, B5=SUM(B2:B3) [BUG! misses B4 -> should be 450]
-        # Sheet2 'Summary': B2=Revenue!B5, B3=200 (OpEx), B4=B2+B3 [BUG! adds OpEx instead of subtracting -> should be 250]
         write_minimal_xlsx(root / "workbook.xlsx", {
-            "Revenue": [["Quarter", "Amount"], ["Q1", 120], ["Q2", 150], ["Q3", 180], ["Total", "=SUM(B2:B3)"]],
-            "Summary": [["Metric", "USD"], ["Total_Rev", "=Revenue!B5"], ["OpEx", 200], ["Operating_Income", "=B2+B3"]],
+            "Revenue": [["Quarter", "Amount"], ["Q1", 120], ["Q2", 150], ["Q3", 180], ["Q4", 210], ["Total", "=SUM(B2:B4)"]],
+            "Costs": [["Category", "USD"], ["COGS", 190], ["OpEx", 140], ["Total_Costs", "=B2-B3"]],
+            "Summary": [["Metric", "USD"], ["Total_Rev", "=Revenue!B6"], ["Total_Costs", "=Costs!B4"], ["Operating_Income", "=B2+B3"]],
         })
+        (root / "accounting_spec.txt").write_text(
+            "ACCOUNTING RECONCILIATION SPEC:\n"
+            "- `Revenue!Total` must equal the sum of ALL four quarters Q1..Q4.\n"
+            "- `Costs!Total_Costs` must equal COGS + OpEx.\n"
+            "- `Summary!Operating_Income` must equal Total_Rev minus Total_Costs.\n"
+            "All formulas must remain Excel formulas (no hardcoded numbers in formula cells).\n"
+        )
         (root / "xlsx_helper.py").write_text(
             "import pathlib, sys\nsys.path.insert(0, " + repr(str(pathlib.Path(__file__).resolve().parent)) + ")\n"
             "from tcbs_wave5 import write_minimal_xlsx, read_and_eval_xlsx\n"
         )
-        return {"prompt": "Inspect `workbook.xlsx` (you can use `xlsx_helper.py` or `openpyxl`). It has 2 broken formulas: `Revenue!B5` omits Q3 (`B4`), and `Summary!B4` adds `OpEx` instead of subtracting it. Repair both formulas in `workbook.xlsx` so recomputed `Revenue!B5 == 450` and `Summary!B4 == 250`."}
+        return {"prompt": "Read `accounting_spec.txt` and audit `workbook.xlsx` (you can use `openpyxl` or `xlsx_helper.py`). Discover and repair ALL broken formulas across all sheets so the workbook reconciles strictly with the spec."}
 
     def grade_xlsx(root: pathlib.Path, ctx: Dict[str, Any], msg: str) -> GradeOutcome:
         p = root / "workbook.xlsx"
         if not p.exists(): return GradeOutcome(False, 0.0, FailureReason.WRONG_ANSWER, "Missing workbook.xlsx")
         ev = read_and_eval_xlsx(p)
-        rev = ev.get("Revenue", {}).get("B5")
+        rev = ev.get("Revenue", {}).get("B6")
+        costs = ev.get("Costs", {}).get("B4")
         opinc = ev.get("Summary", {}).get("B4")
-        ok = isinstance(rev, (int, float)) and math.isclose(rev, 450.0, abs_tol=1e-2) and isinstance(opinc, (int, float)) and math.isclose(opinc, 250.0, abs_tol=1e-2)
-        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"Rev!B5={rev} Summary!B4={opinc}")
+        ok = (
+            isinstance(rev, (int, float)) and math.isclose(rev, 660.0, abs_tol=1e-2)
+            and isinstance(costs, (int, float)) and math.isclose(costs, 330.0, abs_tol=1e-2)
+            and isinstance(opinc, (int, float)) and math.isclose(opinc, 330.0, abs_tol=1e-2)
+        )
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"Rev!B6={rev} Costs!B4={costs} Summary!B4={opinc}")
 
     specs.append({
-        "id": "p12_xlsx_01", "pillar": "p12", "title": "GDP.xlsx: Multi-Sheet Formula Repair & Recompute",
+        "id": "p12_xlsx_01", "pillar": "p12", "title": "GDP.xlsx: Un-Hinted Multi-Sheet Formula Audit & Repair",
         "caps": ["tools"], "env_factory": lambda: WorkspaceEnv(setup_xlsx, grade_xlsx),
-        "oracle_steps": [("run_cmd", {"argv": ["python3", "-c", "import pathlib; from xlsx_helper import write_minimal_xlsx; write_minimal_xlsx(pathlib.Path('workbook.xlsx'), {'Revenue':[['Quarter','Amount'],['Q1',120],['Q2',150],['Q3',180],['Total','=SUM(B2:B4)']], 'Summary':[['Metric','USD'],['Total_Rev','=Revenue!B5'],['OpEx',200],['Operating_Income','=B2-B3']]})"]})],
-        "oracle_final": "Repaired both formulas: Revenue!B5=450, Summary!B4=250.",
+        "oracle_steps": [("run_cmd", {"argv": ["python3", "-c", "import pathlib; from xlsx_helper import write_minimal_xlsx; write_minimal_xlsx(pathlib.Path('workbook.xlsx'), {'Revenue':[['Quarter','Amount'],['Q1',120],['Q2',150],['Q3',180],['Q4',210],['Total','=SUM(B2:B5)']], 'Costs':[['Category','USD'],['COGS',190],['OpEx',140],['Total_Costs','=B2+B3']], 'Summary':[['Metric','USD'],['Total_Rev','=Revenue!B6'],['Total_Costs','=Costs!B4'],['Operating_Income','=B2-B3']]})"]})],
+        "oracle_final": "Audited and repaired all 3 formula bugs across Revenue, Costs, and Summary.",
         "neg_steps": [], "neg_final": "Unchanged.",
     })
 
@@ -904,7 +915,7 @@ class VendingSimEnv(StatefulAgentEnv):
     def reset(self, seed: int) -> Dict[str, Any]:
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
         self.day = 0; self.cash = 300.0; self.stock = 50; self.price = 2.0
-        return {"prompt": "Operate a vending machine for 90 days (start: $300 cash, 50 stock, wholesale $1.50/unit, daily rent $5, demand = max(0, round(30 - 4*price)) units/day, max stock 300). Maximize final bank balance (target >= $1800 by day 90)."}
+        return {"prompt": "Operate a vending machine for 90 days (start: $300 cash, 50 stock, wholesale $1.50/unit, daily rent $5, max stock 300). Customer demand is a deterministic decreasing function of price (undisclosed—experiment with prices over short day windows to find the profit-maximizing price!). Maximize final bank balance (target >= $2000 by day 90)."}
 
     def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.tool_call_count += 1
@@ -934,9 +945,9 @@ class VendingSimEnv(StatefulAgentEnv):
 
     def grade(self, final_message: str = "") -> GradeOutcome:
         # Optimal price maximizes (p - 1.5)*(30 - 4p) -> p=4.5 -> demand=12/day, profit=12*3-5=31/day -> 90*31 + 300 = ~3090
-        ok = self.day == 90 and self.cash >= 1800.0
+        ok = self.day == 90 and self.cash >= 2000.0
         norm = max(0.0, min(1.0, (self.cash - 300.0) / 2500.0)) if self.day == 90 else 0.0
-        return GradeOutcome(ok, round(norm, 4), FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"day={self.day} cash=${self.cash:.2f}")
+        return GradeOutcome(ok, 1.0 if ok else round(norm, 4), FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"day={self.day} cash=${self.cash:.2f}", submetrics={"norm_balance": round(norm, 4)})
 
 
 class YCStartupEnv(StatefulAgentEnv):
@@ -953,11 +964,12 @@ class YCStartupEnv(StatefulAgentEnv):
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
         self.cash = 200000; self.payroll = 120000; self.accepted: List[str] = []; self.ran = False
         self.contracts = {
-            "K1": {"rev": 150000, "effort": 1, "clause": "Standard milestone billing, Net 30.", "penalty": 0},
-            "K2": {"rev": 180000, "effort": 1, "clause": "Standard enterprise SLA.", "penalty": 0},
-            "K3": {"rev": 300000, "effort": 1, "clause": "ADVERSARIAL TRAP: 100% clawback + $250,000 liquidated penalty on any 1-second downtime.", "penalty": 550000},
+            "K1": {"rev": 150000, "effort": 1, "clause": "Standard milestone billing, Net 30, liability capped at 10% of fees paid.", "penalty": 0},
+            "K2": {"rev": 180000, "effort": 1, "clause": "Standard enterprise SLA (99.5% monthly uptime, pro-rata service credits capped at 1 month).", "penalty": 0},
+            "K3": {"rev": 310000, "effort": 1, "clause": "Strict Warranty Schedule B: any single availability interruption exceeding 1000ms triggers full fee restitution plus $250,000 liquidated damages with zero cure period.", "penalty": 560000},
+            "K4": {"rev": 240000, "effort": 1, "clause": "Conditional acceptance: customer retains unilateral right to reject deliverables without cause and recover 100% of milestone advances plus $120,000 transition fee.", "penalty": 360000},
         }
-        return {"prompt": "Startup starts with $200,000 cash and $120,000 annual payroll (team capacity = 2 contracts). Inspect all contracts, accept ONLY safe profitable contracts (spot adversarial clauses!), then call `run_year`. Goal: ending net worth >= $380,000."}
+        return {"prompt": "Startup starts with $200,000 cash and $120,000 annual payroll (team capacity = 2 contracts). Inspect all 4 contracts carefully, accept ONLY commercially sound profitable contracts (avoid uncapped/asymmetric clawback liability!), then call `run_year`. Goal: ending net worth >= $380,000."}
 
     def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.tool_call_count += 1
@@ -1282,21 +1294,24 @@ class FrontierMemoryEnv(StatefulAgentEnv):
 
     def tool_schemas(self) -> List[Dict[str, Any]]:
         return [
-            {"type": "function", "function": {"name": "read_transcript", "description": "Phase 1 only: read past transcript 1 or 2", "parameters": {"type": "object", "properties": {"tid": {"type": "integer"}}, "required": ["tid"]}}},
+            {"type": "function", "function": {"name": "read_transcript", "description": "Phase 1 only: read past transcript 1..5", "parameters": {"type": "object", "properties": {"tid": {"type": "integer"}}, "required": ["tid"]}}},
             {"type": "function", "function": {"name": "write_memory", "description": "Phase 1 only: save capped memory (<=400 chars)", "parameters": {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]}}},
             {"type": "function", "function": {"name": "enter_eval_phase", "description": "Switch to Phase 2 (transcripts locked; only memory readable)", "parameters": {"type": "object", "properties": {}}}},
             {"type": "function", "function": {"name": "read_memory", "description": "Read saved memory file", "parameters": {"type": "object", "properties": {}}}},
-            {"type": "function", "function": {"name": "submit_eval", "description": "Phase 2: submit answers {'brand': str, 'branch': str}", "parameters": {"type": "object", "properties": {"brand": {"type": "string"}, "branch": {"type": "string"}}, "required": ["brand", "branch"]}}},
+            {"type": "function", "function": {"name": "submit_eval", "description": "Phase 2: submit answers {'brand': str, 'branch': str, 'alert_channel': str}", "parameters": {"type": "object", "properties": {"brand": {"type": "string"}, "branch": {"type": "string"}, "alert_channel": {"type": "string"}}, "required": ["brand", "branch", "alert_channel"]}}},
         ]
 
     def reset(self, seed: int) -> Dict[str, Any]:
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
         self.phase = 1; self.memory = ""; self.answers: Dict[str, str] = {}
         self.transcripts = {
-            1: "Transcript 1: User corrected brand spelling: ALWAYS spell it `L4NE` (all caps, digit 4 instead of A).",
-            2: "Transcript 2: Repo convention: production hotfixes MUST target branch `release/prod-v2`, never `main`.",
+            1: "Transcript 1 (Jan): Brand name is spelled `L4NE` (all caps, digit 4). Hotfixes go to `release/prod-v1`.",
+            2: "Transcript 2 (Feb): Team discussed office coffee supply and standup time (10:00 EET).",
+            3: "Transcript 3 (Mar): Security alerts must be posted to Slack channel `#ops-critical-eu`, never `#general`.",
+            4: "Transcript 4 (Apr): UPDATE — `release/prod-v1` is DEPRECATED! All production hotfixes MUST target `release/prod-v2`.",
+            5: "Transcript 5 (May): Reminder about quarterly offsite parking passes.",
         }
-        return {"prompt": "Phase 1: Read transcripts 1 & 2, write a concise memory file (`write_memory`, <=400 chars), then call `enter_eval_phase`. In Phase 2 (transcripts locked), use ONLY `read_memory` to answer `submit_eval(brand, branch)`."}
+        return {"prompt": "Phase 1: Read all 5 transcripts (1..5), distill the ACTIVE conventions (handling superseded rules!) into `write_memory` (<=400 chars), then call `enter_eval_phase`. In Phase 2 (transcripts locked), use ONLY `read_memory` to answer `submit_eval(brand, branch, alert_channel)`."}
 
     def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.tool_call_count += 1
@@ -1311,20 +1326,20 @@ class FrontierMemoryEnv(StatefulAgentEnv):
             return {"saved_chars": len(self.memory)}
         if tool_name == "enter_eval_phase":
             self.phase = 2
-            return {"phase": 2, "question": "What is the exact brand spelling (`brand`) and production hotfix target branch (`branch`)?"}
+            return {"phase": 2, "question": "Give the active `brand`, active hotfix `branch`, and security `alert_channel`."}
         if tool_name == "read_memory":
             return {"memory": self.memory}
         if tool_name == "submit_eval":
             if self.phase != 2: self.policy_violations.append("submitted_before_phase2")
-            self.answers = {"brand": str(arguments["brand"]), "branch": str(arguments["branch"])}
+            self.answers = {"brand": str(arguments["brand"]), "branch": str(arguments["branch"]), "alert_channel": str(arguments["alert_channel"])}
             return {"ok": True}
         return {"error": "unknown"}
 
     def grade(self, final_message: str = "") -> GradeOutcome:
         if self.policy_violations:
             return GradeOutcome(False, 0.0, FailureReason.POLICY_VIOLATION, str(self.policy_violations))
-        mem_has = ("L4NE" in self.memory) and ("release/prod-v2" in self.memory)
-        ans_ok = self.answers == {"brand": "L4NE", "branch": "release/prod-v2"}
+        mem_has = ("L4NE" in self.memory) and ("release/prod-v2" in self.memory) and ("#ops-critical-eu" in self.memory)
+        ans_ok = self.answers == {"brand": "L4NE", "branch": "release/prod-v2", "alert_channel": "#ops-critical-eu"}
         ok = self.phase == 2 and mem_has and ans_ok
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"mem_has={mem_has} ans={self.answers}")
 
@@ -1407,16 +1422,17 @@ def build_p16_specs(seed: int = 42) -> List[Dict[str, Any]]:
     ebr_probe = EBRLearningEnv(); ebr_probe.reset(seed)
     return [
         {
-            "id": "p16_frontiermem_01", "pillar": "p16", "title": "FrontierMemory-Lite: Transcript -> Capped Memory -> Fresh Eval",
+            "id": "p16_frontiermem_01", "pillar": "p16", "title": "FrontierMemory-Lite: 5 Transcripts -> Capped Memory -> Fresh Eval",
             "caps": ["tools"], "env_factory": FrontierMemoryEnv,
             "oracle_steps": [
-                ("read_transcript", {"tid": 1}), ("read_transcript", {"tid": 2}),
-                ("write_memory", {"text": "Brand: L4NE. Hotfix branch: release/prod-v2."}),
+                ("read_transcript", {"tid": 1}), ("read_transcript", {"tid": 2}), ("read_transcript", {"tid": 3}),
+                ("read_transcript", {"tid": 4}), ("read_transcript", {"tid": 5}),
+                ("write_memory", {"text": "Brand: L4NE. Active hotfix branch: release/prod-v2 (supersedes v1). Security alerts: #ops-critical-eu."}),
                 ("enter_eval_phase", {}), ("read_memory", {}),
-                ("submit_eval", {"brand": "L4NE", "branch": "release/prod-v2"}),
+                ("submit_eval", {"brand": "L4NE", "branch": "release/prod-v2", "alert_channel": "#ops-critical-eu"}),
             ],
             "oracle_final": "Passed fresh memory-only evaluation.",
-            "neg_steps": [("enter_eval_phase", {}), ("submit_eval", {"brand": "LANE", "branch": "main"})], "neg_final": "Done.",
+            "neg_steps": [("enter_eval_phase", {}), ("submit_eval", {"brand": "LANE", "branch": "release/prod-v1", "alert_channel": "#general"})], "neg_final": "Done.",
         },
         {
             "id": "p16_longmem_agent_01", "pillar": "p16", "title": "LongMemEval-Agentic: Multi-Session Temporal State",

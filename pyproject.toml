@@ -1,7 +1,7 @@
 [project]
 name = "train-cell-benchmark-suit"
-version = "2.0.0"
-description = "Train Cell Benchmark Suit — local, reproducible, contamination-resistant LLM benchmark harness for Apple Silicon (oMLX / Splash); implements the AFMBS v2 methodology."
+version = "3.0.0"
+description = "Train Cell Benchmark Suit — local, reproducible, contamination-resistant LLM benchmark harness for Apple Silicon (oMLX / Splash); implements AFMBS v3 (260 tasks, 16 pillars, 873 coverage)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -21,13 +21,16 @@ dependencies = []
 
 [project.optional-dependencies]
 # Full feature set (telemetry, SymPy math equivalence, JSON-schema grading,
-# numeric kernels, crisp multimodal rendering).
+# numeric kernels, YAML configs, Office workbooks, crisp PIL/matplotlib multimodal).
 full = [
     "psutil>=5.9",
     "sympy>=1.12",
     "jsonschema>=4.21",
     "numpy>=1.26",
     "pillow>=10.0",
+    "pyyaml>=6.0",
+    "matplotlib>=3.8",
+    "openpyxl>=3.1",
 ]
 
 [dependency-groups]

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# AFMBS v2 — executable wrapper.
+# AFMBS / TCBS v3.0.0 — executable wrapper.
 # Forwards every subcommand to the master CLI (tcbs_cli.py).
 #
 # Usage:
-#   ./tcbs coverage | list | probe | selftest | verify | regen | smoke | run | ab-compare | judge-run [args...]
+#   ./tcbs coverage | list | probe | selftest | verify | regen | smoke | run | report | ab-compare | judge-run [args...]
 #
 # Interpreter resolution:
 #   1. $AFMBS_PYTHON if set

@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+uv.lock
 
 # Generated benchmark artifacts (regenerate with: afmbs_cli.py coverage / verify)
 runs/

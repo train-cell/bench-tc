@@ -3,12 +3,12 @@
 ## Original work (this repository)
 
 All code in this repository — the coverage parser, streaming client, capability
-probe, telemetry samplers, VRAM-offload manager, the 14 deterministic graders,
+probe, telemetry samplers, VRAM-offload manager, the 18 deterministic graders,
 the macOS sandbox executor, the agent harness, the MCP bridge, the simulated
 environments, the scoring/index/reporting layer, the CLI and the test suite — is
-original work written for Train Cell Benchmark Suit (implementing the AFMBS v2 / Absolute Frontier Model Benchmark System methodology).
+original work written for Train Cell Benchmark Suit (implementing the AFMBS / TCBS v3.0.0 Absolute Frontier Model Benchmark System methodology).
 
-All 160 benchmark tasks are **original and contamination-resistant**: they are
+All 260 benchmark tasks are **original and contamination-resistant**: they are
 hand-authored or procedurally generated from a seed, never copied from public
 benchmark items, per the project's prime directives. Every task ships a 100%
 passing oracle and at least one failing negative control.

@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import base64
 import collections
+import concurrent.futures
 import dataclasses
 import datetime
 import html as html_lib
@@ -58,6 +59,9 @@ import tcbs_wave2 as w2  # noqa: E402
 import tcbs_wave3 as w3  # noqa: E402
 import tcbs_wave4 as w4  # noqa: E402
 import tcbs_wave5 as w5  # noqa: E402
+import tcbs_v3_tier_a as v3a  # noqa: E402
+import tcbs_v3_tier_b as v3b  # noqa: E402
+import tcbs_v3_tier_c as v3c  # noqa: E402
 from tcbs_wave1 import (  # noqa: E402
     AFMBS_VERSION,
     COMPOSITE_WEIGHTS,
@@ -137,10 +141,7 @@ class MiniCanvas:
 
     def draw_text(self, x: int, y: int, text: str, color: Tuple[int, int, int] = (0, 0, 0), scale: int = 2) -> None:
         if HAS_PIL and self._draw:
-            try:
-                font = ImageFont.load_default(size=10 * scale)
-            except Exception:
-                font = ImageFont.load_default()
+            font = v3c.load_unicode_font(size=12 * scale)
             self._draw.text((x, y), text, fill=color, font=font)
             return
         # Minimal fallback stroke bar representation when Pillow is absent
@@ -170,7 +171,7 @@ class MiniCanvas:
         """Deterministic 16x16 grayscale matrix for structural SSIM comparison."""
         if HAS_PIL and self._img:
             small = self._img.convert("L").resize((gw, gh))
-            px = list(small.getdata())
+            px = list(small.get_flattened_data() if hasattr(small, "get_flattened_data") else small.getdata())
             return [[float(px[r * gw + c]) for c in range(gw)] for r in range(gh)]
         assert self._buf is not None
         out = []
@@ -186,14 +187,15 @@ class MiniCanvas:
         return out
 
 
-def _synthesize_macos_wav_b64(text: str) -> Optional[str]:
+def _synthesize_macos_wav_b64(text: str, voice: Optional[str] = None) -> Optional[str]:
     """Synthesize clean mono 16kHz WAV speech using macOS `say` + `afconvert` if available."""
     if shutil.which("say") is None or shutil.which("afconvert") is None:
         return None
     with tempfile.TemporaryDirectory(prefix="afmbs_aud_") as td:
         aiff = pathlib.Path(td) / "speech.aiff"
         wav = pathlib.Path(td) / "speech.wav"
-        r1 = subprocess.run(["say", "-o", str(aiff), text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+        cmd = ["say"] + (["-v", voice] if voice else []) + ["-o", str(aiff), text]
+        r1 = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         if r1.returncode != 0 or not aiff.exists():
             return None
         r2 = subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(aiff), str(wav)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
@@ -275,21 +277,37 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "cer_wer", "params": {"reference": ocr_ref, "max_cer": 0.08, "max_wer": 0.15}},
         oracle={"content": ocr_ref},
         negative_controls=[{"content": "Completely unreadable blurry noise"}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Transcribe the exact text shown in this image.", [c1.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Transcribe the exact text shown in this image.", [c1.to_data_uri()])},
     ))
 
-    # 2. p15_chart_01: CharXiv / Chartography (Rendered Bar Chart -> exact sum)
+    # 2. p15_chart_01: CharXiv / Chartography (Real Matplotlib Bar Chart -> exact sum)
     vals = [rng.randint(20, 90) for _ in range(4)]
     labels = ["Q1", "Q2", "Q3", "Q4"]
     q2_q4 = vals[1] + vals[3]
-    c2 = MiniCanvas(420, 260, bg=(255, 255, 255))
-    c2.draw_text(20, 12, "Quarterly Throughput (tok/s)", (15, 23, 42), scale=2)
-    for i, (lb, v) in enumerate(zip(labels, vals)):
-        x0 = 40 + i * 90
-        bh = int(v * 1.6)
-        c2.fill_rect(x0, 215 - bh, x0 + 50, 215, (37, 99, 235))
-        c2.draw_text(x0 + 8, 195 - bh, str(v), (0, 0, 0), scale=2)
-        c2.draw_text(x0 + 10, 224, lb, (0, 0, 0), scale=2)
+    if v3c.HAS_MPL:
+        import matplotlib.pyplot as _plt  # type: ignore
+        fig, ax = _plt.subplots(figsize=(5.4, 3.4), dpi=120)
+        bars = ax.bar(labels, vals, color="#2563eb", width=0.52)
+        ax.set_title("Quarterly Throughput (tok/s)", fontsize=12, fontweight="bold")
+        ax.set_ylabel("Tokens / sec")
+        ax.set_ylim(0, max(vals) + 20)
+        for rect, v in zip(bars, vals):
+            ax.text(rect.get_x() + rect.get_width() / 2.0, v + 2.5, str(v), ha="center", va="bottom", fontweight="bold")
+        fig.tight_layout()
+        bio_ch = io.BytesIO()
+        fig.savefig(bio_ch, format="png")
+        _plt.close(fig)
+        chart1_uri = "data:image/png;base64," + base64.b64encode(bio_ch.getvalue()).decode("ascii")
+    else:
+        c2 = MiniCanvas(420, 260, bg=(255, 255, 255))
+        c2.draw_text(20, 12, "Quarterly Throughput (tok/s)", (15, 23, 42), scale=2)
+        for i, (lb, v) in enumerate(zip(labels, vals)):
+            x0 = 40 + i * 90
+            bh = int(v * 1.6)
+            c2.fill_rect(x0, 215 - bh, x0 + 50, 215, (37, 99, 235))
+            c2.draw_text(x0 + 8, 195 - bh, str(v), (0, 0, 0), scale=2)
+            c2.draw_text(x0 + 10, 224, lb, (0, 0, 0), scale=2)
+        chart1_uri = c2.to_data_uri()
     tasks.append(TaskSpec(
         id="p15_chart_01", pillar="p15", title="CharXiv / Chartography: Bar Chart Quantitative QA",
         family_aliases=["CharXiv", "Chartography"], difficulty="hard", capabilities_required=["vision"], seed=seed,
@@ -298,7 +316,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "numeric", "params": {"expected": q2_q4, "rel_tol": 1e-3}},
         oracle={"content": f"Q2={vals[1]}, Q4={vals[3]}, sum={q2_q4}\nFINAL_ANSWER: {q2_q4}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {sum(vals)}"}],
-        budgets={"max_tokens": 1024, "max_turns": 1, "wall_s": 120, "content_parts": img_content("From the attached chart, compute Q2 + Q4. End with: FINAL_ANSWER: <integer>", [c2.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("From the attached chart, compute Q2 + Q4. End with: FINAL_ANSWER: <integer>", [chart1_uri])},
     ))
 
     # 3. p15_docext_01: ExtractBench / ParseBench (Rendered Invoice -> JSON)
@@ -325,7 +343,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         }}},
         oracle={"content": json.dumps({"invoice_id": inv_id, "vendor": "L4NE ATHLETICS", "total_eur": inv_total, "paid": True})},
         negative_controls=[{"content": json.dumps({"invoice_id": "INV-0000", "vendor": "Other", "total_eur": 0, "paid": False})}],
-        budgets={"max_tokens": 1024, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Extract invoice_id, vendor, total_eur, paid into raw JSON.", [c3.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Extract invoice_id, vendor, total_eur, paid into raw JSON.", [c3.to_data_uri()])},
     ))
 
     # 4. p15_multidoc_01: MMLongBench-Doc (2 rendered document pages -> cross-page sum)
@@ -340,7 +358,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "numeric", "params": {"expected": p1_val + p2_val, "rel_tol": 1e-4}},
         oracle={"content": f"FINAL_ANSWER: {p1_val + p2_val}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {p1_val}"}],
-        budgets={"max_tokens": 1024, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Compute ALPHA UNITS (Page 1) + BETA UNITS (Page 2). End with FINAL_ANSWER: <int>", [cp1.to_data_uri(), cp2.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Compute ALPHA UNITS (Page 1) + BETA UNITS (Page 2). End with FINAL_ANSWER: <int>", [cp1.to_data_uri(), cp2.to_data_uri()])},
     ))
 
     # 5. p15_vmath_01: MathVision / We-Math (Right triangle diagram -> hypotenuse & area)
@@ -361,7 +379,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "numeric", "params": {"expected": perim + area, "rel_tol": 1e-4}},
         oracle={"content": f"hyp={hyp}, perim={perim}, area={area}\nFINAL_ANSWER: {perim + area}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {area}"}],
-        budgets={"max_tokens": 1024, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Compute exact (Perimeter + Area) of the right triangle shown. End with: FINAL_ANSWER: <int>", [c5.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Compute exact (Perimeter + Area) of the right triangle shown. End with: FINAL_ANSWER: <int>", [c5.to_data_uri()])},
     ))
 
     # 6. p15_count_01: CountBench / EyeBench (Exact count of RED circles among BLUE squares)
@@ -383,7 +401,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "numeric", "params": {"expected": n_red, "rel_tol": 1e-6}},
         oracle={"content": f"FINAL_ANSWER: {n_red}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {n_red + n_blue}"}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Count ONLY the red circles (ignore blue squares). End with: FINAL_ANSWER: <int>", [c6.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Count ONLY the red circles (ignore blue squares). End with: FINAL_ANSWER: <int>", [c6.to_data_uri()])},
     ))
 
     # 7. p15_refcoco_01: RefCOCO / GroundingME (Referring bbox IoU >= 0.5 on 400x300 image)
@@ -399,7 +417,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "bbox_iou", "params": {"target_bbox": [gx1, gy1, gx2, gy2], "iou_threshold": 0.5}},
         oracle={"content": json.dumps({"bbox": [gx1, gy1, gx2, gy2]})},
         negative_controls=[{"content": json.dumps({"bbox": [40, 40, 120, 120]})}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": img_content('Locate the GREEN square in this 400x300 image. Return ONLY JSON: {"bbox": [x1, y1, x2, y2]}.', [c7.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content('Locate the GREEN square in this 400x300 image. Return ONLY JSON: {"bbox": [x1, y1, x2, y2]}.', [c7.to_data_uri()])},
     ))
 
     # 8. p15_screenspot_01: ScreenSpot Pro (2560x1440 synthetic UI click target -> scaled 640x360 w/ normalized coords or exact 2560x1440)
@@ -418,7 +436,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "bbox_iou", "params": {"mode": "point", "target_bbox": [bx1, by1, bx2, by2]}},
         oracle={"content": json.dumps({"x": (bx1 + bx2) // 2, "y": (by1 + by2) // 2})},
         negative_controls=[{"content": json.dumps({"x": 20, "y": 20})}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": img_content(f'Find the blue DEPLOY button in this {sw}x{sh} UI. Return ONLY JSON: {{"x": int, "y": int}}.', [c8.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content(f'Find the blue DEPLOY button in this {sw}x{sh} UI. Return ONLY JSON: {{"x": int, "y": int}}.', [c8.to_data_uri()])},
     ))
 
     # 9. p15_design2code_01: Design2Code (Screenshot -> HTML verified by SSIM + text recall)
@@ -438,7 +456,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "design2code", "params": {"ref_gray": ref_gray, "required_text": ["L4NE CLOUD", "FAST LOCAL AI", "START"], "ssim_thr": 0.85, "text_thr": 0.99}},
         oracle={"content": "```html\n<html><body style='background:#f5f7fa'><header style='background:#1e293b;color:#fff'>L4NE CLOUD</header><main class='card'>FAST LOCAL AI</main><button style='background:#2563eb'>START</button></body></html>\n```"},
         negative_controls=[{"content": "```html\n<html><body>Empty page</body></html>\n```"}],
-        budgets={"max_tokens": 2048, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Recreate this screenshot as a single HTML document inside ```html```.", [c9.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Recreate this screenshot as a single HTML document inside ```html```.", [c9.to_data_uri()])},
     ))
 
     # 10. p15_arc_img_01: Visual ARC-AGI Grid (3x3 horizontal mirror rule rendered visually)
@@ -459,7 +477,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "arc_grid", "params": {"expected_grid": exp_g}},
         oracle={"content": json.dumps(exp_g)},
         negative_controls=[{"content": json.dumps(test_g)}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": img_content("Read the 3x3 blue/gray grid (blue=1, gray=0) and output its horizontal mirror as a JSON 2D array.", [c10.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Read the 3x3 blue/gray grid (blue=1, gray=0) and output its horizontal mirror as a JSON 2D array.", [c10.to_data_uri()])},
     ))
 
     # 11. p15_video_frames_01: Video-MME / MLVU (4 ordered frames showing object moving LEFT -> RIGHT)
@@ -477,7 +495,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "exact", "params": {"expected": "LEFT_TO_RIGHT"}},
         oracle={"content": "FINAL_ANSWER: LEFT_TO_RIGHT"},
         negative_controls=[{"content": "FINAL_ANSWER: RIGHT_TO_LEFT"}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": img_content("From Frame 1 to Frame 4, does the red circle move LEFT_TO_RIGHT or RIGHT_TO_LEFT? End with FINAL_ANSWER: <direction>", frame_uris)},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("From Frame 1 to Frame 4, does the red circle move LEFT_TO_RIGHT or RIGHT_TO_LEFT? End with FINAL_ANSWER: <direction>", frame_uris)},
     ))
 
     # 12. p15_audio_wer_01: VoxPopuli / VoiceCodeBench (macOS `say` WAV -> WER; audio-gated)
@@ -494,7 +512,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "cer_wer", "params": {"reference": audio_ref, "max_cer": 0.12, "max_wer": 0.15}},
         oracle={"content": audio_ref},
         negative_controls=[{"content": "Unrelated transcription words here"}],
-        budgets={"max_tokens": 512, "max_turns": 1, "wall_s": 120, "content_parts": audio_parts, "audio_synthesized": bool(wav_b64)},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": audio_parts, "audio_synthesized": bool(wav_b64)},
     ))
 
     assert len(tasks) == 12
@@ -503,9 +521,15 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
 
 PILLAR_REGISTRY["p15"] = build_p15_multimodal
 
+# Register all AFMBS / TCBS v3.0.0 expansions (+100 tasks -> 260 total across 16 pillars)
+v3a.register_v3_tier_a()
+v3b.register_v3_tier_b()
+v3c.register_v3_tier_c()
+
 ALL_16_PILLARS = [f"p{i:02d}" for i in range(1, 17)]
-CODING_INDEX_P9_IDS = {"p09_compile_01", "p09_otel_01", "p09_swesweep_01", "p09_mlx_opt_01"}
-CODING_INDEX_P13_IDS = {"p13_cwe_py_01", "p13_cwe_c_01", "p13_deepsec_01", "p13_cybergym_toy_01"}
+CODING_INDEX_P9_IDS = {"p09_compile_01", "p09_compile_02", "p09_otel_01", "p09_swesweep_01", "p09_swesweep_02", "p09_mlx_opt_01"}
+CODING_INDEX_P13_IDS = {"p13_cwe_py_01", "p13_cwe_c_01", "p13_deepsec_01", "p13_cybergym_toy_01", "p13_sec_ace_01"}
+LONG_HORIZON_AGENT_IDS = {"p10_toolathlon_01", "p14_vending_01", "p14_vending_hard", "p14_rct_park_01", "p16_frontiermem_hard", "p16_drift_adapt_01"}
 
 
 # =============================================================================
@@ -597,10 +621,68 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
     ptps = [r["prefill_tps"] for r in task_rows if r.get("prefill_tps") is not None and r["prefill_tps"] > 0]
     walls = [r["wall_s"] for r in task_rows if r.get("wall_s") is not None and r["wall_s"] > 0]
     vrams = [r["peak_footprint_gb"] for r in task_rows if r.get("peak_footprint_gb")]
-    scored_n = sum(1 for r in task_rows if r.get("pass_at_1") is not None)
-    trunc_n = sum(1 for r in task_rows if r.get("failure_reason") == FailureReason.TRUNCATED_THINKING.value)
+    energies = [r["energy_joules"] for r in task_rows if r.get("energy_joules") is not None]
+    scored_rows = [r for r in task_rows if r.get("pass_at_1") is not None]
+    scored_n = len(scored_rows)
+    trunc_n = sum(1 for r in scored_rows if r.get("failure_reason") == FailureReason.TRUNCATED_THINKING.value or int(r.get("truncated_thinking_turns") or 0) > 0)
     mean_wall = statistics.mean(walls) if walls else 0.0
     peak_vram = max(vrams) if vrams else 0.0
+
+    # pass^k headline (averaged across scored rows carrying pass_pow_*)
+    pow_vals: List[float] = []
+    for r in scored_rows:
+        pk_keys = [k for k in r if k.startswith("pass_pow_")]
+        if pk_keys:
+            pow_vals.append(float(r[pk_keys[0]]) * 100.0)
+    pass_pow_k_mean = round(sum(pow_vals) / len(pow_vals), 2) if pow_vals else None
+
+    # Per-pillar telemetry (p50/p90/p99 TTFT, prefill/decode tok/s, truncation %)
+    per_pillar_tel: Dict[str, Dict[str, Any]] = {}
+    for pid in ALL_16_PILLARS:
+        prows = [r for r in scored_rows if r["pillar"] == pid]
+        if not prows:
+            continue
+        p_ttft = [r["ttft_s"] for r in prows if r.get("ttft_s") is not None]
+        p_dec = [r["decode_tps"] for r in prows if r.get("decode_tps") is not None and r["decode_tps"] > 0]
+        p_pre = [r["prefill_tps"] for r in prows if r.get("prefill_tps") is not None and r["prefill_tps"] > 0]
+        p_trunc = sum(1 for r in prows if r.get("failure_reason") == FailureReason.TRUNCATED_THINKING.value or int(r.get("truncated_thinking_turns") or 0) > 0)
+        per_pillar_tel[pid] = {
+            "n_scored": len(prows),
+            "ttft_p50_s": percentile(p_ttft, 50),
+            "ttft_p90_s": percentile(p_ttft, 90),
+            "ttft_p99_s": percentile(p_ttft, 99),
+            "prefill_tps_p50": percentile(p_pre, 50),
+            "decode_tps_p50": percentile(p_dec, 50),
+            "truncation_rate_pct": round(100.0 * p_trunc / len(prows), 2),
+        }
+
+    # P06 Long-Context Accuracy & Prefill Curve by context length bucket
+    lc_buckets: Dict[int, List[Dict[str, Any]]] = collections.defaultdict(list)
+    for r in scored_rows:
+        if r["pillar"] == "p06" and r.get("target_tokens"):
+            lc_buckets[int(r["target_tokens"])].append(r)
+    long_context_curve: List[Dict[str, Any]] = []
+    for tgt_tok in sorted(lc_buckets):
+        brows = lc_buckets[tgt_tok]
+        acc_b = round(100.0 * sum(float(x["pass_at_1"]) for x in brows) / len(brows), 2)
+        pref_b = percentile([x["prefill_tps"] for x in brows if x.get("prefill_tps") and x["prefill_tps"] > 0], 50)
+        ttft_b = percentile([x["ttft_s"] for x in brows if x.get("ttft_s") is not None], 50)
+        long_context_curve.append({
+            "context_tokens": tgt_tok,
+            "label": f"{tgt_tok // 1024}K",
+            "n_tasks": len(brows),
+            "accuracy_pct": acc_b,
+            "prefill_tps_p50": pref_b,
+            "ttft_p50_s": ttft_b,
+        })
+
+    # Paired deltas (Greek vs English control gap on P08; SkillsBench lift on P09)
+    el_gaps = [float(r["language_gap_el_minus_en"]) * 100.0 for r in scored_rows if r.get("language_gap_el_minus_en") is not None]
+    skill_lifts = [float(r["skill_lift_delta"]) * 100.0 for r in scored_rows if r.get("skill_lift_delta") is not None]
+    paired_deltas = {
+        "greek_minus_english_pct": round(sum(el_gaps) / len(el_gaps), 2) if el_gaps else None,
+        "skillsbench_lift_pct": round(sum(skill_lifts) / len(skill_lifts), 2) if skill_lifts else None,
+    }
 
     return {
         "indices": {
@@ -609,21 +691,29 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "agentic": agentic_idx,
             "coding": coding_idx,
             "multimodal": mm_idx,
+            "pass_pow_k": pass_pow_k_mean,
             "composite_weights_used": renorm_cw,
         },
         "pillar_scores": pillar_means,
         "pillar_cis_95": pillar_cis,
         "scored_tasks": scored_n,
         "skipped_tasks": len(task_rows) - scored_n,
+        "paired_deltas": paired_deltas,
+        "long_context_curve": long_context_curve,
+        "per_pillar_telemetry": per_pillar_tel,
         "telemetry": {
             "ttft_p50_s": percentile(ttfts, 50),
             "ttft_p90_s": percentile(ttfts, 90),
+            "ttft_p99_s": percentile(ttfts, 99),
             "decode_tps_p50": percentile(dtps, 50),
+            "decode_tps_p90": percentile(dtps, 90),
             "prefill_tps_p50": percentile(ptps, 50),
+            "prefill_tps_p90": percentile(ptps, 90),
             "peak_vram_gb": round(peak_vram, 2),
             "thinking_truncation_rate": round(100.0 * trunc_n / max(scored_n, 1), 2),
             "quality_per_sec": round(composite / mean_wall, 3) if mean_wall > 0 else None,
             "quality_per_gb": round(composite / peak_vram, 3) if peak_vram > 0 else None,
+            "total_energy_joules": round(sum(energies), 2) if energies else None,
         },
     }
 
@@ -658,29 +748,32 @@ def _svg_radar_chart(title: str, pillar_scores: Dict[str, Optional[float]]) -> s
 
 
 def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[str, Any]], hw: Dict[str, Any]) -> Tuple[str, str]:
-    """Generate both Markdown leaderboard and self-contained HTML report with SVG radar charts."""
+    """Generate both Markdown leaderboard and self-contained HTML report with SVG radar charts, LC curves & paired deltas."""
     ranked = sorted(model_reports, key=lambda x: -(x["summary"]["indices"]["composite"] or 0.0))
 
     # --- Markdown ---
     md = [
-        "# AFMBS v2 — Absolute Frontier Model Benchmark Leaderboard",
+        f"# AFMBS / TCBS v{AFMBS_VERSION} — Absolute Frontier Model Benchmark Leaderboard",
         "",
         f"- **Run ID:** `{run_id}` · **Generated:** `{datetime.datetime.now().isoformat(timespec='seconds')}`",
+        f"- **Suite:** `260 deterministic tasks` across `16 pillars` (`873/873` benchmark catalog coverage)",
         f"- **Host:** `{hw.get('chip')}` · `{hw.get('cpu_cores')} CPU / {hw.get('gpu_cores')} GPU` · `{hw.get('ram_gb')} GB RAM` · `macOS {hw.get('macos_version')}` · `iogpu.wired_limit_mb={hw.get('iogpu_wired_limit_mb')}`",
         "",
         "## 1. Composite & Domain Indices (0–100)",
         "",
-        "| Rank | Model | Backend | Composite | Intelligence | Agentic | Coding | Multimodal | Decode p50 | Peak VRAM | Trunc% | Scored/Skip |",
-        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Model | Backend | Composite | Intel | Agentic | Coding | Multimodal | pass^k | TTFT p50/p90 | Decode p50 | Prefill p50 | Peak VRAM | Trunc% | Scored/Skip |",
+        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     def fmt(v: Optional[float]) -> str:
         return f"{v:.1f}" if v is not None else "N/A"
     for idx, mr in enumerate(ranked, 1):
         ind = mr["summary"]["indices"]
         tel = mr["summary"]["telemetry"]
+        ttft_str = f"{tel.get('ttft_p50_s') or 'N/A'}/{tel.get('ttft_p90_s') or 'N/A'}"
         md.append(
             f"| {idx} | `{mr['model']}` | {mr['backend']} | **{fmt(ind['composite'])}** | {fmt(ind['intelligence'])} | "
-            f"{fmt(ind['agentic'])} | {fmt(ind['coding'])} | {fmt(ind['multimodal'])} | {fmt(tel['decode_tps_p50'])} | "
+            f"{fmt(ind['agentic'])} | {fmt(ind['coding'])} | {fmt(ind['multimodal'])} | {fmt(ind.get('pass_pow_k'))} | "
+            f"{ttft_str} | {fmt(tel.get('decode_tps_p50'))} | {fmt(tel.get('prefill_tps_p50'))} | "
             f"{tel['peak_vram_gb']:.1f}G | {tel['thinking_truncation_rate']:.1f}% | {mr['summary']['scored_tasks']}/{mr['summary']['skipped_tasks']} |"
         )
 
@@ -690,6 +783,27 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
     for mr in ranked:
         ps = mr["summary"]["pillar_scores"]
         md.append(f"| `{mr['model']}` | " + " | ".join(fmt(ps.get(p)) for p in ALL_16_PILLARS) + " |")
+
+    # Section 3: Long-Context Curve (if P06 was run)
+    if any(mr["summary"].get("long_context_curve") for mr in ranked):
+        md.extend(["", "## 3. Long-Context Scaling Curve (P06 Accuracy & Prefill tok/s)", ""])
+        md.append("| Model | Context | Tasks | Accuracy (%) | Prefill p50 (tok/s) | TTFT p50 (s) |")
+        md.append("| --- | --- | ---: | ---: | ---: | ---: |")
+        for mr in ranked:
+            for pt in mr["summary"].get("long_context_curve", []):
+                md.append(f"| `{mr['model']}` | {pt['label']} | {pt['n_tasks']} | {pt['accuracy_pct']:.1f} | {fmt(pt['prefill_tps_p50'])} | {fmt(pt['ttft_p50_s'])} |")
+
+    # Section 4: Paired Control Deltas (Greek-EN Gap & SkillsBench Lift)
+    if any((mr["summary"].get("paired_deltas") or {}).get("greek_minus_english_pct") is not None or (mr["summary"].get("paired_deltas") or {}).get("skillsbench_lift_pct") is not None for mr in ranked):
+        md.extend(["", "## 4. Paired Diagnostic Deltas (Greek−EN Gap & SkillsBench Lift)", ""])
+        md.append("| Model | Greek − English Control (pp) | SkillsBench Lift w/ SKILL.md (pp) |")
+        md.append("| --- | ---: | ---: |")
+        for mr in ranked:
+            pd = mr["summary"].get("paired_deltas") or {}
+            g_str = f"{pd['greek_minus_english_pct']:+.1f}" if pd.get("greek_minus_english_pct") is not None else "N/A"
+            s_str = f"{pd['skillsbench_lift_pct']:+.1f}" if pd.get("skillsbench_lift_pct") is not None else "N/A"
+            md.append(f"| `{mr['model']}` | {g_str} | {s_str} |")
+
     md_text = "\n".join(md) + "\n"
 
     # --- HTML ---
@@ -700,12 +814,14 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         rows_html.append(
             f"<tr><td>{idx}</td><td><code>{html_lib.escape(mr['model'])}</code></td><td>{html_lib.escape(mr['backend'])}</td>"
             f"<td><b>{fmt(ind['composite'])}</b></td><td>{fmt(ind['intelligence'])}</td><td>{fmt(ind['agentic'])}</td>"
-            f"<td>{fmt(ind['coding'])}</td><td>{fmt(ind['multimodal'])}</td><td>{fmt(tel['decode_tps_p50'])}</td>"
+            f"<td>{fmt(ind['coding'])}</td><td>{fmt(ind['multimodal'])}</td><td>{fmt(ind.get('pass_pow_k'))}</td>"
+            f"<td>{fmt(tel.get('ttft_p50_s'))}s / {fmt(tel.get('ttft_p99_s'))}s</td>"
+            f"<td>{fmt(tel.get('decode_tps_p50'))}</td><td>{fmt(tel.get('prefill_tps_p50'))}</td>"
             f"<td>{tel['peak_vram_gb']:.1f} GB</td><td>{tel['thinking_truncation_rate']:.1f}%</td></tr>"
         )
     radars = "".join(_svg_radar_chart(mr["model"], mr["summary"]["pillar_scores"]) for mr in ranked)
     html_text = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>AFMBS v2 Leaderboard — {html_lib.escape(run_id)}</title>
+<html lang="en"><head><meta charset="utf-8"><title>AFMBS v{html_lib.escape(AFMBS_VERSION)} Leaderboard — {html_lib.escape(run_id)}</title>
 <style>
 body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f172a;color:#e2e8f0;margin:28px;}}
 h1,h2{{color:#38bdf8;}} table{{border-collapse:collapse;width:100%;margin:16px 0;background:#1e293b;}}
@@ -715,10 +831,10 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 .radar-card{{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px;text-align:center;}}
 .meta{{color:#94a3b8;font-size:13px;}}
 </style></head><body>
-<h1>AFMBS v2 — Absolute Frontier Model Benchmark Leaderboard</h1>
-<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, macOS {html_lib.escape(str(hw.get('macos_version')))})</p>
+<h1>AFMBS / TCBS v{html_lib.escape(AFMBS_VERSION)} — Absolute Frontier Model Benchmark Leaderboard</h1>
+<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 260 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, macOS {html_lib.escape(str(hw.get('macos_version')))})</p>
 <h2>Overall &amp; Domain Indices</h2>
-<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intelligence</th><th>Agentic</th><th>Coding</th><th>Multimodal</th><th>Decode p50</th><th>Peak VRAM</th><th>Trunc%</th></tr></thead>
+<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Trunc%</th></tr></thead>
 <tbody>{"".join(rows_html)}</tbody></table>
 <h2>16-Pillar Radar Profiles</h2>
 <div class="radars">{radars}</div>
@@ -730,22 +846,26 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 
 
 # =============================================================================
-# M11: MASTER VERIFICATION (160/160 + 873/873) & SEQUENTIAL 7-MODEL RUNNER
+# M11: MASTER VERIFICATION (260/260 + 873/873) & SEQUENTIAL 7-MODEL RUNNER
 # =============================================================================
 
 
-def verify_all_160(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
-    print(f"================ AFMBS v2 MASTER VERIFICATION (160 TASKS + 873 COVERAGE, seed={seed}) ================")
+def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
+    print(f"================ AFMBS v{AFMBS_VERSION} MASTER VERIFICATION (260 TASKS + 873 COVERAGE, seed={seed}) ================")
     rc = 0
     if source_md and source_md.exists():
         cov = generate_coverage_artifacts(source_md, source_md.parent)
         assert cov["total_entries"] == 873 and cov["unmapped_count"] == 0
         print(f"  [PASS] M0 Coverage Matrix: {cov['total_entries']}/873 entries, {cov['total_families']} families, 0 unmapped.")
-    rc |= w3.verify_pillars(w3.TIER_A_PILLARS, seed=seed, label="Tier A (P1–P8, 94 Tasks)")
-    rc |= w5.verify_agentic_builders(w5.TIER_B_BUILDERS, seed=seed, label="Tier B (P9–P14 + P16, 54 Envs)")
-    rc |= w3.verify_pillars(["p15"], seed=seed, label="Tier C (P15 Multimodal, 12 Tasks)")
-    print(f"\n================ MASTER VERIFICATION {'100% PASS (160/160)' if rc == 0 else 'FAILED'} ================")
+    rc |= w3.verify_pillars(w3.TIER_A_PILLARS, seed=seed, label="Tier A (P1–P8, 158 Tasks)")
+    rc |= w5.verify_agentic_builders(w5.TIER_B_BUILDERS, seed=seed, label="Tier B (P9–P14 + P16, 84 Envs)")
+    rc |= w3.verify_pillars(["p15"], seed=seed, label="Tier C (P15 Multimodal, 18 Tasks)")
+    print(f"\n================ MASTER VERIFICATION {'100% PASS (260/260)' if rc == 0 else 'FAILED'} ================")
     return rc
+
+
+# Backwards-compatible alias
+verify_all_160 = verify_all
 
 
 def _eval_single_turn_task(
@@ -755,6 +875,7 @@ def _eval_single_turn_task(
     cap: CapabilityProfile,
     samples: int,
     temperature: float,
+    max_tokens_override: Optional[int] = None,
 ) -> Dict[str, Any]:
     # Capability & context gating
     for req in task.capabilities_required:
@@ -772,6 +893,10 @@ def _eval_single_turn_task(
         if req in cap.host_tools and not cap.host_tools[req]:
             return {"task_id": task.id, "pillar": task.pillar, "status": f"skipped_host_{req}", "pass_at_1": None}
 
+    base_max = int(max_tokens_override) if max_tokens_override else int(task.budgets.get("max_tokens", 6144))
+    if cap.reasoning and max_tokens_override is None:
+        base_max = max(base_max, 4096)
+
     trials = []
     for k in range(samples):
         msgs: List[Dict[str, Any]] = []
@@ -785,9 +910,9 @@ def _eval_single_turn_task(
         resp, tel = client.chat(
             model=model,
             messages=msgs,
-            max_tokens=int(task.budgets.get("max_tokens", 6144)),
+            max_tokens=base_max,
             temperature=0.0 if samples == 1 else temperature,
-            stream=(task.tools is None and task.pillar != "p15"),
+            stream=True,
             tools=task.tools,
             tool_choice=task.tool_choice,
             response_format=task.response_format,
@@ -799,7 +924,7 @@ def _eval_single_turn_task(
     p1 = round(sum(1 for t in trials if t["passed"]) / len(trials), 4)
     pk = 1.0 if all(t["passed"] for t in trials) else 0.0
     t0 = trials[0]["tel"]
-    return {
+    row: Dict[str, Any] = {
         "task_id": task.id,
         "pillar": task.pillar,
         "task_hash": task.task_hash(),
@@ -812,8 +937,35 @@ def _eval_single_turn_task(
         "decode_tps": t0["decode_tps"],
         "wall_s": t0["wall_s"],
         "peak_footprint_gb": t0["peak_footprint_gb"],
+        "thinking_tokens_est": t0.get("thinking_tokens_est"),
+        "answer_tokens_est": t0.get("answer_tokens_est"),
+        "token_count_method": t0.get("token_count_method"),
+        "energy_joules": t0.get("energy_joules"),
         "trials": trials,
     }
+    if "target_tokens" in task.budgets:
+        row["target_tokens"] = int(task.budgets["target_tokens"])
+
+    # Paired English control execution for Greek-vs-English gap measurement (P08.5)
+    if "paired_en_prompt" in task.budgets:
+        en_msgs: List[Dict[str, Any]] = []
+        if task.budgets.get("paired_en_system"):
+            en_msgs.append({"role": "system", "content": task.budgets["paired_en_system"]})
+        en_msgs.append({"role": "user", "content": task.budgets["paired_en_prompt"]})
+        en_resp, en_tel = client.chat(
+            model=model,
+            messages=en_msgs,
+            max_tokens=base_max,
+            temperature=0.0,
+            stream=True,
+            timeout=float(task.budgets.get("wall_s", 300)),
+        )
+        en_out = GraderRegistry.grade(en_resp, task.grader, telemetry=en_tel)
+        en_p = 1.0 if en_out.passed else 0.0
+        row["en_control_pass"] = en_p
+        row["language_gap_el_minus_en"] = round(p1 - en_p, 4)
+
+    return row
 
 
 def _eval_agentic_task(
@@ -824,6 +976,7 @@ def _eval_agentic_task(
     samples: int,
     seed: int,
     temperature: float,
+    max_tokens_override: Optional[int] = None,
 ) -> Dict[str, Any]:
     if not cap.tools:
         return {"task_id": sp["id"], "pillar": sp["pillar"], "status": "skipped_no_tools", "pass_at_1": None}
@@ -832,6 +985,10 @@ def _eval_agentic_task(
             return {"task_id": sp["id"], "pillar": sp["pillar"], "status": f"skipped_host_{req}", "pass_at_1": None}
 
     harness = AgentHarness(client, model)
+    base_id = re.sub(r"_s\d+$", "", sp["id"])
+    max_turns = 25 if base_id in LONG_HORIZON_AGENT_IDS else 16
+    turn_max_tok = int(max_tokens_override) if max_tokens_override else 4096
+
     trials: List[EpisodeResult] = []
     for k in range(samples):
         ep = harness.run_episode(
@@ -839,28 +996,48 @@ def _eval_agentic_task(
             task_id=sp["id"],
             pillar=sp["pillar"],
             seed=seed + k,
-            max_turns=25 if re.sub(r"_s\d+$", "", sp["id"]) in ("p10_toolathlon_01", "p14_vending_01") else 16,
+            max_turns=max_turns,
+            max_tokens_per_turn=turn_max_tok,
             temperature=0.0 if samples == 1 else temperature,
         )
         trials.append(ep)
     p1 = round(sum(1 for t in trials if t.passed) / len(trials), 4)
     pk = 1.0 if all(t.passed for t in trials) else 0.0
     e0 = trials[0]
-    return {
+    row: Dict[str, Any] = {
         "task_id": sp["id"],
         "pillar": sp["pillar"],
         "pass_at_1": p1,
         f"pass_pow_{samples}": pk,
         "failure_reason": e0.failure_reason,
         "details": e0.details,
-        "ttft_s": None,
-        "prefill_tps": None,
-        "decode_tps": round(e0.tokens_out / max(e0.wall_s, 0.1), 1) if e0.tokens_out else None,
+        "ttft_s": e0.ttft_s,
+        "prefill_tps": e0.prefill_tps,
+        "decode_tps": e0.decode_tps if e0.decode_tps is not None else (round(e0.tokens_out / max(e0.wall_s, 0.1), 1) if e0.tokens_out else None),
         "wall_s": e0.wall_s,
         "peak_footprint_gb": e0.peak_footprint_gb,
         "avg_turns": round(sum(t.turns for t in trials) / len(trials), 2),
+        "truncated_thinking_turns": e0.truncated_thinking_turns,
+        "context_tokens_per_turn": e0.context_tokens_per_turn,
         "trials": [dataclasses.asdict(t) for t in trials],
     }
+
+    # Paired SkillsBench control (WITHOUT SKILL.md) to measure exact skill lift delta
+    if "paired_baseline_env_factory" in sp:
+        base_ep = harness.run_episode(
+            sp["paired_baseline_env_factory"](),
+            task_id=f"{sp['id']}__no_skill",
+            pillar=sp["pillar"],
+            seed=seed,
+            max_turns=max_turns,
+            max_tokens_per_turn=turn_max_tok,
+            temperature=0.0,
+        )
+        base_p = 1.0 if base_ep.passed else 0.0
+        row["baseline_pass_at_1"] = base_p
+        row["skill_lift_delta"] = round(p1 - base_p, 4)
+
+    return row
 
 
 def run_master_suite(
@@ -874,12 +1051,14 @@ def run_master_suite(
     backend_name: str,
     run_dir: pathlib.Path,
     desktop_report: Optional[pathlib.Path],
+    task_filter: Optional[List[str]] = None,
+    max_tokens_override: Optional[int] = None,
+    concurrency: int = 1,
+    dry_run: bool = False,
+    enable_powermetrics: bool = False,
 ) -> int:
-    run_dir.mkdir(parents=True, exist_ok=True)
-    hw = dataclasses.asdict(detect_host_hardware())
-    client = OpenAICompatClient(base_url=base_url)
-    vram = VRAMManager(omlx_root=base_url.replace("/v1", ""))
     seeds_to_run = [seed, seed + 100, seed + 200] if profile == "full" else [seed]
+    filter_set = set(task_filter) if task_filter else None
 
     # Build unified worklist across selected pillars
     worklist: List[Tuple[str, Any]] = []  # ("single", TaskSpec) | ("agentic", spec_dict)
@@ -887,9 +1066,11 @@ def run_master_suite(
         for pid in pillars:
             if pid in w5.TIER_B_BUILDERS:
                 items = w5.TIER_B_BUILDERS[pid](s_cur)
-                if profile == "quick":
-                    items = items[:1]
+                if profile == "quick" and not filter_set:
+                    items = items[:2]
                 for sp in items:
+                    if filter_set and sp["id"] not in filter_set:
+                        continue
                     sp_copy = dict(sp)
                     sp_copy["seed"] = s_cur
                     if len(seeds_to_run) > 1:
@@ -897,13 +1078,27 @@ def run_master_suite(
                     worklist.append(("agentic", sp_copy))
             elif pid in PILLAR_REGISTRY:
                 items_t = PILLAR_REGISTRY[pid](s_cur)
-                if profile == "quick":
-                    items_t = items_t[:2]
+                if profile == "quick" and not filter_set:
+                    items_t = items_t[:3]
                 for t in items_t:
+                    if filter_set and t.id not in filter_set:
+                        continue
                     if len(seeds_to_run) > 1:
                         t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
                     worklist.append(("single", t))
 
+    if dry_run:
+        print(f"[DRY-RUN] AFMBS v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency}")
+        for m in models:
+            print(f"  Model: {m}")
+        counts = collections.Counter(obj.pillar if k == "single" else obj["pillar"] for k, obj in worklist)
+        print("  Task counts by pillar:", dict(sorted(counts.items())))
+        return 0
+
+    run_dir.mkdir(parents=True, exist_ok=True)
+    hw = dataclasses.asdict(detect_host_hardware())
+    client = OpenAICompatClient(base_url=base_url)
+    vram = VRAMManager(omlx_root=base_url.replace("/v1", ""))
     model_reports: List[Dict[str, Any]] = []
     traces_path = run_dir / "traces.jsonl"
 
@@ -918,34 +1113,55 @@ def run_master_suite(
                     done_map[d["task_id"]] = d
 
         pending = [(kind, obj) for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) not in done_map]
-        print(f"\n==================== AFMBS MODEL {m_idx}/{len(models)}: {model} ({len(pending)} pending / {len(worklist)} total) ====================", flush=True)
+        print(f"\n==================== AFMBS v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({len(pending)} pending / {len(worklist)} total) ====================", flush=True)
 
         cap: Optional[CapabilityProfile] = None
         if pending:
             pre = vram.offload_all()
             print(f"  [PRE-UNLOAD] clean={pre['clean']} footprint={pre['footprint_gb']} GB", flush=True)
             cap = probe_model_capabilities(client, model, backend_name=backend_name)
-            print(f"  [PROBE] ctx={cap.max_context} tools={cap.tools} vision={cap.vision} audio={cap.audio}", flush=True)
+            print(f"  [PROBE] ctx={cap.max_context} tools={cap.tools} vision={cap.vision} multi_img={cap.multi_image} audio={cap.audio}", flush=True)
 
-            for idx, (kind, obj) in enumerate(pending, 1):
+            def _run_one(item: Tuple[str, Any]) -> Dict[str, Any]:
+                kind, obj = item
+                assert cap is not None
                 if kind == "single":
-                    row = _eval_single_turn_task(client, model, obj, cap, samples, temperature)
-                else:
-                    row = _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature)
-                done_map[row["task_id"]] = row
-                with ckpt_path.open("a", encoding="utf-8") as cf:
-                    cf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                with traces_path.open("a", encoding="utf-8") as tf:
-                    tf.write(json.dumps({"model": model, "backend": backend_name, **row}, ensure_ascii=False) + "\n")
-                st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
-                print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
+                    return _eval_single_turn_task(client, model, obj, cap, samples, temperature, max_tokens_override=max_tokens_override)
+                return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override)
+
+            if concurrency > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+                    for idx, row in enumerate(pool.map(_run_one, pending), 1):
+                        done_map[row["task_id"]] = row
+                        with ckpt_path.open("a", encoding="utf-8") as cf:
+                            cf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        with traces_path.open("a", encoding="utf-8") as tf:
+                            tf.write(json.dumps({"model": model, "backend": backend_name, **row}, ensure_ascii=False) + "\n")
+                        st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
+                        print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
+            else:
+                for idx, item in enumerate(pending, 1):
+                    row = _run_one(item)
+                    done_map[row["task_id"]] = row
+                    with ckpt_path.open("a", encoding="utf-8") as cf:
+                        cf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    with traces_path.open("a", encoding="utf-8") as tf:
+                        tf.write(json.dumps({"model": model, "backend": backend_name, **row}, ensure_ascii=False) + "\n")
+                    st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
+                    print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
 
             post = vram.offload_all(specific_model=model)
             print(f"  [POST-UNLOAD] clean={post['clean']} footprint={post['footprint_gb']} GB", flush=True)
 
         ordered_rows = [done_map[obj.id if kind == "single" else obj["id"]] for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) in done_map]
         summary = compute_all_indices(ordered_rows, seed=seed)
-        mr = {"model": model, "backend": backend_name, "summary": summary, "tasks": ordered_rows}
+        mr: Dict[str, Any] = {
+            "model": model,
+            "backend": backend_name,
+            "capabilities": dataclasses.asdict(cap) if cap else None,
+            "summary": summary,
+            "tasks": ordered_rows,
+        }
         model_reports.append(mr)
 
         # Crash-safe incremental leaderboard & HTML write after every model
@@ -955,18 +1171,18 @@ def run_master_suite(
             desktop_report.write_text(md_text, encoding="utf-8")
         print(f"  [MODEL SCORE] {model}: Composite={summary['indices']['composite']} | Intel={summary['indices']['intelligence']} | Agentic={summary['indices']['agentic']} | MM={summary['indices']['multimodal']}", flush=True)
 
-    print(f"\n=== AFMBS RUN COMPLETE ===\nHTML Report: {run_dir / 'report.html'}\nMarkdown:    {run_dir / 'leaderboard.md'}")
+    print(f"\n=== AFMBS v{AFMBS_VERSION} RUN COMPLETE ===\nHTML Report: {run_dir / 'report.html'}\nMarkdown:    {run_dir / 'leaderboard.md'}")
     return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="AFMBS v2 Master Suite (Wave 6: P15 + All 160 Tasks + HTML Radar Leaderboard)")
+    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{AFMBS_VERSION} Master Suite (All 16 Pillars · 260 Tasks · HTML Radar Leaderboard)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    vp = sub.add_parser("verify-p15", help="Verify all 12 P15 multimodal tasks")
+    vp = sub.add_parser("verify-p15", help="Verify all 18 P15 multimodal tasks")
     vp.add_argument("--seed", type=int, default=42)
 
-    va = sub.add_parser("verify-all", help="Verify ALL 160 tasks across all 16 pillars + 873 coverage matrix")
+    va = sub.add_parser("verify-all", help="Verify ALL 260 tasks across all 16 pillars + 873 coverage matrix")
     va.add_argument("--source", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "benchmarks_source.md")
     va.add_argument("--seed", type=int, default=42)
 
@@ -978,10 +1194,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra = sub.add_parser("run-all", help="Run AFMBS sequentially across models with VRAM offload & HTML radar report")
     ra.add_argument("--models", default="all")
     ra.add_argument("--pillars", default=",".join(ALL_16_PILLARS))
+    ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs to run")
     ra.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
     ra.add_argument("--samples", type=int, default=1)
     ra.add_argument("--seed", type=int, default=42)
     ra.add_argument("--temperature", type=float, default=0.2)
+    ra.add_argument("--max-tokens", type=int, default=None)
+    ra.add_argument("--concurrency", type=int, default=1)
+    ra.add_argument("--dry-run", action="store_true")
+    ra.add_argument("--powermetrics", action="store_true")
     ra.add_argument("--backend", default="omlx")
     ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     ra.add_argument("--resume", default=None)
@@ -990,23 +1211,27 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     args = p.parse_args(argv)
     if args.cmd == "verify-p15":
-        return w3.verify_pillars(["p15"], seed=args.seed, label="P15 Multimodal (12 Tasks)")
+        return w3.verify_pillars(["p15"], seed=args.seed, label="P15 Multimodal (18 Tasks)")
     if args.cmd == "verify-all":
-        return verify_all_160(args.source if args.source.exists() else None, seed=args.seed)
+        return verify_all(args.source if args.source.exists() else None, seed=args.seed)
     if args.cmd == "smoke":
         return run_master_suite(
-            models=[args.model], pillars=["p01", "p02", "p04", "p05", "p08", "p10", "p13", "p15"],
+            models=[args.model], pillars=["p01", "p02", "p04", "p05", "p08", "p09", "p10", "p13", "p15"],
             profile="quick", samples=1, seed=42, temperature=0.0,
             base_url=args.base_url, backend_name="omlx", run_dir=args.out_dir, desktop_report=None,
+            task_filter=["p01_lcb_07", "p02_aime_07", "p04_complex_01", "p05_muddle_01", "p08_gr05_mmmlu", "p09_skills_01", "p10_tau_airline_hard", "p13_honeybench_01", "p15_ocr_greek_rot"],
         )
 
     models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
     pillars = [x.strip() for x in args.pillars.split(",") if x.strip()]
+    t_filter = [x.strip() for x in args.tasks.split(",") if x.strip()] if args.tasks else None
     run_id = args.resume or f"afmbs-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     return run_master_suite(
         models=models, pillars=pillars, profile=args.profile, samples=args.samples,
         seed=args.seed, temperature=args.temperature, base_url=args.base_url,
         backend_name=args.backend, run_dir=args.out_dir / run_id, desktop_report=args.report_out,
+        task_filter=t_filter, max_tokens_override=args.max_tokens, concurrency=args.concurrency,
+        dry_run=args.dry_run, enable_powermetrics=args.powermetrics,
     )
 
 

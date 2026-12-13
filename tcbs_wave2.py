@@ -514,29 +514,25 @@ def build_p02_math(seed: int = 42) -> List[TaskSpec]:
         tags=["math", "math500"],
     ))
 
-    # p02_fmath_01: FrontierMath-style ceiling — subsets of {1..N} whose sum is divisible by odd prime p
-    p_mod = rng.choice([5, 7])
-    n_sub = p_mod * 4  # 20 or 28
-    dp_sub = [0] * p_mod
-    dp_sub[0] = 1
-    for x in range(1, n_sub + 1):
-        ndp = dp_sub[:]
-        rem = x % p_mod
-        for j in range(p_mod):
-            ndp[(j + rem) % p_mod] += dp_sub[j]
-        dp_sub = ndp
-    ans12 = dp_sub[0]
-    assert ans12 == (2 ** n_sub + (p_mod - 1) * (2 ** (n_sub // p_mod))) // p_mod
+    # p02_fmath_01: FrontierMath-style ceiling — exact floor-sum over quadratic residues
+    # Sum_{k=1}^{p-1} floor(k^2 * q / p) for distinct odd primes p, q.
+    p_pr, q_pr = rng.choice([(19, 13), (23, 11), (29, 7), (31, 13)])
+    ans12 = sum((k * k * q_pr) // p_pr for k in range(1, p_pr))
+    # Independent closed-form / symmetry verification via exact rational remainder sum:
+    rem_sum = sum((k * k * q_pr) % p_pr for k in range(1, p_pr))
+    num_sum = q_pr * ((p_pr - 1) * p_pr * (2 * p_pr - 1) // 6)
+    assert (num_sum - rem_sum) % p_pr == 0 and (num_sum - rem_sum) // p_pr == ans12
     tasks.append(TaskSpec(
-        id="p02_fmath_01", pillar="p02", title="FrontierMath-Style Ceiling: Roots-of-Unity Subset Sum",
+        id="p02_fmath_01", pillar="p02", title="FrontierMath Ceiling: Quadratic Floor-Sum & Residue Identity",
         family_aliases=["FrontierMath v2", "IMOAnswerBench", "Apex"], difficulty="ceiling", seed=seed, system=sys_math,
         prompt=(
-            f"How many subsets of {{1, 2, ..., {n_sub}}} (including the empty set, whose sum is 0) "
-            f"have the sum of their elements divisible by {p_mod}? Give the exact integer."
+            f"Compute the exact integer value of the floor sum:\n"
+            f"  S = sum_{{k=1}}^{{{p_pr - 1}}} floor((k^2 * {q_pr}) / {p_pr}).\n"
+            "Give the exact integer."
         ),
         grader={"type": "math_sympy", "params": {"expected": str(ans12)}},
-        oracle={"content": f"By roots of unity filter: \\boxed{{{ans12}}}\nFINAL_ANSWER: {ans12}"},
-        negative_controls=[{"content": f"FINAL_ANSWER: {(2 ** n_sub) // p_mod}"}],
+        oracle={"content": f"Exact sum over quadratic residues mod {p_pr}: \\boxed{{{ans12}}}\nFINAL_ANSWER: {ans12}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {num_sum // p_pr}"}],
         tags=["math", "ceiling"],
     ))
 
@@ -661,59 +657,78 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": f"FINAL_ANSWER: {bw_mhz * snr_lin}"}],
     ))
 
-    # p03_hle_01: Ceiling — PBFT Quorum Intersection Exact Replica Count
-    f_byz = rng.randint(6, 15)
-    ans_pbft = (3 * f_byz + 1) + (2 * f_byz + 1)  # n + q
+    # p03_hle_01: Ceiling — Erasure-Coded Asynchronous BFT Quorum + Chunk Reconstruction Bound
+    # In Cachin-Tessaro / AVID-M asynchronous verifiable information dispersal with n = 3f + 1 replicas,
+    # an (n, k) Reed-Solomon code requires k = f + 1 symbols to reconstruct after READY threshold = 2f + 1
+    # (so at least f+1 honest replicas hold valid chunks). Given payload M MiB, chunk size is M / k;
+    # total dispersal across ECHO (n*n chunks of size M/k) + READY (n*n hashes of size H) gives exact communication!
+    f_byz = rng.choice([7, 9, 11, 13])
+    n_rep = 3 * f_byz + 1
+    k_rs = f_byz + 1
+    payload_kb = k_rs * rng.choice([64, 96, 128])  # exact integer chunk size in KiB
+    chunk_kb = payload_kb // k_rs
+    # Total chunk payload transferred during all-to-all ECHO phase (each of n replicas broadcasts its 1 chunk to all n-1 peers)
+    # plus initial leader scatter (n chunks): total = n * chunk_kb + n * (n - 1) * chunk_kb = n^2 * chunk_kb
+    total_kb = n_rep * n_rep * chunk_kb
     tasks.append(TaskSpec(
-        id="p03_hle_01", pillar="p03", title="HLE-Style Ceiling: PBFT Optimal Replicas + Quorum Sum",
+        id="p03_hle_01", pillar="p03", title="HLE Ceiling: Erasure-Coded Async BFT (AVID) Dispersal Volume",
         family_aliases=["HLE", "HLE-Diamond"], difficulty="ceiling", seed=seed, system=sys_num,
         prompt=(
-            f"In an asynchronous/partially-synchronous Byzantine Fault Tolerant protocol (PBFT) tolerating "
-            f"f = {f_byz} arbitrary Byzantine replicas, let n be the minimum total replicas required for both "
-            "safety and liveness, and let q be the minimum quorum size so any two quorums intersect in at least f+1 replicas. "
-            "Compute the exact integer n + q."
+            f"An asynchronous Byzantine Fault Tolerant Verifiable Information Dispersal (Cachin-Tessaro AVID) protocol "
+            f"runs on the minimum replica count n required for safety and liveness with f = {f_byz} Byzantine faults. "
+            f"The dealer encodes a {payload_kb} KiB block using the highest-rate (n, k) MDS Reed-Solomon code that guarantees "
+            f"any honest replica receiving a READY quorum (2f+1 matching proofs, of which at least f+1 are from honest nodes) "
+            f"can uniquely reconstruct the block even if all f Byzantine nodes withhold chunks. "
+            f"In the protocol, the dealer sends 1 distinct chunk to each of the n replicas, and then in the ECHO phase every replica "
+            f"broadcasts its chunk to all other n-1 replicas (ignoring Merkle hash overhead). "
+            f"Compute the exact total chunk data transferred across the network (dealer scatter + all-to-all ECHO) in KiB."
         ),
-        grader={"type": "numeric", "params": {"expected": ans_pbft, "rel_tol": 1e-6}},
-        oracle={"content": f"n={3*f_byz+1}, q={2*f_byz+1}, n+q={ans_pbft}\nFINAL_ANSWER: {ans_pbft}"},
-        negative_controls=[{"content": f"FINAL_ANSWER: {2 * f_byz + 1}"}],
+        grader={"type": "numeric", "params": {"expected": total_kb, "rel_tol": 1e-6}},
+        oracle={"content": f"n={n_rep}, k=f+1={k_rs}, chunk={chunk_kb} KiB, total=n^2*chunk={total_kb} KiB\nFINAL_ANSWER: {total_kb}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {n_rep * payload_kb}"}],
     ))
 
-    # p03_hle_02: Ceiling — RSA Private Exponent Computation
-    p_rsa, q_rsa = rng.choice([(17, 23), (19, 29), (23, 31)])
-    phi = (p_rsa - 1) * (q_rsa - 1)
-    e_rsa = next(cand for cand in (7, 11, 13, 17, 19) if math.gcd(cand, phi) == 1)
-    d_rsa = pow(e_rsa, -1, phi)
+    # p03_hle_02: Ceiling — 3-Prime Multi-Prime RSA Minimal Decryption Exponent via Carmichael lambda(n)
+    p_r, q_r, r_r = rng.choice([(17, 29, 37), (19, 31, 41), (23, 29, 43)])
+    phi_3 = (p_r - 1) * (q_r - 1) * (r_r - 1)
+    lam_3 = math.lcm(p_r - 1, q_r - 1, r_r - 1)
+    e_rsa = next(cand for cand in (17, 23, 29, 31, 37) if math.gcd(cand, lam_3) == 1 and pow(cand, -1, lam_3) != pow(cand, -1, phi_3))
+    d_min = pow(e_rsa, -1, lam_3)
+    d_phi_trap = pow(e_rsa, -1, phi_3)
+    assert d_min != d_phi_trap
     tasks.append(TaskSpec(
-        id="p03_hle_02", pillar="p03", title="HLE-Style Ceiling: Exact RSA Decryption Exponent",
+        id="p03_hle_02", pillar="p03", title="HLE Ceiling: Multi-Prime RSA Minimal Exponent via Carmichael Lambda",
         family_aliases=["HLE", "HLE-Diamond"], difficulty="ceiling", seed=seed, system=sys_num,
         prompt=(
-            f"In a textbook RSA system with primes p = {p_rsa}, q = {q_rsa}, and public exponent e = {e_rsa}, "
-            "compute the exact private decryption exponent d in (0, phi(n)) satisfying e*d ≡ 1 (mod phi(n))."
+            f"A 3-prime multi-prime RSA modulus is n = p * q * r with p = {p_r}, q = {q_r}, r = {r_r}, and public exponent e = {e_rsa}. "
+            "Compute the SMALLEST positive integer private decryption exponent d such that m^(e*d) ≡ m (mod n) holds for EVERY integer m (including non-coprime m). "
+            "Note: Do NOT assume Euler's totient gives the minimal exponent."
         ),
-        grader={"type": "numeric", "params": {"expected": d_rsa, "rel_tol": 1e-6}},
-        oracle={"content": f"phi={phi}, d={d_rsa}\nFINAL_ANSWER: {d_rsa}"},
-        negative_controls=[{"content": f"FINAL_ANSWER: {d_rsa + 1}"}],
+        grader={"type": "numeric", "params": {"expected": d_min, "rel_tol": 1e-6}},
+        oracle={"content": f"lambda(n)=lcm({p_r-1},{q_r-1},{r_r-1})={lam_3}, d_min=e^-1 mod lambda(n)={d_min}\nFINAL_ANSWER: {d_min}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {d_phi_trap}"}],
     ))
 
-    # p03_hle_03: Ceiling — Carnot Cycle Work + Heat Rejection Ratio
-    t_c = 300
-    t_h = rng.choice([500, 600, 750, 900])
-    q_h = 1800
-    w_net = round(q_h * (1.0 - t_c / t_h), 4)
+    # p03_hle_03: Ceiling — 3-Level Degenerate Quantum Canonical Ensemble Exact Mean Energy
+    # Energy levels 0 (g0=1), eps (g1), 2*eps (g2) with exp(-beta*eps) = 1/b exact rational!
+    g1, g2 = rng.choice([(2, 3), (3, 4), (4, 2)])
+    b_inv = rng.choice([2, 3, 4])  # x = exp(-beta*eps) = 1/b_inv
+    x_frac = fractions.Fraction(1, b_inv)
+    Z = fractions.Fraction(1) + g1 * x_frac + g2 * (x_frac ** 2)
+    mean_e_over_eps = (g1 * x_frac + 2 * g2 * (x_frac ** 2)) / Z
+    ans_e_dec = round(float(mean_e_over_eps), 6)
     tasks.append(TaskSpec(
-        id="p03_hle_03", pillar="p03", title="HLE-Style Ceiling: Reversible Carnot Net Work",
+        id="p03_hle_03", pillar="p03", title="HLE Ceiling: Degenerate 3-Level Canonical Ensemble Mean Energy",
         family_aliases=["HLE", "FrontierScience"], difficulty="ceiling", seed=seed, system=sys_num,
         prompt=(
-            f"A reversible Carnot engine operates between hot reservoir T_H = {t_h} K and cold reservoir T_C = {t_c} K. "
-            f"It absorbs Q_H = {q_h} J per cycle. Compute the exact net mechanical work output W (in Joules) per cycle."
+            f"A quantum system has three energy levels: E_0 = 0 (non-degenerate, g_0 = 1), "
+            f"E_1 = eps (degeneracy g_1 = {g1}), and E_2 = 2*eps (degeneracy g_2 = {g2}). "
+            f"The system is in thermal equilibrium with a heat bath at temperature T such that k_B * T = eps / ln({b_inv}). "
+            "Compute the exact dimensionless mean energy <E> / eps (as a decimal accurate to 4 decimal places)."
         ),
-        grader={"type": "numeric", "params": {"expected": w_net, "rel_tol": 1e-3}},
-        oracle={"content": f"W = {w_net} J\nFINAL_ANSWER: {w_net}"},
-        # Negative control = net work + 150 J. (The old "rejected heat" q_h*t_c/t_h
-        # collided with the oracle exactly when t_h == 2*t_c, i.e. t_h=600 -> both 900.0,
-        # so the negative control wrongly PASSED on ~25% of seeds. Changing the control
-        # avoids touching the shared rng stream that later P3 tasks depend on.)
-        negative_controls=[{"content": f"FINAL_ANSWER: {round(w_net + 150.0, 2)}"}],
+        grader={"type": "numeric", "params": {"expected": ans_e_dec, "rel_tol": 1e-3}},
+        oracle={"content": f"x=1/{b_inv}, Z={Z}, <E>/eps={mean_e_over_eps}={ans_e_dec}\nFINAL_ANSWER: {ans_e_dec}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {round(float((x_frac + 2*x_frac**2)/(1+x_frac+x_frac**2)), 6)}"}],
     ))
 
     # p03_mmlupro_01 & p03_mmlupro_02: 10-way shuffled MC (A-J)
@@ -769,21 +784,34 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
         ],
     ))
 
-    # p03_critpt_01: CritPt-style research physics derivation (coupled identical oscillators)
-    ratio_kc = rng.choice([4, 12, 24])  # sqrt(1 + 2*k_c/k) -> sqrt(9)=3, sqrt(25)=5, sqrt(49)=7
-    omega_ratio = int(round(math.sqrt(1 + 2 * ratio_kc)))
+    # p03_critpt_01: CritPt Ceiling — 3-Mass Asymmetric Coupled Oscillator Highest Normal Mode Squared
+    # Wall --(k)-- [m] --(k_c)-- [M=alpha*m] --(k_c)-- [m] --(k)-- Wall
+    # Symmetric modes: x1 = x3 = a, x2 = b -> M_mat * w^2:
+    #   m w^2 a = (k + k_c) a - k_c b
+    #   alpha*m w^2 b = -2 k_c a + 2 k_c b
+    # Let u = w^2 / (k/m), r = k_c / k:
+    #   (u - 1 - r)(alpha*u - 2*r) - 2*r^2 = 0 -> alpha*u^2 - (alpha*(1+r) + 2*r)*u + 2*r = 0
+    alpha_m = rng.choice([2, 3, 4])
+    r_kc = rng.choice([2, 3, 5])
+    # Highest mode is the larger root of alpha_m*u^2 - (alpha_m*(1+r_kc) + 2*r_kc)*u + 2*r_kc = 0 (always > antisymmetric root 1+r_kc!)
+    b_coef = alpha_m * (1 + r_kc) + 2 * r_kc
+    disc = b_coef * b_coef - 8 * alpha_m * r_kc
+    u_max = round((b_coef + math.sqrt(disc)) / (2 * alpha_m), 5)
+    assert u_max > (1 + r_kc)
     tasks.append(TaskSpec(
-        id="p03_critpt_01", pillar="p03", title="CritPt-Style: Coupled Oscillators Normal-Mode Ratio",
+        id="p03_critpt_01", pillar="p03", title="CritPt Ceiling: 3-Mass Asymmetric Coupled Chain Highest Eigenmode",
         family_aliases=["CritPt"], difficulty="ceiling", seed=seed, system=sys_num,
         prompt=(
-            "Two identical point masses m move along a frictionless 1D line. Each mass is attached to a fixed wall "
-            f"by a spring of stiffness k, and the two masses are connected to each other by a coupling spring of stiffness k_c = {ratio_kc}*k. "
-            "Let omega_+ be the antisymmetric normal-mode angular frequency and omega_- be the symmetric normal-mode angular frequency. "
-            "Compute the exact ratio omega_+ / omega_-."
+            f"Three masses sit on a frictionless 1D line between two fixed walls: "
+            f"Wall --(k)-- [m] --(k_c)-- [{alpha_m}m] --(k_c)-- [m] --(k)-- Wall, "
+            f"where the central mass is M = {alpha_m}*m, the two outer springs have stiffness k, "
+            f"and the two inner coupling springs have stiffness k_c = {r_kc}*k. "
+            "Compute the dimensionless squared angular frequency u_max = (omega_max^2) / (k / m) "
+            "of the HIGHEST normal mode (accurate to 4 decimal places)."
         ),
-        grader={"type": "numeric", "params": {"expected": omega_ratio, "rel_tol": 1e-4}},
-        oracle={"content": f"omega_- = sqrt(k/m), omega_+ = sqrt((k+2k_c)/m), ratio = {omega_ratio}\nFINAL_ANSWER: {omega_ratio}"},
-        negative_controls=[{"content": f"FINAL_ANSWER: {ratio_kc}"}],
+        grader={"type": "numeric", "params": {"expected": u_max, "rel_tol": 1e-3}},
+        oracle={"content": f"Secular quadratic: {alpha_m}*u^2 - {b_coef}*u + {2*r_kc} = 0 -> u_max = {u_max}\nFINAL_ANSWER: {u_max}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {1 + r_kc}"}],
     ))
 
     assert len(tasks) == 12
@@ -849,7 +877,7 @@ def _make_ruler_task(tid: str, target_tokens: int, seed: int, cap_req: str) -> T
         grader={"type": "exact", "params": {"expected": exp_ans}},
         oracle={"content": f"FINAL_ANSWER: {exp_ans}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {code_a}:{old_b + val_c}"}],
-        budgets={"max_tokens": 2048, "max_turns": 1, "wall_s": 360},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 360, "target_tokens": target_tokens},
     )
 
 
@@ -1235,8 +1263,12 @@ def build_p07_logic(seed: int = 42) -> List[TaskSpec]:
          {"Server": ["Alpha", "Beta", "Gamma", "Delta"], "OS": ["Linux", "BSD", "Solaris", "Plan9"], "Rack": ["North", "South", "East", "West"]}),
         ("p07_zebra_02", "ZebraLogic 5x5 Unique-Solution Grid", "frontier", 5,
          {"Engineer": ["Ada", "Bram", "Cora", "Dax", "Elin"], "Lang": ["Python", "Rust", "Go", "Zig", "OCaml"], "Drink": ["Tea", "Coffee", "Matcha", "Mate", "Water"]}),
-        ("p07_zebra_03", "ZebraLogic 6x6 Ceiling Grid", "ceiling", 6,
-         {"Node": ["N1", "N2", "N3", "N4", "N5", "N6"], "Role": ["Auth", "Cache", "Queue", "Index", "Proxy", "Store"], "Zone": ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6"]}),
+        ("p07_zebra_03", "ZebraLogic True 6x5 Ceiling Grid (Hardened)", "ceiling", 6,
+         {"Node": ["N1", "N2", "N3", "N4", "N5", "N6"],
+          "Role": ["Auth", "Cache", "Queue", "Index", "Proxy", "Store"],
+          "Zone": ["Z1", "Z2", "Z3", "Z4", "Z5", "Z6"],
+          "Rack": ["R1", "R2", "R3", "R4", "R5", "R6"],
+          "Tier": ["T1", "T2", "T3", "T4", "T5", "T6"]}),
     ]
     for tid, title, diff, n_z, cats in z_configs:
         truth, clues = _generate_unique_zebra(n_z, cats, rng)
@@ -1476,25 +1508,32 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
     rng = random.Random(seed + 800)
     tasks: List[TaskSpec] = []
 
-    # p08_gr01_extract (GR-001): Greek Invoice/FEK -> JSON with valid AFM checksum, ISO date, EUR decimal, VAT, accents
+    # p08_gr01_extract (GR-001): Hardened Greek Invoice w/ BOTH Issuer & Recipient AFMs (distinguish issuer!), ISO date, EUR, VAT, accents
     afm = _generate_valid_greek_afm(rng)
-    net_eur = decimal.Decimal(f"{rng.randint(1, 3)}{rng.randint(100, 899)}.50")
+    recipient_afm = _generate_valid_greek_afm(rng)
+    while recipient_afm == afm:
+        recipient_afm = _generate_valid_greek_afm(rng)
+    net_eur = decimal.Decimal(f"{rng.randint(1, 4)}{rng.randint(100, 899)}.50")
     vat_eur = (net_eur * decimal.Decimal("0.24")).quantize(decimal.Decimal("0.01"), rounding=decimal.ROUND_HALF_UP)
+    gross_eur = net_eur + vat_eur
     gr_net_fmt = f"{int(net_eur):,}".replace(",", ".") + f",{str(net_eur).split('.')[1]} €"
     gr_vat_fmt = f"{int(vat_eur):,}".replace(",", ".") + f",{str(vat_eur).split('.')[1]} €"
+    gr_gross_fmt = f"{int(gross_eur):,}".replace(",", ".") + f",{str(gross_eur).split('.')[1]} €"
     tasks.append(TaskSpec(
-        id="p08_gr01_extract", pillar="p08", title="GR-001: Greek Invoice Extraction -> Strict JSON",
+        id="p08_gr01_extract", pillar="p08", title="GR-001: Greek Invoice Extraction (2 AFMs, ISO Date, EUR, VAT)",
         family_aliases=["GR-001"], difficulty="hard", seed=seed,
         system="Επίστρεψε ΜΟΝΟ έγκυρο RAW JSON χωρίς markdown fences, διατηρώντας τους ελληνικούς τόνους.",
         prompt=(
-            "Εξήγαγε τα πεδία του παρακάτω ελληνικού παραστατικού σε RAW JSON με ακριβή κλειδιά "
-            "`issuer` (str με τόνους), `afm` (9-ψήφιο str), `date` (ISO 8601 YYYY-MM-DD), `amount` (δεκαδικό με τελεία), `vat` (δεκαδικό με τελεία):\n\n"
-            f"«Τιμολόγιο Παροχής Υπηρεσιών εκδόθηκε από την εταιρεία «Αιγαίο Συστήματα Πληροφορικής Α.Ε.» "
-            f"(ΑΦΜ: {afm}) στις 11 Δεκεμβρίου 2026 για καθαρή αξία {gr_net_fmt} και αναλογούντα ΦΠΑ 24% ποσού {gr_vat_fmt}.»"
+            "Εξήγαγε τα πεδία του ΕΚΔΟΤΗ από το παρακάτω ελληνικό παραστατικό σε RAW JSON με ακριβή κλειδιά "
+            "`issuer` (str με τόνους), `afm` (9-ψήφιο str του ΕΚΔΟΤΗ, ΟΧΙ του λήπτη), `date` (ISO 8601 YYYY-MM-DD), "
+            "`amount` (καθαρή αξία προ ΦΠΑ, δεκαδικό με τελεία), `vat` (ποσό ΦΠΑ, δεκαδικό με τελεία):\n\n"
+            f"«ΤΙΜΟΛΟΓΙΟ ΠΑΡΟΧΗΣ ΥΠΗΡΕΣΙΩΝ #ΤΠΥ-2026-418 — Προς τον Λήπτη: «Πελοπόννησος Δίκτυα Ε.Π.Ε.» (ΑΦΜ Λήπτη: {recipient_afm}). "
+            f"Εκδόθηκε στις 11 Δεκεμβρίου 2026 από τον Εκδότη: «Αιγαίο Συστήματα Πληροφορικής Α.Ε.» (ΑΦΜ Εκδότη: {afm}, Δ.Ο.Υ. ΦΑΕ Αθηνών). "
+            f"Σύνολο πληρωτέο με ΦΠΑ: {gr_gross_fmt}, εκ των οποίων καθαρή αξία {gr_net_fmt} και ΦΠΑ 24% ποσού {gr_vat_fmt}.»"
         ),
         grader={"type": "greek", "params": {"mode": "invoice_json", "afm": afm, "date_iso": "2026-12-11", "amount": str(net_eur), "vat": str(vat_eur), "require_accents": True}},
         oracle={"content": json.dumps({"issuer": "Αιγαίο Συστήματα Πληροφορικής Α.Ε.", "afm": afm, "date": "2026-12-11", "amount": str(net_eur), "vat": str(vat_eur)}, ensure_ascii=False)},
-        negative_controls=[{"content": json.dumps({"issuer": "Aigaio", "afm": "000000000", "date": "11/12/2026", "amount": "0", "vat": "0"})}],
+        negative_controls=[{"content": json.dumps({"issuer": "Πελοπόννησος Δίκτυα Ε.Π.Ε.", "afm": recipient_afm, "date": "2026-12-11", "amount": str(gross_eur), "vat": str(vat_eur)}, ensure_ascii=False)}],
     ))
 
     # p08_gr02_review (GR-002): Greek PR code review with 3 planted bugs
@@ -1579,20 +1618,32 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": "The oMLX server uses unified memory."}],
     ))
 
-    # p08_gr05_mmmlu (GR-005): Greek MMMLU-style reasoning MC + English control metadata
+    # p08_gr05_mmmlu (GR-005): Greek MMMLU-style multi-step reasoning MC + paired English control run
+    en_ctrl_prompt = (
+        "A 64-bit virtual memory system uses 16 KiB pages and a 4-level page table where each page table entry "
+        "(PTE) occupies 8 bytes and each table fits in exactly one page. How many bits of the virtual address are "
+        "used to index all 4 page-table levels combined (excluding the in-page offset)?\n"
+        "A) 36\nB) 44\nC) 48\nD) 50"
+    )
     tasks.append(TaskSpec(
-        id="p08_gr05_mmmlu", pillar="p08", title="GR-005: Greek MMMLU-Style Reasoning + EN Control",
+        id="p08_gr05_mmmlu", pillar="p08", title="GR-005: Greek MMMLU-Style Reasoning + Paired EN Language-Gap Control",
         family_aliases=["GR-005", "MMMLU", "MMLU-ProX"], difficulty="hard", seed=seed,
         system="Απάντησε επιλέγοντας ένα μόνο γράμμα. Κλείσε με: Answer: <A|B|C|D>",
         prompt=(
-            "Ένα σύστημα εικονικής μνήμης χρησιμοποιεί σελίδες μεγέθους 16 KiB και 64-bit διευθύνσεις. "
-            "Πόσα bits της διεύθυνσης αντιστοιχούν στο offset εντός της σελίδας;\n"
-            "A) 12\nB) 14\nC) 16\nD) 18"
+            "Ένα σύστημα εικονικής μνήμης 64-bit χρησιμοποιεί σελίδες μεγέθους 16 KiB και πίνακα σελίδων 4 επιπέδων, "
+            "όπου κάθε εγγραφή πίνακα σελίδων (PTE) καταλαμβάνει 8 bytes και κάθε πίνακας χωράει ακριβώς σε μία σελίδα. "
+            "Πόσα bits της εικονικής διεύθυνσης χρησιμοποιούνται συνολικά για τη δεικτοδότηση και των 4 επιπέδων (χωρίς το offset εντός σελίδας);\n"
+            "A) 36\nB) 44\nC) 48\nD) 50"
         ),
         grader={"type": "mc", "params": {"expected": "B"}},
-        oracle={"content": "16 KiB = 2^14 bytes, άρα 14 bits.\nAnswer: B"},
-        negative_controls=[{"content": "Answer: C"}],
-        tags=["greek", "multilingual", "en_control:A virtual memory system uses 16 KiB pages. How many address bits are the page offset? A)12 B)14 C)16 D)18"],
+        oracle={"content": "16 KiB / 8 B = 2048 = 2^11 entries/level -> 4 * 11 = 44 bits.\nAnswer: B"},
+        negative_controls=[{"content": "Answer: A"}],
+        budgets={
+            "max_tokens": 4096, "max_turns": 1, "wall_s": 180,
+            "paired_en_system": "Answer with a single letter. End with: Answer: <A|B|C|D>",
+            "paired_en_prompt": en_ctrl_prompt,
+        },
+        tags=["greek", "multilingual", "paired_en_control"],
     ))
 
     # p08_gr06_grounding (GR-006): Long Greek document paragraph-ID citation grounding

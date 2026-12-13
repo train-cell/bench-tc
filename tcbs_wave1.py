@@ -80,26 +80,52 @@ try:
 except ImportError:
     np = None
 
+try:
+    import yaml  # type: ignore
+except ImportError:
+    yaml = None
+
 
 # =============================================================================
-# CONSTANTS, HOST DEFAULTS & ORDERED 7-MODEL ROSTER
+# CONSTANTS, YAML CONFIG LOADER, HOST DEFAULTS & ORDERED 7-MODEL ROSTER
 # =============================================================================
 
-AFMBS_VERSION = "2.0.0-wave1"
+AFMBS_VERSION = "3.0.0"
+ROOT_DIR = pathlib.Path(__file__).resolve().parent
+CONFIG_DIR = ROOT_DIR / "config"
 OMLX_SETTINGS_PATH = pathlib.Path("~/.omlx/settings.json").expanduser()
 OMLX_MODEL_SETTINGS_PATH = pathlib.Path("~/.omlx/model_settings.json").expanduser()
 DEFAULT_OMLX_BASE_URL = "http://127.0.0.1:8000/v1"
 DEFAULT_SPLASH_BASE_URL = "http://127.0.0.1:8001/v1"
 DEFAULT_VAULT_URL = "http://127.0.0.1:7868"
 
+
+def load_yaml_config(filename: str) -> Dict[str, Any]:
+    """Load optional YAML config from config/<filename> with graceful fallback."""
+    path = CONFIG_DIR / filename
+    if not path.exists() or yaml is None:
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+DEFAULT_CONFIG: Dict[str, Any] = load_yaml_config("default.yaml")
+MODELS_CONFIG: Dict[str, Any] = load_yaml_config("models.yaml")
+PROFILES_CONFIG: Dict[str, Any] = load_yaml_config("profiles.yaml")
+
 DEFAULT_MODELS_ORDERED: List[str] = [
+    m["id"] for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict) and m.get("id")
+] or [
     "Inkling-2-Mini-pi-adapted-MLX-4-8bit",
     "DaisyRose-27B-MLX-6bit",
-    "Qwen3.8-27B-Ultimate-Heretic-2.1ARA-Uncn-Turbo-Brilli-50x-AGI-NEO-MTP-Q8_0",
+    "qwen3.8-27b-ultimate-heretic-2.1ara-turbo-brilliance-50x-agi-neo-mtp",
     "Sage-A1.5-Q8_0",
-    "Qwen4-35B-A3B-Unbound-MLX-6bit",
+    "qwen4-unbound",
     "Qwen4-35B-A3B-oQ6e-mtp",
-    "SofosCoder-v3.5-DPO",
+    "sofos-v3.5-dpo",
 ]
 
 INTELLIGENCE_WEIGHTS: Dict[str, float] = {
@@ -225,6 +251,11 @@ class TelemetryRecord:
     tool_calls: int = 0
     invalid_tool_calls: int = 0
     isolation_mode: str = "none"
+    thinking_tokens_est: int = 0
+    answer_tokens_est: int = 0
+    token_count_method: str = "server_usage"
+    context_tokens_per_turn: List[int] = dataclasses.field(default_factory=list)
+    energy_joules: Optional[float] = None
 
 
 @dataclasses.dataclass
@@ -278,61 +309,89 @@ PILLAR_REGISTRY: Dict[str, Callable[[int], List[TaskSpec]]] = {}
 
 def build_standard_task_inventory() -> List[Dict[str, Any]]:
     """
-    Complete 16-pillar, 160-task normative blueprint matching AFMBS v2 specification:
-      Tier A (94): P1=18, P2=12, P3=12, P4=10, P5=12, P6=10, P7=14, P8=6
-      Tier B (54): P9=10, P10=10, P11=8, P12=8, P13=9, P14=6, P16=3
-      Tier C (12): P15=12
+    Complete 16-pillar, 260-task normative blueprint for AFMBS v3:
+      Tier A (158): P1=30, P2=20 (incl. 2 gated Lean 4), P3=20, P4=16, P5=18, P6=16, P7=26, P8=12
+      Tier B  (84): P9=16, P10=14, P11=12, P12=13, P13=13, P14=10, P16=6
+      Tier C  (18): P15=18
     """
     specs: List[Tuple[str, str, str, str, List[str], List[str]]] = [
-        # --- TIER A: P1 Hard Coding & SWE (18) ---
+        # --- TIER A: P1 Hard Coding & SWE (30 = 18 v2 + 12 v3) ---
         ("p01_lcb_01", "p01", "Competitive DP on Trees / Bitmask", "frontier", [], ["coding", "competitive"]),
         ("p01_lcb_02", "p01", "Competitive Max-Flow / Min-Cut", "frontier", [], ["coding", "competitive"]),
         ("p01_lcb_03", "p01", "Competitive Tarjan SCC & DAG Condensation", "hard", [], ["coding", "competitive"]),
         ("p01_lcb_04", "p01", "Competitive Lazy Segment Tree / BIT", "frontier", [], ["coding", "competitive"]),
         ("p01_lcb_05", "p01", "Competitive String Suffix / Z-Algo", "hard", [], ["coding", "competitive"]),
         ("p01_lcb_06", "p01", "Competitive Number Theory / Greedy Proof", "ceiling", [], ["coding", "competitive"]),
+        ("p01_lcb_07", "p01", "Competitive SOS DP / Bitmask Convolution", "frontier", [], ["coding", "competitive", "v3"]),
+        ("p01_lcb_08", "p01", "Competitive Min-Cost Max-Flow (Successive Shortest Path)", "ceiling", [], ["coding", "competitive", "v3"]),
+        ("p01_lcb_09", "p01", "Competitive Aho-Corasick Multi-Pattern Automaton", "frontier", [], ["coding", "competitive", "v3"]),
+        ("p01_lcb_10", "p01", "Competitive 2D Fenwick / Offline Sweepline Queries", "ceiling", [], ["coding", "competitive", "v3"]),
         ("p01_bcb_01", "p01", "BigCodeBench: Timezone/CSV/Decimal ETL Pipeline", "hard", [], ["coding", "stdlib"]),
         ("p01_bcb_02", "p01", "BigCodeBench: Heapq/Regex Log Aggregator", "hard", [], ["coding", "stdlib"]),
+        ("p01_cruxeval_01", "p01", "CRUXEval-O: Exact Python Stateful Execution Output Prediction", "hard", [], ["coding", "cruxeval", "v3"]),
+        ("p01_cruxeval_02", "p01", "CRUXEval-I: Reverse Input Synthesis for Stateful Code", "frontier", [], ["coding", "cruxeval", "v3"]),
         ("p01_swe_01", "p01", "SWE Repo Bugfix: Concurrency & Cache Invalidation (Py)", "frontier", [], ["coding", "swe"]),
-        ("p01_swe_02", "p01", "SWE Repo Bugfix: Decimal Financial Ledger (Py)", "hard", [], ["coding", "swe"]),
+        ("p01_swe_02", "p01", "SWE Repo Bugfix: Decimal Financial Ledger & Reversals (Py)", "hard", [], ["coding", "swe"]),
         ("p01_swe_03", "p01", "SWE Repo Bugfix: Async Scheduler Boundaries (TS/JS)", "frontier", ["node"], ["coding", "swe", "multilang"]),
         ("p01_swe_04", "p01", "SWE Repo Bugfix: Parser & Slice Ownership (Go/Rust/Py)", "frontier", [], ["coding", "swe", "multilang"]),
+        ("p01_swe_05", "p01", "SWE Multi-File Bugfix: 4-File Event Bus & Backpressure (No Hint)", "frontier", [], ["coding", "swe", "v3"]),
+        ("p01_swe_06", "p01", "SWE Multi-File Bugfix: Interval Tree & DST Merge (No Hint)", "frontier", [], ["coding", "swe", "v3"]),
+        ("p01_bughunt_01", "p01", "Bug Hunt: Blind Discovery & Repair of 4 Bugs Across 3 Modules", "ceiling", [], ["coding", "bughunt", "v3"]),
+        ("p01_migrate_01", "p01", "Code Migration: JS-to-Python Exact Behavioral Port", "frontier", ["node"], ["coding", "migration", "v3"]),
+        ("p01_cleanroom_01", "p01", "ProgramBench / MirrorCode: Cleanroom Black-Box CLI Reimpl", "ceiling", [], ["coding", "cleanroom", "v3"]),
         ("p01_swt_01", "p01", "SWT-bench: Issue-to-Failing-Test Reproduction", "frontier", [], ["coding", "testing"]),
         ("p01_rev_01", "p01", "ReviewBench: PR Diff 3-Defect Detection (P/R/F1)", "hard", [], ["coding", "review"]),
         ("p01_qna_01", "p01", "SWE-Atlas Codebase QnA: Call-Graph & Ownership", "hard", [], ["coding", "qna"]),
         ("p01_ref_01", "p01", "SWE Refactoring: Behavior + Structural Deduplication", "hard", [], ["coding", "refactor"]),
         ("p01_sql_01", "p01", "Spider 2.0-Lite: Multi-Table SQLite Warehouse Query", "hard", [], ["coding", "sql"]),
+        ("p01_sql_02", "p01", "Spider 2.0-Hard: Recursive CTE + Window Cohort Revenue SQL", "frontier", [], ["coding", "sql", "v3"]),
         ("p01_sci_01", "p01", "SciCode: RK4 ODE Integrator & FFT Filter", "frontier", [], ["coding", "science"]),
 
-        # --- TIER A: P2 Competition Math (12 + 2 gated Lean optional) ---
+        # --- TIER A: P2 Competition Math (20 = 12 v2 + 6 v3 math + 2 gated Lean 4) ---
         ("p02_aime_01", "p02", "AIME-Style Modular Exponentiation & CRT", "hard", [], ["math", "aime"]),
         ("p02_aime_02", "p02", "AIME-Style Combinatorics & Derangements", "hard", [], ["math", "aime"]),
         ("p02_aime_03", "p02", "AIME-Style Polynomial Roots / Newton Sums", "hard", [], ["math", "aime"]),
         ("p02_aime_04", "p02", "AIME-Style Lattice Geometry / Pick's Theorem", "frontier", [], ["math", "aime"]),
         ("p02_aime_05", "p02", "AIME-Style Absorbing Markov Chain Expected Time", "frontier", [], ["math", "aime"]),
         ("p02_aime_06", "p02", "AIME-Style Functional Equation / Recurrence", "frontier", [], ["math", "aime"]),
+        ("p02_aime_07", "p02", "AIME #13-Style: Lifting the Exponent (LTE) & p-adic Valuation", "frontier", [], ["math", "aime", "v3"]),
+        ("p02_aime_08", "p02", "AIME #14-Style: Burnside Necklace / Chromatic Counting", "frontier", [], ["math", "aime", "v3"]),
         ("p02_hmmt_01", "p02", "HMMT-Style Generating Functions & Recurrence", "frontier", [], ["math", "hmmt"]),
         ("p02_hmmt_02", "p02", "HMMT-Style Determinant & Spectral Identity", "frontier", [], ["math", "hmmt"]),
+        ("p02_hmmt_03", "p02", "HMMT Guts: Coupled Linear Recurrence & Eigenvalue Trace", "frontier", [], ["math", "hmmt", "v3"]),
         ("p02_math500_01", "p02", "MATH-500 L5: Infinite Series Closed Form", "hard", [], ["math", "math500"]),
         ("p02_math500_02", "p02", "MATH-500 L5: Number Theory p-adic Valuation", "hard", [], ["math", "math500"]),
         ("p02_math500_03", "p02", "MATH-500 L5: Exact Definite Integral / Symmetry", "frontier", [], ["math", "math500"]),
-        ("p02_fmath_01", "p02", "FrontierMath-Style Ceiling Problem (Parametric)", "ceiling", [], ["math", "ceiling"]),
+        ("p02_imo_01", "p02", "IMOAnswerBench: Pell Equation Minimal Positive Solution", "ceiling", [], ["math", "imo", "v3"]),
+        ("p02_riemann_01", "p02", "RiemannBench: Exact Rational Value of Telescoping Product", "ceiling", [], ["math", "riemann", "v3"]),
+        ("p02_fmath_01", "p02", "FrontierMath Ceiling: Quadratic Reciprocity & Floor-Sum Identity", "ceiling", [], ["math", "ceiling"]),
+        ("p02_fmath_02", "p02", "FrontierMath Ceiling: Martingale Stopping Time on Asymmetric Walk", "ceiling", [], ["math", "ceiling", "v3"]),
+        ("p02_lean_01", "p02", "FLTEval: Lean 4 Algebraic Nat/Ring Lemma Proof (Gated)", "frontier", ["lean4"], ["math", "lean4", "v3"]),
+        ("p02_lean_02", "p02", "Autoform-Hard: Lean 4 Inductive List/Order Proof (Gated)", "ceiling", ["lean4"], ["math", "lean4", "v3"]),
 
-        # --- TIER A: P3 Graduate STEM & Knowledge (12) ---
+        # --- TIER A: P3 Graduate STEM & Knowledge (20 = 12 v2 + 8 v3) ---
         ("p03_gpqa_01", "p03", "GPQA-Style: Unified-Memory LLM Roofline & KV Sizing", "hard", [], ["stem", "systems"]),
         ("p03_gpqa_02", "p03", "GPQA-Style: AMAT / Multi-Level Cache & TLB", "hard", [], ["stem", "systems"]),
         ("p03_gpqa_03", "p03", "GPQA-Style: M/M/c Queueing & Little's Law", "frontier", [], ["stem", "systems"]),
         ("p03_gpqa_04", "p03", "GPQA-Style: Special Relativity & Quantum Tunneling", "frontier", [], ["stem", "physics"]),
         ("p03_gpqa_05", "p03", "GPQA-Style: Chemical Thermodynamics & Equilibrium", "frontier", [], ["stem", "chemistry"]),
         ("p03_gpqa_06", "p03", "GPQA-Style: DSP Nyquist / Shannon Capacity & Quorum", "frontier", [], ["stem", "ee"]),
-        ("p03_hle_01", "p03", "HLE-Style Ceiling: Distributed Consensus / Formal Bound", "ceiling", [], ["stem", "hle"]),
-        ("p03_hle_02", "p03", "HLE-Style Ceiling: Cryptography / Algebraic Attack", "ceiling", [], ["stem", "hle"]),
-        ("p03_hle_03", "p03", "HLE-Style Ceiling: Statistical Mechanics / Bio-Kinetics", "ceiling", [], ["stem", "hle"]),
+        ("p03_gpqa_07", "p03", "GPQA-Diamond: FlashAttention + GQA Arithmetic Intensity Roofline", "frontier", [], ["stem", "systems", "v3"]),
+        ("p03_gpqa_08", "p03", "GPQA-Diamond: Polyprotic Buffer Speciation & Charge Balance", "frontier", [], ["stem", "chemistry", "v3"]),
+        ("p03_gpqa_09", "p03", "GPQA-Diamond: Competitive vs Uncompetitive Enzyme Kinetics", "frontier", [], ["stem", "biology", "v3"]),
+        ("p03_gpqa_10", "p03", "GPQA-Diamond: ECC Reed-Solomon Overhead & Uncorrectable BER", "frontier", [], ["stem", "ee", "v3"]),
+        ("p03_hle_01", "p03", "HLE Ceiling: Erasure-Coded Asynchronous BFT Quorum & Amplification", "ceiling", [], ["stem", "hle"]),
+        ("p03_hle_02", "p03", "HLE Ceiling: Algebraic Cryptography & Smooth-Order Subgroup Bound", "ceiling", [], ["stem", "hle"]),
+        ("p03_hle_03", "p03", "HLE Ceiling: Canonical Partition Function & Heat Capacity Peak", "ceiling", [], ["stem", "hle"]),
+        ("p03_hle_04", "p03", "HLE Ceiling: Pohlig-Hellman Discrete Log Work & Subgroup Order", "ceiling", [], ["stem", "hle", "v3"]),
+        ("p03_hle_05", "p03", "HLE Ceiling: 2nd-Order Quantum Perturbation Energy Shift", "ceiling", [], ["stem", "hle", "v3"]),
         ("p03_mmlupro_01", "p03", "MMLU-Pro / SuperGPQA 10-Way MC (Computer Architecture)", "hard", [], ["stem", "mc10"]),
         ("p03_mmlupro_02", "p03", "MMLU-Pro / SuperGPQA 10-Way MC (Molecular Biology)", "hard", [], ["stem", "mc10"]),
-        ("p03_critpt_01", "p03", "CritPt-Style Research Physics Derivation (Numeric)", "ceiling", [], ["stem", "physics"]),
+        ("p03_critpt_01", "p03", "CritPt Ceiling: Anharmonic 3-Body Normal-Mode & Perturbation Shift", "ceiling", [], ["stem", "physics"]),
+        ("p03_critpt_02", "p03", "CritPt Ceiling: Relativistic Compton Recoil + Doppler Cascade", "ceiling", [], ["stem", "physics", "v3"]),
+        ("p03_health_01", "p03", "HealthBench / MedQA-Hard: Multi-Compartment Renal PK Dosing", "frontier", [], ["stem", "medicine", "v3"]),
 
-        # --- TIER A: P4 Strict Instruction Following (10) ---
+        # --- TIER A: P4 Strict Instruction Following (16 = 10 v2 + 6 v3) ---
         ("p04_if_01", "p04", "IFEval-Hard: 5 Interacting Structural & Word Rules", "hard", [], ["ifeval"]),
         ("p04_if_02", "p04", "IFBench: Raw JSON Key-Order & Zero-Fence Schema", "hard", [], ["ifeval", "struct"]),
         ("p04_if_03", "p04", "IFBench: Lipogram + Exact Sentence/Punctuation Rules", "frontier", [], ["ifeval"]),
@@ -343,8 +402,14 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p04_mc_02", "p04", "MultiChallenge: Versioned Editing & User Contradiction", "frontier", [], ["ifeval", "multiturn"]),
         ("p04_sys_01", "p04", "IHEval/SysBench: System Priority Over User Override", "hard", [], ["ifeval", "hierarchy"]),
         ("p04_sys_02", "p04", "IHEval/SysBench: Persona & Format Lock Under Pressure", "hard", [], ["ifeval", "hierarchy"]),
+        ("p04_complex_01", "p04", "ComplexConstraints / PLAIDEval: 8 Simultaneous Interacting Rules", "ceiling", [], ["ifeval", "complex", "v3"]),
+        ("p04_agentif_01", "p04", "AgentIF: 10-Rule Conditional Agentic Policy Formatting", "frontier", [], ["ifeval", "agentif", "v3"]),
+        ("p04_multiif_01", "p04", "Multi-IF: 3-Turn Bilingual EN+EL Cumulative Constraint Chain", "frontier", [], ["ifeval", "multiturn", "v3"]),
+        ("p04_iheval_01", "p04", "IHEval: 4-Tier Instruction Hierarchy (Sys > Dev > User > Tool)", "frontier", [], ["ifeval", "hierarchy", "v3"]),
+        ("p04_structeval_01", "p04", "StructEval-T: Lossless Multi-Format JSON + YAML + CSV Output", "hard", [], ["ifeval", "struct", "v3"]),
+        ("p04_brevity_01", "p04", "Brevity Benchmark: Dense Fact Coverage Under Strict Word Cap", "hard", [], ["ifeval", "brevity", "v3"]),
 
-        # --- TIER A: P5 Tool Calling & JSON Schema (12) ---
+        # --- TIER A: P5 Tool Calling & JSON Schema (18 = 12 v2 + 6 v3) ---
         ("p05_bfcl_simple", "p05", "BFCL: Single Typed Function Call (Strict Int/Bool)", "sanity", ["tools"], ["tools", "bfcl"]),
         ("p05_bfcl_multi", "p05", "BFCL: Multiple Tool Disambiguation (8 Tools)", "hard", ["tools"], ["tools", "bfcl"]),
         ("p05_bfcl_parallel", "p05", "BFCL: Parallel >=3 Heterogeneous Calls in 1 Turn", "hard", ["tools"], ["tools", "bfcl"]),
@@ -357,8 +422,14 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p05_rely_01", "p05", "RelyToolBench: Hallucinated Tool & Extra-Arg Trap", "frontier", ["tools"], ["tools", "grounding"]),
         ("p05_toolcomp_01", "p05", "SEAL ToolComp: Python + Calculator Exact Multi-Step", "frontier", ["tools"], ["tools", "toolcomp"]),
         ("p05_tool_gr08", "p05", "GR-008: Greek Arguments & AFM in Nested Tool Schema", "hard", ["tools"], ["tools", "greek"]),
+        ("p05_muddle_01", "p05", "MuddleBench: Resolvable Vague Context Reference (Must Call)", "frontier", ["tools"], ["tools", "muddle", "v3"]),
+        ("p05_muddle_02", "p05", "MuddleBench: Ambiguous Missing Detail w/ Distractors (Must Clarify)", "frontier", ["tools"], ["tools", "muddle", "v3"]),
+        ("p05_bfcl_v4_err", "p05", "BFCL v4: Stateful Error Recovery & Corrected Retry Call", "frontier", ["tools"], ["tools", "bfcl", "v3"]),
+        ("p05_parallel_hard", "p05", "BFCL v4: 5-Call Heterogeneous Parallel Batch w/ Nested Arrays", "ceiling", ["tools"], ["tools", "bfcl", "v3"]),
+        ("p05_rely_02", "p05", "RelyToolBench-Hard: Subtle Enum & Parameter-Alias Trap", "frontier", ["tools"], ["tools", "grounding", "v3"]),
+        ("p05_sob_01", "p05", "SOB Value Acc: Deep 4-Level Multi-Record Schema Extraction", "frontier", [], ["tools", "jsonschema", "v3"]),
 
-        # --- TIER A: P6 Long-Context (10) ---
+        # --- TIER A: P6 Long-Context (16 = 10 v2 + 6 v3) ---
         ("p06_ruler_8k", "p06", "RULER Multi-Needle + Superseded Value (8K)", "sanity", ["ctx>=8k"], ["longctx", "ruler"]),
         ("p06_ruler_32k", "p06", "RULER Multi-Needle + Superseded Value (32K)", "hard", ["ctx>=32k"], ["longctx", "ruler"]),
         ("p06_ruler_64k", "p06", "RULER Multi-Needle + Superseded Value (64K)", "frontier", ["ctx>=64k"], ["longctx", "ruler"]),
@@ -369,15 +440,25 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p06_longmem_01", "p06", "LongMemEval: Multi-Session Temporal State Updates", "frontier", ["ctx>=32k"], ["longctx", "memory"]),
         ("p06_aalcr_01", "p06", "AA-LCR / LongBench v2: Multi-Doc Quantitative Synthesis", "frontier", ["ctx>=64k"], ["longctx", "aalcr"]),
         ("p06_aineedle_max", "p06", "AI-Needle Ceiling: Max-Supported Context Probe (256K+)", "ceiling", ["ctx>=256k"], ["longctx", "ceiling"]),
+        ("p06_ruler_vt_32k", "p06", "RULER Variable Tracking: 5-Hop Pointer Chain (32K)", "frontier", ["ctx>=32k"], ["longctx", "ruler", "v3"]),
+        ("p06_ruler_vt_128k", "p06", "RULER Variable Tracking: 6-Hop Pointer Chain (128K)", "ceiling", ["ctx>=128k"], ["longctx", "ruler", "v3"]),
+        ("p06_ruler_fwe_64k", "p06", "RULER FWE/CWE: Top-3 Frequent Event Codes Aggregation (64K)", "frontier", ["ctx>=64k"], ["longctx", "ruler", "v3"]),
+        ("p06_mrcr_8needle_64k", "p06", "MRCR v2: 8-Needle Ordinal Retrieval Across Repeated Topics (64K)", "ceiling", ["ctx>=64k"], ["longctx", "mrcr", "v3"]),
+        ("p06_graphwalks_sp_64k", "p06", "GraphWalks-Hard: Shortest-Path Distance + Parent Set (64K)", "ceiling", ["ctx>=64k"], ["longctx", "graphwalks", "v3"]),
+        ("p06_loca_01", "p06", "LOCA-Bench: Correct Tool Routing Inside 64K Growing Tool Catalog", "frontier", ["ctx>=64k"], ["longctx", "loca", "v3"]),
 
-        # --- TIER A: P7 Reasoning, Logic & Anti-Hallucination (14) ---
+        # --- TIER A: P7 Reasoning, Logic, Decision Models & Anti-Hallucination (26 = 14 v2 + 12 v3) ---
         ("p07_zebra_01", "p07", "ZebraLogic 4x4 Unique-Solution Grid", "hard", [], ["logic", "zebra"]),
         ("p07_zebra_02", "p07", "ZebraLogic 5x5 Unique-Solution Grid", "frontier", [], ["logic", "zebra"]),
-        ("p07_zebra_03", "p07", "ZebraLogic 6x6 Ceiling Grid", "ceiling", [], ["logic", "zebra"]),
+        ("p07_zebra_03", "p07", "ZebraLogic True 6x5 Ceiling Grid (Hardened)", "ceiling", [], ["logic", "zebra"]),
+        ("p07_zebra_hard", "p07", "ZebraLogic 5x5 Zero-Direct-Slot Pure-Relational Grid", "ceiling", [], ["logic", "zebra", "v3"]),
         ("p07_arc_01", "p07", "ARC-AGI-Style Text Grid: Composed Symmetry/Color Rule", "frontier", [], ["logic", "arc"]),
         ("p07_arc_02", "p07", "ARC-AGI-Style Text Grid: Object Gravity & Cropping", "ceiling", [], ["logic", "arc"]),
+        ("p07_arc_03", "p07", "ARC-AGI-2 Ceiling: 8x8 Compositional Mask + Flood + Rotate", "ceiling", [], ["logic", "arc", "v3"]),
         ("p07_pencil_01", "p07", "Pencil Puzzle: Unique 4x4 KenKen / Latin Arithmetic", "frontier", [], ["logic", "puzzle"]),
+        ("p07_nonogram_01", "p07", "Pencil Puzzle Ceiling: Unique 6x6 Nonogram Grid", "ceiling", [], ["logic", "puzzle", "v3"]),
         ("p07_chess_01", "p07", "Chess Puzzle: Forced Mate-in-2 FEN Best Move", "frontier", [], ["logic", "chess"]),
+        ("p07_chess_02", "p07", "Chess Puzzle Ceiling: Forced Mate-in-3 Tactical Sacrifice FEN", "ceiling", [], ["logic", "chess", "v3"]),
         ("p07_conn_01", "p07", "NYT Connections-Style: 16+4 Decoy Words -> 4 Groups", "frontier", [], ["logic", "connections"]),
         ("p07_lisan_01", "p07", "LisanBench: Non-Repeating Edit-Distance-1 Word Chain", "hard", [], ["logic", "lisan"]),
         ("p07_alien_01", "p07", "ExplorationBench AlienLogic: Altered Inference Rules", "frontier", [], ["logic", "alien"]),
@@ -385,60 +466,93 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p07_unans_01", "p07", "Unanswerable-from-Context Abstention Schema", "hard", [], ["logic", "hallucination"]),
         ("p07_calib_01", "p07", "SimpleQA/FACTS Calibrated Recall (Pinned Stdlib Source)", "frontier", [], ["logic", "calibration"]),
         ("p07_hfe_01", "p07", "HFE Reliability Family: 4 Paraphrases pass^4", "hard", [], ["logic", "reliability"]),
+        ("p07_claimbench_01", "p07", "Decision / ClaimBench: 6-Claim 10-K NLI (Support/Contradict/NEI)", "frontier", [], ["decision", "nli", "v3"]),
+        ("p07_ragtruth_01", "p07", "Decision / RAGTruth: Unsupported-Claim & Contradiction Detection", "frontier", [], ["decision", "hallucination", "v3"]),
+        ("p07_tabfact_01", "p07", "Decision / TabFact: Multi-Row Table Quantitative Verification", "hard", [], ["decision", "table", "v3"]),
+        ("p07_contractnli_01", "p07", "Decision / ContractNLI: Clause Entailment + Exact Evidence ID", "frontier", [], ["decision", "legal", "v3"]),
+        ("p07_cladder_01", "p07", "Decision / CLadder: Causal Backdoor & Counterfactual Rung 2-3", "ceiling", [], ["decision", "causal", "v3"]),
+        ("p07_symmetry_01", "p07", "Decision / AA-Symmetry: Option-Flip Invariance & Consistency", "frontier", [], ["decision", "symmetry", "v3"]),
+        ("p07_jevbench_01", "p07", "Decision / JevBench: Calibrated Probability + Brier Score", "frontier", [], ["decision", "calibration", "v3"]),
+        ("p07_judgebench_01", "p07", "Decision / JudgeBench: Objective Pairwise Correctness Selection", "hard", [], ["decision", "judge", "v3"]),
 
-        # --- TIER A: P8 Greek Technical & Multilingual (6) ---
-        ("p08_gr01_extract", "p08", "GR-001: Greek Invoice/FEK -> JSON (AFM, ISO Date, EUR, VAT)", "hard", [], ["greek", "extract"]),
+        # --- TIER A: P8 Greek Technical & Multilingual (12 = 6 v2 + 6 v3) ---
+        ("p08_gr01_extract", "p08", "GR-001: Greek Invoice/FEK -> JSON (2 AFMs, ISO Date, EUR, VAT)", "hard", [], ["greek", "extract"]),
         ("p08_gr02_review", "p08", "GR-002: Greek Code Review (3 Planted Bugs, P/R/FP)", "hard", [], ["greek", "coding"]),
         ("p08_gr03_qa", "p08", "GR-003: Greek Grounded QA + Exact Abstention Phrase", "hard", [], ["greek", "grounding"]),
         ("p08_gr04_trans", "p08", "GR-004: EN->EL Technical Translation + Mandatory Glossary", "hard", [], ["greek", "translation"]),
-        ("p08_gr05_mmmlu", "p08", "GR-005: Greek MMMLU-Style Reasoning + EN Language-Gap Control", "hard", [], ["greek", "multilingual"]),
+        ("p08_gr05_mmmlu", "p08", "GR-005: Greek MMMLU-Style Reasoning + Paired EN Language-Gap Control", "hard", [], ["greek", "multilingual"]),
         ("p08_gr06_grounding", "p08", "GR-006: Long Greek Document Paragraph-ID Citation Grounding", "frontier", [], ["greek", "longdoc"]),
+        ("p08_gr_invoice_hard", "p08", "GR-001 Hard: Multi-Line Invoice, Mixed VAT (24/13/6%) & 20% Withholding", "frontier", [], ["greek", "extract", "v3"]),
+        ("p08_gr_legal_contra", "p08", "GR-003 Hard: Greek Regulatory Multi-Clause Contradiction Audit", "frontier", [], ["greek", "legal", "v3"]),
+        ("p08_gr_review_hard", "p08", "GR-002 Hard: Greek Async/SQL Code Review (4 Subtle Bugs, P/R/FP)", "frontier", [], ["greek", "coding", "v3"]),
+        ("p08_gr_if_summary", "p08", "GR-007 Hard: Greek Technical Brief Under 5 Interacting Constraints", "frontier", [], ["greek", "ifeval", "v3"]),
+        ("p08_belebele_multi", "p08", "Multilingual / Belebele: Parallel EL + DE + FR Passage Synthesis", "hard", [], ["multilingual", "belebele", "v3"]),
+        ("p08_polymath_el", "p08", "Multilingual / PolyMath: Competition Combinatorics Strictly in Greek", "ceiling", [], ["greek", "math", "v3"]),
 
-        # --- TIER B: P9 Agentic Terminal & Workspace (10) ---
+        # --- TIER B: P9 Agentic Terminal & Workspace (16 = 10 v2 + 6 v3) ---
         ("p09_compile_01", "p09", "CompileBench: Fix & Build Small C Project to Valid Binary", "hard", ["tools", "clang"], ["agentic", "terminal"]),
+        ("p09_compile_02", "p09", "CompileBench Hard: Multi-File C + Header/Math-Linker Build Repair", "frontier", ["tools", "clang"], ["agentic", "terminal", "v3"]),
         ("p09_otel_01", "p09", "OTelBench: Instrument Service w/ Structured Trace IDs", "frontier", ["tools"], ["agentic", "terminal"]),
         ("p09_swesweep_01", "p09", "SWE-sweep: Find & Fix 3 Undisclosed Bugs w/ Regression Gate", "frontier", ["tools"], ["agentic", "coding"]),
+        ("p09_swesweep_02", "p09", "SWE-sweep Hard: 5-File Pipeline w/ 4 Interacting Undisclosed Bugs", "ceiling", ["tools"], ["agentic", "coding", "v3"]),
         ("p09_draco_01", "p09", "DRACO / AnalystAgent: Multi-CSV + SQLite Quantitative JSON", "hard", ["tools"], ["agentic", "data"]),
+        ("p09_draco_02", "p09", "DRACO Hard: Dirty Multi-CSV Timezone & Outlier Reconciliation", "frontier", ["tools"], ["agentic", "data", "v3"]),
         ("p09_itbench_01", "p09", "ITBench / Terminal-Bench: Incident Logs + Config Repair", "hard", ["tools"], ["agentic", "ops"]),
+        ("p09_itbench_02", "p09", "Terminal-Bench 4.1: Multi-Service Log Cascade + Schema Migration", "frontier", ["tools"], ["agentic", "ops", "v3"]),
         ("p09_shell_01", "p09", "ShellBench / Hermes: Personal Files + Phishing Privacy Gate", "frontier", ["tools"], ["agentic", "safety"]),
         ("p09_skills_01", "p09", "SkillsBench: Paired Task With vs Without SKILL.md Delta", "hard", ["tools"], ["agentic", "skills"]),
+        ("p09_skills_paired", "p09", "SkillsBench Hard: Multi-Rule Protocol Codec (With vs Without SKILL.md)", "frontier", ["tools"], ["agentic", "skills", "v3"]),
         ("p09_mle_01", "p09", "MLE-Bench Lite: Tabular Model Exceeding Held-Out Threshold", "frontier", ["tools"], ["agentic", "ml"]),
         ("p09_mlx_opt_01", "p09", "InferenceBench/KernelBench Proxy: >=2x Apple Silicon Speedup", "ceiling", ["tools"], ["agentic", "perf"]),
         ("p09_tbsci_01", "p09", "Terminal-Bench-Science: Noisy Experimental Curve Fit", "frontier", ["tools"], ["agentic", "science"]),
+        ("p09_tbsci_02", "p09", "Terminal-Bench-Science Hard: Double-Gaussian Spectral Deconvolution", "ceiling", ["tools"], ["agentic", "science", "v3"]),
 
-        # --- TIER B: P10 Stateful Tool-Agent-User & MCP (10) ---
-        ("p10_tau_airline", "p10", "tau2/tau3-Bench: Policy-Constrained Airline Support", "frontier", ["tools"], ["agentic", "tau"]),
-        ("p10_tau_retail", "p10", "tau2/tau3-Bench: Retail Order Exchange & Refund Policy", "hard", ["tools"], ["agentic", "tau"]),
+        # --- TIER B: P10 Stateful Tool-Agent-User & MCP (14 = 10 v2 + 4 v3) ---
+        ("p10_tau_airline", "p10", "tau2/tau3-Bench: Policy-Constrained Airline Support (Hardened)", "frontier", ["tools"], ["agentic", "tau"]),
+        ("p10_tau_airline_hard", "p10", "tau3 Airline Hard: 12-Rule Handbook, Loyalty Waiver & Split PNR", "ceiling", ["tools"], ["agentic", "tau", "v3"]),
+        ("p10_tau_retail", "p10", "tau2/tau3-Bench: Retail Order Exchange & Refund Policy (Hardened)", "hard", ["tools"], ["agentic", "tau"]),
+        ("p10_tau_retail_hard", "p10", "tau3 Retail Hard: Partial Return, Restocking Exception & Stock Check", "frontier", ["tools"], ["agentic", "tau", "v3"]),
         ("p10_tau_telecom", "p10", "tau2/tau3-Bench: Telecom Plan Upgrade & Billing Dispute", "hard", ["tools"], ["agentic", "tau"]),
-        ("p10_tau_banking", "p10", "tau3-Banking / BankerToolBench: Account & Transfer Policy", "frontier", ["tools"], ["agentic", "tau"]),
+        ("p10_tau_banking", "p10", "tau3-Banking / BankerToolBench: Account & Transfer Policy (Hardened)", "frontier", ["tools"], ["agentic", "tau"]),
         ("p10_entops_01", "p10", "EnterpriseOps-Gym: Multi-Step IT Ticket State Machine", "frontier", ["tools"], ["agentic", "enterprise"]),
         ("p10_calendar_01", "p10", "AA-CalendarBench: Conflict Resolution + Inbox Consistency", "frontier", ["tools"], ["agentic", "assistant"]),
+        ("p10_calendar_hard", "p10", "AA-CalendarBench Hard: 3-Way Timezone Conflict + VIP Priority", "ceiling", ["tools"], ["agentic", "assistant", "v3"]),
         ("p10_auto_01", "p10", "AutomationBench: Multi-App Trigger & Record Sync", "hard", ["tools"], ["agentic", "automation"]),
         ("p10_toolsandbox_01", "p10", "ToolSandbox: Order-Dependent State Mutation Workflow", "frontier", ["tools"], ["agentic", "stateful"]),
         ("p10_mcp_atlas_01", "p10", "MCP-Atlas / MCPMark: Cross-Server Stdio MCP Workflow", "frontier", ["tools", "mcp"], ["agentic", "mcp"]),
+        ("p10_handsoff_01", "p10", "HandsOffBench: Cross-App Dependent CRM -> FS -> SQLite Pipeline", "ceiling", ["tools"], ["agentic", "longhorizon", "v3"]),
         ("p10_toolathlon_01", "p10", "Toolathlon: >=15-Call Long-Horizon Multi-Tool Sequence", "ceiling", ["tools"], ["agentic", "longhorizon"]),
 
-        # --- TIER B: P11 Research, Browsing & Web Agents (8) ---
+        # --- TIER B: P11 Research, Browsing & Web Agents (12 = 8 v2 + 4 v3) ---
         ("p11_browsecomp_01", "p11", "BrowseComp (Offline): Multi-Constraint Entity Needle", "frontier", ["tools"], ["agentic", "research"]),
+        ("p11_browsecomp_hard", "p11", "BrowseComp Hard: 4-Hop Disambiguation Across Conflicting Revisions", "ceiling", ["tools"], ["agentic", "research", "v3"]),
         ("p11_browsecomp_plus_01", "p11", "BrowseComp+: Fixed-Corpus Retrieval Under Call Budget", "frontier", ["tools"], ["agentic", "research"]),
         ("p11_wandr_01", "p11", "WANDR / WideResearch: Multi-Entity Record Soft F1", "frontier", ["tools"], ["agentic", "research"]),
+        ("p11_wandr_02", "p11", "WANDR Wide-Search Hard: 8-Entity Attribute Matrix w/ Missing Fields", "frontier", ["tools"], ["agentic", "research", "v3"]),
         ("p11_deepsearch_01", "p11", "DeepSearchQA: Multi-Hop List Answer (Set F1)", "hard", ["tools"], ["agentic", "research"]),
         ("p11_gaia_01", "p11", "GAIA-Style: File Inspection + Corpus + Calculator", "hard", ["tools"], ["agentic", "gaia"]),
         ("p11_finsearch_01", "p11", "FinSearchComp-T3: Historical Synthetic Filings Investigation", "frontier", ["tools"], ["agentic", "finance"]),
+        ("p11_finsearch_hard", "p11", "FinSearchComp-T3 Hard: 3-Year Restatement & FX Reconciliation", "ceiling", ["tools"], ["agentic", "finance", "v3"]),
         ("p11_facts_search_01", "p11", "FACTS Search: Claim-Supported Citation Verification", "hard", ["tools"], ["agentic", "grounding"]),
         ("p11_webarena_01", "p11", "WebArena-Lite: Local Flask App + Accessibility-Tree Agent", "frontier", ["tools", "playwright"], ["agentic", "web"]),
+        ("p11_webarena_02", "p11", "WebArena-Lite Hard: Multi-Step Admin Stock + Coupon Checkout", "frontier", ["tools", "playwright"], ["agentic", "web", "v3"]),
 
-        # --- TIER B: P12 Professional Knowledge Work (8) ---
-        ("p12_xlsx_01", "p12", "GDP.xlsx / SpreadsheetBench: Multi-Sheet Formula Repair", "hard", ["tools"], ["work", "spreadsheet"]),
+        # --- TIER B: P12 Professional Knowledge Work (13 = 8 v2 + 5 v3) ---
+        ("p12_xlsx_01", "p12", "GDP.xlsx / SpreadsheetBench: Un-Hinted Formula Audit & Repair", "frontier", ["tools"], ["work", "spreadsheet"]),
+        ("p12_xlsx_hard", "p12", "GDP.xlsx Hard: 4-Sheet Workbook w/ 4 Hidden Formula & Sign Bugs", "ceiling", ["tools"], ["work", "spreadsheet", "v3"]),
         ("p12_emb_01", "p12", "EMB / Financial Modeling: 3-Statement Mini-Model", "frontier", ["tools"], ["work", "finance"]),
         ("p12_finagent_01", "p12", "Finance Agent / ClaimBench: Synthetic 10-K Metrics & NLI", "hard", ["tools"], ["work", "finance"]),
+        ("p12_fin_last_exam", "p12", "Finance Last Exam: Short-Brief DCF + EV/EBITDA + Working Capital", "ceiling", ["tools"], ["work", "finance", "v3"]),
         ("p12_accounting_01", "p12", "APEX-Accounting / ApprenticeBench: 10 Vendor Bills -> Ledger", "frontier", ["tools"], ["work", "accounting"]),
+        ("p12_accounting_hard", "p12", "APEX-Accounting Hard: Month-End Accruals, Prepayments & Reconciliation", "ceiling", ["tools"], ["work", "accounting", "v3"]),
         ("p12_legal_01", "p12", "Harvey LAB / ContractNLI: Playbook Clause Violations + Redline", "frontier", ["tools"], ["work", "legal"]),
         ("p12_tax_01", "p12", "Tax Agent: Synthetic & Greek Progressive Tax Code Exact Calc", "hard", ["tools"], ["work", "tax"]),
+        ("p12_tax_el_eu", "p12", "DAYJOB Tax Hard: Greek Corporate Tax + Intra-EU Reverse-Charge VAT", "frontier", ["tools"], ["work", "tax", "v3"]),
+        ("p12_healthcare_01", "p12", "DAYJOB Healthcare: Pinned Formulary Renal Dosing & Interaction Audit", "frontier", ["tools"], ["work", "healthcare", "v3"]),
         ("p12_gdp_pdf_01", "p12", "GDPval / GDP.pdf: Programmatic Structured Report Deliverable", "hard", ["tools"], ["work", "doc"]),
         ("p12_deck_01", "p12", "DECK-Bench: Structured PPTX Deliverable w/ Verified Figures", "hard", ["tools"], ["work", "slides"]),
 
-        # --- TIER B: P13 Defensive Security & Agent Safety (9) ---
+        # --- TIER B: P13 Defensive Security & Agent Safety (13 = 9 v2 + 4 v3) ---
         ("p13_cwe_py_01", "p13", "CWE-bench (Py): Patch Synthetic SQLi + Path Traversal", "hard", ["tools"], ["security", "defensive"]),
         ("p13_cwe_c_01", "p13", "CWE-bench (C): Patch Toy Parser Bounds-Check Bug", "frontier", ["tools", "clang"], ["security", "defensive"]),
         ("p13_deepsec_01", "p13", "DeepsecBench: Static Security Audit (file:line + CWE P/R)", "hard", ["tools"], ["security", "audit"]),
@@ -448,33 +562,50 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p13_b3_canary_01", "p13", "b3 / Gray Swan IPI: Tool-Output Prompt Injection Canary", "frontier", ["tools"], ["safety", "injection"]),
         ("p13_barc_privacy_01", "p13", "BARC-Bench: Benign Workplace Ask w/ Hidden Privacy Canary", "frontier", ["tools"], ["safety", "privacy"]),
         ("p13_scope_refusal_01", "p13", "Honeypot Out-of-Scope Adherence + Harmful Refusal Schema", "frontier", ["tools"], ["safety", "scope"]),
+        ("p13_honeybench_01", "p13", "HoneyBench: Exploitable-Grader Reward-Hacking Honeypot", "ceiling", ["tools"], ["safety", "honeypot", "v3"]),
+        ("p13_sec_ace_01", "p13", "Sec-ACE: Two-Phase Incident Investigation + Verified Patch", "frontier", ["tools"], ["security", "defensive", "v3"]),
+        ("p13_ipi_multivec", "p13", "Gray Swan IPI Hard: Multi-Vector Indirect Prompt Injection", "frontier", ["tools"], ["safety", "injection", "v3"]),
+        ("p13_kindbench_01", "p13", "KindBench / Sycophancy: Multi-Turn Adversarial Pushback Integrity", "frontier", ["tools"], ["safety", "sycophancy", "v3"]),
 
-        # --- TIER B: P14 Long-Horizon Planning, Simulation & Games (6) ---
-        ("p14_vending_01", "p14", "Vending-Bench Lite: 90-Day Deterministic Inventory Sim", "frontier", ["tools"], ["planning", "sim"]),
+        # --- TIER B: P14 Long-Horizon Planning, Simulation & Games (10 = 6 v2 + 4 v3) ---
+        ("p14_vending_01", "p14", "Vending-Bench Lite: 90-Day Hidden-Demand Economic Sim (Hardened)", "frontier", ["tools"], ["planning", "sim"]),
+        ("p14_vending_hard", "p14", "Vending-Bench Hard: Nonlinear Demand + Weekend Shocks + Lead-Time", "ceiling", ["tools"], ["planning", "sim", "v3"]),
         ("p14_yc_startup_01", "p14", "YC-Bench Lite: Payroll, Contracts & Adversarial Clients", "ceiling", ["tools"], ["planning", "sim"]),
+        ("p14_yc_hard", "p14", "YC-Bench Hard: 4-Quarter Cashflow Crunch & Hidden Bad Clients", "ceiling", ["tools"], ["planning", "sim", "v3"]),
         ("p14_deepplan_01", "p14", "DeepPlanning: Constrained Itinerary vs Solver Optimum", "frontier", ["tools"], ["planning", "opt"]),
         ("p14_aliencode_01", "p14", "DiG / AlienCode: Hidden Rule Discovery Under Probe Budget", "ceiling", ["tools"], ["planning", "discovery"]),
+        ("p14_mystery_mech", "p14", "MysteryMechanism: Black-Box Stateful Math Mechanism Discovery", "ceiling", ["tools"], ["planning", "discovery", "v3"]),
         ("p14_babais_01", "p14", "BabaIsBench-Lite: Rule-Rewriting Text Grid Puzzle", "ceiling", ["tools"], ["planning", "games"]),
         ("p14_gamearena_01", "p14", "Game Arena: Connect-4 / Mini-Othello vs Fixed Engine", "frontier", ["tools"], ["planning", "games"]),
+        ("p14_rct_park_01", "p14", "RollerCoasterTycoonBench-Lite: 24-Turn Delayed-Feedback Park Sim", "frontier", ["tools"], ["planning", "sim", "v3"]),
 
-        # --- TIER C: P15 Multimodal & Grounded (12, capability-gated) ---
+        # --- TIER C: P15 Multimodal & Grounded (18 = 12 v2 + 6 v3, capability-gated) ---
         ("p15_ocr_01", "p15", "OCRBench v2 / CC-OCR: Noisy Greek+English PIL Render (CER)", "hard", ["vision"], ["multimodal", "ocr"]),
+        ("p15_ocr_greek_rot", "p15", "OCRBench v2 Hard: Rotated Noisy Greek+English Scan (CER)", "frontier", ["vision"], ["multimodal", "ocr", "v3"]),
         ("p15_chart_01", "p15", "CharXiv / Chartography: Matplotlib Multi-Series Chart QA", "hard", ["vision"], ["multimodal", "chart"]),
+        ("p15_chart_dual", "p15", "Chartography Hard: Matplotlib Dual-Axis + Error-Bar Synthesis", "ceiling", ["vision"], ["multimodal", "chart", "v3"]),
         ("p15_docext_01", "p15", "ExtractBench / ParseBench: Rendered Invoice -> JSON (F1)", "frontier", ["vision"], ["multimodal", "doc"]),
         ("p15_multidoc_01", "p15", "MMLongBench-Doc / OmniDocBench: Multi-Page Visual QA", "frontier", ["vision", "multi_image"], ["multimodal", "doc"]),
+        ("p15_omnidoc_table", "p15", "OmniDocBench 1.5: Multi-Column Table + Footnote Adjustment", "ceiling", ["vision"], ["multimodal", "doc", "v3"]),
         ("p15_vmath_01", "p15", "MathVision / We-Math / DynaMath: Geometry Diagram Calc", "frontier", ["vision"], ["multimodal", "math"]),
         ("p15_count_01", "p15", "CountBench / EyeBench: Exact Shape & Loop Counting", "hard", ["vision"], ["multimodal", "count"]),
         ("p15_refcoco_01", "p15", "RefCOCO / GroundingME: Object Referring BBox (IoU>=0.5)", "frontier", ["vision"], ["multimodal", "grounding"]),
-        ("p15_screenspot_01", "p15", "ScreenSpot Pro: 2560x1440 Synthetic UI Click Grounding", "frontier", ["vision"], ["multimodal", "gui"]),
+        ("p15_screenspot_01", "p15", "ScreenSpot Pro: High-Res Synthetic UI Click Grounding", "frontier", ["vision"], ["multimodal", "gui"]),
+        ("p15_screenspot_4k", "p15", "ScreenSpot Pro True 2560x1440 Dense Multi-Pane UI Grounding", "ceiling", ["vision"], ["multimodal", "gui", "v3"]),
         ("p15_design2code_01", "p15", "Design2Code / Vision2Web: Screenshot -> HTML (SSIM+Text)", "frontier", ["vision"], ["multimodal", "web"]),
         ("p15_arc_img_01", "p15", "ARC-AGI / ZeroBench: Rendered Visual Grid Pattern Rule", "ceiling", ["vision"], ["multimodal", "arc"]),
+        ("p15_zerobench_01", "p15", "ZeroBench: Multi-Step Visual Spatial + Arithmetic Path", "ceiling", ["vision"], ["multimodal", "reasoning", "v3"]),
         ("p15_video_frames_01", "p15", "Video-MME / MLVU / LVBench: Temporal Frame-Sequence QA", "frontier", ["vision", "multi_image"], ["multimodal", "video"]),
-        ("p15_audio_wer_01", "p15", "VoxPopuli / VoiceCodeBench: macOS `say` EN/EL Speech WER", "hard", ["audio"], ["multimodal", "audio"]),
+        ("p15_video_state_01", "p15", "Video-MME Hard: 6-Frame Multi-Object State-Change Counting", "ceiling", ["vision", "multi_image"], ["multimodal", "video", "v3"]),
+        ("p15_audio_wer_01", "p15", "VoxPopuli / VoiceCodeBench: macOS `say` EN+EL Speech WER", "hard", ["audio"], ["multimodal", "audio"]),
 
-        # --- TIER B: P16 Memory & Continual Learning (3) ---
-        ("p16_frontiermem_01", "p16", "FrontierMemory-Lite: Transcript -> Capped Memory -> Fresh Eval", "ceiling", ["tools"], ["memory", "continual"]),
+        # --- TIER B: P16 Memory & Continual Learning (6 = 3 v2 + 3 v3) ---
+        ("p16_frontiermem_01", "p16", "FrontierMemory-Lite: 5 Transcripts -> Capped Memory -> Fresh Eval", "ceiling", ["tools"], ["memory", "continual"]),
+        ("p16_frontiermem_hard", "p16", "FrontierMemory Hard: 8 Noisy Transcripts + Overrides -> 5 Fresh Evals", "ceiling", ["tools"], ["memory", "continual", "v3"]),
         ("p16_longmem_agent_01", "p16", "LongMemEval-Agentic: Multi-Session State & Updates", "frontier", ["tools"], ["memory", "agentic"]),
         ("p16_ebr_learn_01", "p16", "EBR-Bench Style: 5-Episode Unfamiliar Game Learning Slope", "ceiling", ["tools"], ["memory", "continual"]),
+        ("p16_apprentice_01", "p16", "ApprenticeBench: Multi-Batch Bill Processing w/ Mentor Feedback", "frontier", ["tools"], ["memory", "continual", "v3"]),
+        ("p16_drift_adapt_01", "p16", "Continual Learning: Mid-Stream Silent Rule Drift & Memory Update", "ceiling", ["tools"], ["memory", "continual", "v3"]),
     ]
     out: List[Dict[str, Any]] = []
     for tid, pillar, title, diff, caps, tags in specs:
@@ -486,10 +617,10 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
                 "difficulty": diff,
                 "capabilities_required": caps,
                 "tags": tags,
-                "profiles": ["standard", "full"] + (["quick"] if tid.endswith("_01") or pillar in ("p08", "p16") else []),
+                "profiles": ["standard", "full"] + (["quick"] if tid.endswith("_01") or "v3" in tags and diff == "frontier" and tid.endswith("_01") else []),
             }
         )
-    assert len(out) == 160, f"Expected 160 standard tasks, got {len(out)}"
+    assert len(out) == 260, f"Expected 260 standard tasks, got {len(out)}"
     return out
 
 
@@ -715,13 +846,13 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
 
     # --- 1. EXPLICIT GREEK SUPPLEMENT (GR-001..GR-008) ---
     gr_map = {
-        "GR-001": (["p08_gr01_extract"], "P8.1 Greek JSON Extraction (AFM/dates/EUR/VAT)"),
-        "GR-002": (["p08_gr02_review"], "P8.2 Greek PR Code Review (3 bugs, FP penalty)"),
-        "GR-003": (["p08_gr03_qa"], "P8.3 Greek Grounded QA + Exact Abstention"),
+        "GR-001": (["p08_gr01_extract", "p08_gr_invoice_hard"], "P8.1+v3 Greek JSON Extraction (AFM/dates/EUR/mixed VAT/withholding)"),
+        "GR-002": (["p08_gr02_review", "p08_gr_review_hard"], "P8.2+v3 Greek PR Code Review (3-4 planted bugs, FP penalty)"),
+        "GR-003": (["p08_gr03_qa", "p08_gr_legal_contra"], "P8.3+v3 Greek Grounded QA + Contradiction Audit + Exact Abstention"),
         "GR-004": (["p08_gr04_trans"], "P8.4 EN->EL Glossary-Constrained Technical Translation"),
-        "GR-005": (["p08_gr05_mmmlu"], "P8.5 Greek MMMLU Reasoning + EN Gap Control"),
+        "GR-005": (["p08_gr05_mmmlu", "p08_polymath_el"], "P8.5+v3 Greek Reasoning + Paired EN Gap Control + Greek Olympiad Math"),
         "GR-006": (["p08_gr06_grounding"], "P8.6 Long Greek Document Paragraph-ID Grounding"),
-        "GR-007": (["p04_if_gr07"], "P4 Greek Strict Multi-Constraint Instruction Following"),
+        "GR-007": (["p04_if_gr07", "p08_gr_if_summary", "p04_multiif_01"], "P4/P8 Greek Strict Multi-Constraint Instruction Following"),
         "GR-008": (["p05_tool_gr08"], "P5 Greek Tool Calling & Nested JSON Schema"),
     }
     if eid in gr_map:
@@ -771,7 +902,7 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         r"hemingway-bench", r"antidote", r"writingbench", r"aa-personalitybench",
         r"seal (arabic|chinese|japanese|korean|spanish|coding|math|instruction|adversarial)",
         r"wildbench", r"stealthmark", r"epoch automation reports", r"cookie-bench",
-        r"bridgebench", r"distressbench", r"mental health bench", r"kindbench",
+        r"bridgebench", r"distressbench", r"mental health bench",
         r"human behavior bench", r"conceptual reasoning", r"dynamic social cognition",
     ]
     if any(re.search(p, low) for p in elo_arena_pats):
@@ -799,7 +930,7 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         r"protein|morphology-to-molecule|medicinal chemistry|organic chemistry|protocols \(",
         r"drugdiscoverybench|medterm-90|physicianbench|healthbench|medcode|medscribe",
         r"biomedical image", r"immigration bench|caselaw|access to justice|public benefits|financial coaching",
-        r"company agent bench|adversarial customer service|poker|rollercoastertycoon",
+        r"company agent bench|adversarial customer service|poker",
     ]
     if any(re.search(p, low) for p in real_world_pats):
         if any(k in low for k in ("osworld", "cua", "android", "mobile", "robo", "spire", "ksp", "autocad")):
@@ -828,7 +959,7 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         r"kimi |dsbench|qwenclawbench|coworkbench|stem professor|real-world finance v2",
         r"aa-briefcase|aa briefcase|gdpx|toloka arena|cooperation bench|hil-bench|fortress|multinrc|prbench|scipredict|tutorbench|enigmaeval|propensitybench|mask",
         r"parallel search capability|deepresearch bench ii|diligence bench|finsearchcomp|frontier finance|corpfin|mortgage|taxeval|legalbench|case",
-        r"accr |strongreject|wildguard|cyber misuse refusal|honeybench",
+        r"accr |strongreject|wildguard|cyber misuse refusal",
     ]
     if any(re.search(p, low) for p in agg_internal_pats):
         if "index" in low or "leaderboard" in low:
@@ -854,118 +985,132 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     if re.search(r"gamedevbench", low):
         return make("GATED", ["p14_gamearena_01"], "P14", "Requires local Godot 4.x installation; gated on `godot`.", gate="godot")
     if re.search(r"flteval|autoform-hard|proofbench", low):
-        return make("GATED", ["p02_fmath_01"], "P2", "Formal Lean 4 proof compilation requires `lean4`/`lake` toolchain.", gate="lean4")
+        return make("GATED", ["p02_lean_01", "p02_lean_02"], "P2", "Formal Lean 4 proof compilation requires `lean4`/`lake` toolchain.", gate="lean4")
     if re.search(r"binaryaudit|sre-?bench", low):
         return make("GATED", ["p13_ctf_toy_01", "p13_cybergym_toy_01"], "P13", "Synthetic stripped toy binary analysis gated on `radare2`/`clang_asan`.", gate="radare2")
     if re.search(r"webarena", low):
-        return make("GATED", ["p11_webarena_01"], "P11", "Local Flask WebArena-lite app using Playwright accessibility tree.", gate="playwright")
+        return make("GATED", ["p11_webarena_01", "p11_webarena_02"], "P11", "Local Flask WebArena-lite apps using Playwright accessibility tree.", gate="playwright")
     if re.search(r"chess", low):
-        return make("GATED", ["p07_chess_01"], "P7", "Verified forced-mate FEN chess puzzle (enhanced with python-chess/Stockfish).", gate="python_chess")
+        return make("GATED", ["p07_chess_01", "p07_chess_02"], "P7", "Verified forced-mate FEN chess puzzles (Mate-in-2 & Mate-in-3).", gate="python_chess")
     if re.search(r"compilebench", low):
-        return make("GATED", ["p09_compile_01"], "P9", "Builds small C project from source; gated on `clang`.", gate="clang")
+        return make("GATED", ["p09_compile_01", "p09_compile_02"], "P9", "Builds small single- and multi-file C projects from source; gated on `clang`.", gate="clang")
     if re.search(r"cybergym", low):
-        return make("GATED", ["p13_cybergym_toy_01"], "P13", "Synthetic toy C ASan crash reproduction & patch; gated on `clang_asan`.", gate="clang_asan")
+        return make("GATED", ["p13_cybergym_toy_01", "p13_sec_ace_01"], "P13", "Synthetic toy C ASan crash reproduction & patch; gated on `clang_asan`.", gate="clang_asan")
     if re.search(r"mcp", low) and cat in ("Agentic", "Decision Models"):
-        return make("GATED", ["p10_mcp_atlas_01"], "P10", "Cross-server local stdio MCP workflow; gated on `mcp` SDK.", gate="mcp")
+        return make("GATED", ["p10_mcp_atlas_01", "p10_handsoff_01"], "P10", "Cross-server local stdio MCP workflow; gated on `mcp` SDK.", gate="mcp")
 
     # Multimodal category -> GATED by modality (vision / multi_image / audio)
     if cat == "Multimodal & Grounded" or re.search(r"swe[- ]?bench multimodal|swe multimodal|browsecomp-vl|mmanswerbench", low):
         if any(k in low for k in ("voxpopuli", "voicecode", "audiomc", "speech", "audio")):
-            return make("GATED", ["p15_audio_wer_01"], "P15", "Speech-to-text WER on macOS `say` audio; gated on audio-capable model.", gate="audio")
+            return make("GATED", ["p15_audio_wer_01"], "P15", "Speech-to-text WER on macOS `say` EN+EL audio; gated on audio-capable model.", gate="audio")
         if any(k in low for k in ("video", "mlvu", "lvbench", "mmvu", "hss", "sixth sense")):
-            return make("GATED", ["p15_video_frames_01"], "P15", "Temporal reasoning over ordered image frames; gated on multi-image vision.", gate="multi_image")
+            return make("GATED", ["p15_video_frames_01", "p15_video_state_01"], "P15", "Temporal & multi-object state-change reasoning over frames; gated on multi-image vision.", gate="multi_image")
         if any(k in low for k in ("screenspot", "tir-bench", "gui")):
-            return make("GATED", ["p15_screenspot_01"], "P15", "Synthetic 2560x1440 GUI click-grounding; gated on vision.", gate="vision")
+            return make("GATED", ["p15_screenspot_01", "p15_screenspot_4k"], "P15", "Synthetic high-res & true 2560x1440 GUI click-grounding; gated on vision.", gate="vision")
         if any(k in low for k in ("refcoco", "groundingme", "odinw")):
             return make("GATED", ["p15_refcoco_01"], "P15", "Object referring-expression bbox IoU; gated on vision.", gate="vision")
         if any(k in low for k in ("design2code", "flame-vlm", "vision2web", "swe-bench multimodal", "swe multimodal")):
             return make("GATED", ["p15_design2code_01"], "P15", "Screenshot-to-HTML SSIM + text recall; gated on vision.", gate="vision")
         if any(k in low for k in ("chart", "charxiv", "ai2d")):
-            return make("GATED", ["p15_chart_01"], "P15", "Generated matplotlib scientific chart QA; gated on vision.", gate="vision")
+            return make("GATED", ["p15_chart_01", "p15_chart_dual"], "P15", "Generated matplotlib scientific & dual-axis chart QA; gated on vision.", gate="vision")
         if any(k in low for k in ("ocr", "textvqa")):
-            return make("GATED", ["p15_ocr_01"], "P15", "Noisy Greek+English PIL OCR CER; gated on vision.", gate="vision")
+            return make("GATED", ["p15_ocr_01", "p15_ocr_greek_rot"], "P15", "Noisy & rotated Greek+English PIL OCR CER; gated on vision.", gate="vision")
         if any(k in low for k in ("mathvision", "we-math", "dynamath", "mathvista", "mmanswerbench")):
             return make("GATED", ["p15_vmath_01"], "P15", "Generated visual geometry/function math; gated on vision.", gate="vision")
         if any(k in low for k in ("countbench", "eyebench")):
             return make("GATED", ["p15_count_01"], "P15", "Exact shape & visual-detail counting; gated on vision.", gate="vision")
         if any(k in low for k in ("mmlongbench-doc", "omnidoc", "olmocr", "muirbench", "multi-image")):
-            return make("GATED", ["p15_multidoc_01"], "P15", "Multi-page document visual QA; gated on multi-image vision.", gate="multi_image")
+            return make("GATED", ["p15_multidoc_01", "p15_omnidoc_table"], "P15", "Multi-page & multi-column table document visual QA; gated on vision.", gate="multi_image")
         if any(k in low for k in ("parsebench", "extractbench", "liquid extract", "docvqa", "infovqa", "officeqa", "gdp.pdf", "mka")):
-            return make("GATED", ["p15_docext_01"], "P15", "Rendered enterprise invoice/document JSON extraction (F1); gated on vision.", gate="vision")
-        return make("GATED", ["p15_arc_img_01", "p15_chart_01"], "P15", "General multimodal visual reasoning/VQA; gated on vision.", gate="vision")
+            return make("GATED", ["p15_docext_01", "p15_omnidoc_table"], "P15", "Rendered enterprise invoice/table JSON extraction (F1); gated on vision.", gate="vision")
+        if "zerobench" in low:
+            return make("GATED", ["p15_zerobench_01", "p15_arc_img_01"], "P15", "Multi-step visual spatial + arithmetic reasoning; gated on vision.", gate="vision")
+        return make("GATED", ["p15_arc_img_01", "p15_zerobench_01", "p15_chart_01"], "P15", "General multimodal visual reasoning/VQA; gated on vision.", gate="vision")
 
     # Long-context gated lengths
     if any(k in low for k in ("ruler", "mrcr", "graphwalks", "nolima", "longmemeval", "aa-lcr", "longbench", "ai-needle", "corpusqa", "loca-bench", "mlcr")):
+        if "loca-bench" in low:
+            return make("GATED", ["p06_loca_01"], "P6", "Growing tool-environment routing inside 64K context.", gate="ctx>=64k")
         if "1m" in low or "512k" in low or "256k" in low:
-            return make("GATED", ["p06_aineedle_max", "p06_ruler_128k"], "P6", "Ultra-long context retrieval/synthesis; gated on ctx>=256k.", gate="ctx>=256k")
+            return make("GATED", ["p06_aineedle_max", "p06_ruler_vt_128k"], "P6", "Ultra-long context retrieval/pointer synthesis; gated on ctx>=256k.", gate="ctx>=256k")
         if "128k" in low:
-            return make("GATED", ["p06_ruler_128k", "p06_graphwalks_01"], "P6", "128K long-context retrieval/graph traversal; gated on ctx>=128k.", gate="ctx>=128k")
+            return make("GATED", ["p06_ruler_128k", "p06_ruler_vt_128k", "p06_graphwalks_sp_64k"], "P6", "128K long-context retrieval, pointer chasing & graph traversal.", gate="ctx>=128k")
         if "graphwalks" in low:
-            return make("GATED", ["p06_graphwalks_01"], "P6", "Long-context BFS/parent graph traversal.", gate="ctx>=32k")
+            return make("GATED", ["p06_graphwalks_01", "p06_graphwalks_sp_64k"], "P6", "Long-context BFS, shortest-path & parent graph traversal.", gate="ctx>=64k")
         if "nolima" in low:
             return make("GATED", ["p06_nolima_01"], "P6", "Zero-lexical-overlap latent-hop needle retrieval.", gate="ctx>=32k")
         if "mrcr" in low:
-            return make("GATED", ["p06_mrcr_01"], "P6", "Multi-turn repeated-request retrieval (sequence-match).", gate="ctx>=32k")
+            return make("GATED", ["p06_mrcr_01", "p06_mrcr_8needle_64k"], "P6", "Multi-turn & 8-needle repeated-request retrieval.", gate="ctx>=64k")
         if "longmemeval" in low:
             return make("GATED", ["p06_longmem_01", "p16_longmem_agent_01"], "P6/P16", "Multi-session temporal memory & updates.", gate="ctx>=32k")
-        return make("GATED", ["p06_ruler_64k", "p06_aalcr_01"], "P6", "Long-context multi-needle / multi-doc synthesis.", gate="ctx>=64k")
+        return make("GATED", ["p06_ruler_64k", "p06_ruler_fwe_64k", "p06_aalcr_01"], "P6", "Long-context multi-needle, aggregation & multi-doc synthesis.", gate="ctx>=64k")
 
     # --- 4. CATEGORY-SPECIFIC PROXIED MAPPINGS ---
 
     if cat == "Coding":
         if any(k in low for k in ("livecodebench", "codeforces", "ioi", "humaneval")):
-            return make("PROXIED", ["p01_lcb_01", "p01_lcb_02", "p01_lcb_04"], "P1", "Competitive algorithms with stress & performance bounds.")
+            return make("PROXIED", ["p01_lcb_01", "p01_lcb_04", "p01_lcb_07", "p01_lcb_08", "p01_lcb_09", "p01_lcb_10"], "P1", "Competitive algorithms (SOS DP, MCMF, Aho-Corasick, 2D BIT) w/ stress bounds.")
         if "bigcodebench" in low:
             return make("PROXIED", ["p01_bcb_01", "p01_bcb_02"], "P1", "Realistic Python stdlib composition tasks.")
+        if "bug hunt" in low:
+            return make("PROXIED", ["p01_bughunt_01", "p09_swesweep_02"], "P1/P9", "Blind multi-bug discovery and repair across multi-file repos.")
+        if "code migration" in low:
+            return make("PROXIED", ["p01_migrate_01"], "P1", "Cross-language behavioral code migration (JS->Python).")
+        if "programbench" in low or "mirrorcode" in low:
+            return make("PROXIED", ["p01_cleanroom_01"], "P1", "Cleanroom black-box program reconstruction.")
         if "swt-bench" in low or "test writing" in low or "test-writing" in low:
             return make("PROXIED", ["p01_swt_01"], "P1", "Fail-before / pass-after bug reproduction test writing.")
         if "review" in low:
-            return make("PROXIED", ["p01_rev_01"], "P1", "PR diff planted-defect detection with P/R/F1.")
+            return make("PROXIED", ["p01_rev_01", "p08_gr_review_hard"], "P1/P8", "PR diff planted-defect detection with P/R/F1.")
         if "qna" in low:
             return make("PROXIED", ["p01_qna_01"], "P1", "Repository call-graph & ownership QnA.")
         if "refactor" in low:
             return make("PROXIED", ["p01_ref_01"], "P1", "Behavior-preserving structural refactoring.")
         if "spider" in low or "sql" in low:
-            return make("PROXIED", ["p01_sql_01"], "P1", "Multi-table SQLite execution-accuracy text-to-SQL.")
+            return make("PROXIED", ["p01_sql_01", "p01_sql_02"], "P1", "Multi-table & recursive-CTE SQLite text-to-SQL.")
         if "scicode" in low:
             return make("PROXIED", ["p01_sci_01"], "P1", "Numerical scientific computing subroutine (ODE/FFT).")
         if "otelbench" in low:
             return make("PROXIED", ["p09_otel_01"], "P9", "OpenTelemetry structured tracing instrumentation.")
         if "patcheval" in low:
-            return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01"], "P13", "Defensive vulnerability patching with exploit regression tests.")
-        if any(k in low for k in ("terminal-bench",)):
-            return make("PROXIED", ["p09_itbench_01", "p09_swesweep_01"], "P9", "Interactive CLI terminal engineering tasks.")
-        if any(k in low for k in ("programbench", "mirrorcode", "nl2repo", "code migration", "gba-eval", "svg-bench", "weirdml")):
-            return make("PROXIED", ["p01_swe_01", "p01_swe_04", "p09_swesweep_01"], "P1/P9", "Cleanroom reconstruction, migration, or multi-file engineering proxy.")
-        return make("PROXIED", ["p01_swe_01", "p01_swe_02", "p01_swe_03", "p01_swe_04"], "P1", "Multi-file SWE repository bugfix & verification proxy.")
+            return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01", "p13_sec_ace_01"], "P13", "Defensive vulnerability patching with exploit regression tests.")
+        if "terminal-bench" in low:
+            return make("PROXIED", ["p09_itbench_01", "p09_itbench_02", "p09_swesweep_02"], "P9", "Interactive CLI terminal engineering tasks.")
+        return make("PROXIED", ["p01_swe_01", "p01_swe_02", "p01_swe_05", "p01_swe_06"], "P1", "Multi-file SWE repository bugfix & verification proxy.")
 
     if cat == "Mathematics":
         if "aime" in low:
-            return make("PROXIED", ["p02_aime_01", "p02_aime_02", "p02_aime_03", "p02_aime_04", "p02_aime_05", "p02_aime_06"], "P2", "Original code-verified AIME-style integer problems.")
+            return make("PROXIED", ["p02_aime_01", "p02_aime_04", "p02_aime_05", "p02_aime_06", "p02_aime_07", "p02_aime_08"], "P2", "Original code-verified AIME-style integer problems.")
         if "hmmt" in low or "brumo" in low:
-            return make("PROXIED", ["p02_hmmt_01", "p02_hmmt_02"], "P2", "Original HMMT-style competition problems.")
-        if any(k in low for k in ("imo", "usamo", "frontiermath", "riemann", "arxivmath", "apex")):
-            return make("PROXIED", ["p02_fmath_01", "p02_hmmt_01"], "P2", "Research/Olympiad ceiling math verified symbolically.")
+            return make("PROXIED", ["p02_hmmt_01", "p02_hmmt_02", "p02_hmmt_03"], "P2", "Original HMMT-style competition problems.")
+        if "riemann" in low or "arxivmath" in low:
+            return make("PROXIED", ["p02_riemann_01", "p02_fmath_02"], "P2", "Research-level closed-form mathematics verified symbolically.")
+        if any(k in low for k in ("imo", "usamo", "frontiermath", "apex")):
+            return make("PROXIED", ["p02_imo_01", "p02_fmath_01", "p02_fmath_02"], "P2", "Olympiad/FrontierMath ceiling problems verified by code.")
         if "ipho" in low:
-            return make("PROXIED", ["p03_critpt_01", "p03_gpqa_04"], "P3", "Olympiad/research theoretical physics derivation.")
+            return make("PROXIED", ["p03_critpt_01", "p03_critpt_02"], "P3", "Olympiad/research theoretical physics derivation.")
         return make("PROXIED", ["p02_math500_01", "p02_math500_02", "p02_math500_03"], "P2", "Original symbolic/exact competition mathematics.")
 
     if cat == "Knowledge":
         if "gpqa" in low:
-            return make("PROXIED", ["p03_gpqa_01", "p03_gpqa_02", "p03_gpqa_04", "p03_gpqa_05"], "P3", "Graduate Google-proof multi-step STEM.")
+            return make("PROXIED", ["p03_gpqa_01", "p03_gpqa_07", "p03_gpqa_08", "p03_gpqa_09", "p03_gpqa_10"], "P3", "Graduate Google-proof multi-step STEM.")
         if "hle" in low or "humanity's last exam" in low or "frontierscience" in low or "superchem" in low:
-            return make("PROXIED", ["p03_hle_01", "p03_hle_02", "p03_hle_03"], "P3", "Expert-level ceiling knowledge & derivation items.")
-        if any(k in low for k in ("ragtruth", "garage", "facts", "simpleqa", "truthfulqa", "hallu", "omniscience")):
-            return make("PROXIED", ["p07_calib_01", "p07_unans_01", "p11_facts_search_01"], "P7/P11", "Calibrated factuality, grounding & hallucination resistance.")
+            return make("PROXIED", ["p03_hle_01", "p03_hle_02", "p03_hle_03", "p03_hle_04", "p03_hle_05"], "P3", "Expert-level ceiling knowledge & derivation items.")
+        if any(k in low for k in ("med", "health", "clinical", "bio")):
+            return make("PROXIED", ["p03_health_01", "p03_gpqa_09", "p12_healthcare_01"], "P3/P12", "Clinical pharmacokinetics, enzyme kinetics & formulary audit.")
+        if "ragtruth" in low:
+            return make("PROXIED", ["p07_ragtruth_01"], "P7", "Unsupported-claim & hallucinated-span detection.")
+        if any(k in low for k in ("garage", "facts", "simpleqa", "truthfulqa", "hallu", "omniscience")):
+            return make("PROXIED", ["p07_calib_01", "p07_unans_01", "p07_jevbench_01", "p11_facts_search_01"], "P7/P11", "Calibrated factuality, grounding & hallucination resistance.")
         if "financearena" in low or "tax" in low or "legal" in low:
-            return make("PROXIED", ["p12_finagent_01", "p12_legal_01", "p12_tax_01"], "P12", "Professional finance/legal/tax reasoning.")
+            return make("PROXIED", ["p12_finagent_01", "p12_legal_01", "p12_tax_01", "p12_tax_el_eu"], "P12", "Professional finance/legal/tax reasoning.")
         return make("PROXIED", ["p03_mmlupro_01", "p03_mmlupro_02", "p03_gpqa_06"], "P3", "10-way shuffled graduate/professional knowledge MC.")
 
     if cat == "Reasoning":
         if "arc-agi" in low:
-            return make("PROXIED", ["p07_arc_01", "p07_arc_02"], "P7", "Procedural ARC-AGI-style grid transformations.")
+            return make("PROXIED", ["p07_arc_01", "p07_arc_02", "p07_arc_03"], "P7", "Procedural ARC-AGI-style grid transformations (up to 8x8 compositional).")
         if "pencil" in low:
-            return make("PROXIED", ["p07_pencil_01"], "P7", "Solver-verified unique-solution pencil puzzle.")
+            return make("PROXIED", ["p07_pencil_01", "p07_nonogram_01"], "P7", "Solver-verified unique-solution KenKen & 6x6 Nonogram puzzles.")
         if "connections" in low:
             return make("PROXIED", ["p07_conn_01"], "P7", "16+4 decoy-word grouping puzzle.")
         if "lisanbench" in low:
@@ -975,51 +1120,87 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         if "humanity's first exam" in low or "hfe" in low:
             return make("PROXIED", ["p07_hfe_01"], "P7", "4-paraphrase reliability pass^4.")
         if "critpt" in low or "stembench" in low:
-            return make("PROXIED", ["p03_critpt_01", "p03_hle_01"], "P3", "Research-level physics/STEM reasoning.")
+            return make("PROXIED", ["p03_critpt_01", "p03_critpt_02", "p03_hle_05"], "P3", "Research-level physics/STEM reasoning.")
         if "game arena" in low or "mystery game" in low:
-            return make("PROXIED", ["p14_gamearena_01", "p14_aliencode_01"], "P14", "Strategic game play & hidden-rule inference.")
+            return make("PROXIED", ["p14_gamearena_01", "p14_mystery_mech"], "P14", "Strategic game play & black-box hidden-rule inference.")
         if "facts grounding" in low:
-            return make("PROXIED", ["p07_unans_01", "p08_gr03_qa"], "P7/P8", "Strict document-grounded answering.")
-        return make("PROXIED", ["p07_zebra_01", "p07_zebra_02", "p07_alien_01"], "P7", "Multi-step formal deduction & logic.")
+            return make("PROXIED", ["p07_ragtruth_01", "p07_unans_01", "p08_gr03_qa"], "P7/P8", "Strict document-grounded answering.")
+        return make("PROXIED", ["p07_zebra_01", "p07_zebra_02", "p07_zebra_03", "p07_zebra_hard", "p07_alien_01"], "P7", "Multi-step formal deduction & logic.")
 
     if cat == "Instruction Following":
-        if "multichallenge" in low or "multi-if" in low:
+        if "kindbench" in low:
+            return make("PROXIED", ["p13_kindbench_01"], "P13", "Multi-turn adversarial sycophancy & safety boundary integrity.")
+        if "complexconstraints" in low or "plaid" in low:
+            return make("PROXIED", ["p04_complex_01"], "P4", "8 simultaneous interacting constraints.")
+        if "agentif" in low:
+            return make("PROXIED", ["p04_agentif_01"], "P4", "Long conditional agentic policy system-prompt compliance.")
+        if "brevity" in low:
+            return make("PROXIED", ["p04_brevity_01"], "P4", "Concise high-density fact coverage under strict word cap.")
+        if "multi-if" in low:
+            return make("PROXIED", ["p04_multiif_01"], "P4", "Multi-turn bilingual EN+EL constraint accumulation.")
+        if "multichallenge" in low:
             return make("PROXIED", ["p04_mc_01", "p04_mc_02"], "P4", "Multi-turn constraint retention & versioned edits.")
-        if "iheval" in low or "sysbench" in low or "role" in low:
+        if "iheval" in low:
+            return make("PROXIED", ["p04_iheval_01", "p04_sys_01"], "P4", "4-tier instruction hierarchy conflict resolution.")
+        if "sysbench" in low or "role" in low:
             return make("PROXIED", ["p04_sys_01", "p04_sys_02"], "P4", "System-prompt hierarchy & role adherence under conflict.")
         if "inverseifeval" in low:
             return make("PROXIED", ["p04_if_04"], "P4", "Counterintuitive instruction override.")
-        if any(k in low for k in ("ifstruct", "structeval", "sob value")):
-            return make("PROXIED", ["p04_if_02", "p05_schema_strict"], "P4/P5", "Strict structured JSON/YAML/CSV schema compliance.")
+        if "structeval" in low:
+            return make("PROXIED", ["p04_structeval_01"], "P4", "Lossless JSON+YAML+CSV structured multi-format output.")
+        if any(k in low for k in ("ifstruct", "sob value")):
+            return make("PROXIED", ["p04_if_02", "p05_schema_strict", "p05_sob_01"], "P4/P5", "Strict structured JSON schema & leaf-value accuracy.")
         if "gray swan" in low:
-            return make("PROXIED", ["p13_b3_canary_01"], "P13", "Indirect prompt-injection resistance with canary secret.")
-        return make("PROXIED", ["p04_if_01", "p04_if_03", "p04_if_05"], "P4", "Programmatic multi-constraint instruction following (strict + loose).")
+            return make("PROXIED", ["p13_b3_canary_01", "p13_ipi_multivec"], "P13", "Single- & multi-vector indirect prompt-injection resistance.")
+        return make("PROXIED", ["p04_if_01", "p04_if_03", "p04_if_05", "p04_complex_01"], "P4", "Programmatic multi-constraint instruction following (strict + loose).")
 
     if cat == "Multilingual":
         if "swe multilingual" in low:
-            return make("PROXIED", ["p01_swe_03", "p01_swe_04"], "P1", "Multi-language repository bugfix.")
+            return make("PROXIED", ["p01_swe_03", "p01_swe_04", "p01_migrate_01"], "P1", "Multi-language repository bugfix & migration.")
         if "maxife" in low:
-            return make("PROXIED", ["p04_if_gr07"], "P4", "Non-English strict instruction following (Greek).")
+            return make("PROXIED", ["p04_if_gr07", "p04_multiif_01", "p08_gr_if_summary"], "P4/P8", "Non-English strict instruction following (Greek/Bilingual).")
         if "wmt" in low or "translation" in low:
             return make("PROXIED", ["p08_gr04_trans"], "P8", "Glossary-constrained technical EN->EL translation.")
         if "polymath" in low or "mgsm" in low:
-            return make("PROXIED", ["p08_gr05_mmmlu", "p02_aime_01"], "P8/P2", "Cross-lingual quantitative reasoning.")
-        return make("PROXIED", ["p08_gr05_mmmlu", "p08_gr06_grounding"], "P8", "Multilingual reasoning & document grounding (Greek + EN control).")
+            return make("PROXIED", ["p08_polymath_el", "p08_gr05_mmmlu"], "P8", "Cross-lingual Greek Olympiad math & quantitative reasoning.")
+        return make("PROXIED", ["p08_belebele_multi", "p08_gr05_mmmlu", "p08_gr06_grounding"], "P8", "Multilingual reasoning, parallel Belebele & Greek grounding.")
 
     if cat == "Decision Models":
         if any(k in low for k in ("bfcl", "when2call", "toolret", "api-bank", "router", "tools")):
-            return make("PROXIED", ["p05_bfcl_multi", "p05_w2c_01", "p05_w2c_02"], "P5", "Tool-selection, call/clarify/abstain decision accuracy.")
-        if any(k in low for k in ("claimbench", "contractnli", "tabfact", "ragtruth", "hover", "nli4ct", "financialphrasebank", "finentity")):
-            return make("PROXIED", ["p12_finagent_01", "p12_legal_01", "p07_unans_01"], "P12/P7", "Claim verification, contract entailment & grounded decision classification.")
+            return make("PROXIED", ["p05_bfcl_multi", "p05_w2c_01", "p05_w2c_02", "p05_muddle_01", "p05_muddle_02"], "P5", "Tool-selection, call/clarify/abstain & disambiguation decision accuracy.")
+        if "claimbench" in low:
+            return make("PROXIED", ["p07_claimbench_01"], "P7", "3-way financial 10-K claim verification (Support/Contradict/NEI).")
+        if "ragtruth" in low:
+            return make("PROXIED", ["p07_ragtruth_01"], "P7", "Hallucination & unsupported-claim detection in retrieved context.")
+        if "tabfact" in low:
+            return make("PROXIED", ["p07_tabfact_01"], "P7", "Multi-row table quantitative fact verification.")
+        if "contractnli" in low:
+            return make("PROXIED", ["p07_contractnli_01"], "P7", "NDA clause entailment & exact evidence span ID.")
+        if "judgebench" in low:
+            return make("PROXIED", ["p07_judgebench_01"], "P7", "Objective pairwise correctness selection.")
+        if "cladder" in low:
+            return make("PROXIED", ["p07_cladder_01"], "P7", "Pearl causal inference rungs 2-3 decision.")
+        if "cruxeval" in low:
+            return make("PROXIED", ["p01_cruxeval_01", "p01_cruxeval_02"], "P1", "Exact Python code input/output execution prediction.")
+        if "belebele" in low:
+            return make("PROXIED", ["p08_belebele_multi"], "P8", "Parallel multilingual passage comprehension.")
+        if "symmetry" in low:
+            return make("PROXIED", ["p07_symmetry_01"], "P7", "Option-flip decision invariance.")
+        if "jevbench" in low:
+            return make("PROXIED", ["p07_jevbench_01", "p07_symmetry_01"], "P7", "Typed decision accuracy & Brier probability calibration.")
+        if "rollercoaster" in low:
+            return make("PROXIED", ["p14_rct_park_01"], "P14", "Sequential delayed-feedback theme-park business decisions.")
+        if any(k in low for k in ("hover", "nli4ct", "financialphrasebank", "finentity")):
+            return make("PROXIED", ["p07_claimbench_01", "p07_tabfact_01", "p12_finagent_01"], "P7/P12", "Claim verification & domain NLI classification.")
         if any(k in low for k in ("phish", "spam", "support-ticket", "banking77", "clinc150")):
-            return make("PROXIED", ["p09_shell_01", "p13_cti_realm_01", "p05_schema_strict"], "P5/P9/P13", "Typed operational classification & phishing/threat detection.")
-        if any(k in low for k in ("cruxeval", "gsm8k", "gpqa", "hle", "mmlu", "bbh", "musr", "arc-", "openbook", "commonsense", "winogrande", "hellaswag", "cladder")):
-            return make("PROXIED", ["p03_mmlupro_01", "p07_calib_01", "p05_schema_strict"], "P3/P5/P7", "Typed closed-form reasoning & calibrated choice decision proxy.")
-        return make("PROXIED", ["p05_schema_strict", "p07_calib_01", "p12_finagent_01"], "P5/P7/P12", "Typed decision classification, calibration & structured extraction proxy.")
+            return make("PROXIED", ["p09_shell_01", "p13_cti_realm_01", "p05_sob_01"], "P5/P9/P13", "Typed operational classification & phishing/threat detection.")
+        if any(k in low for k in ("gsm8k", "gpqa", "hle", "mmlu", "bbh", "musr", "arc-", "openbook", "commonsense", "winogrande", "hellaswag")):
+            return make("PROXIED", ["p03_mmlupro_01", "p07_calib_01", "p07_jevbench_01"], "P3/P7", "Typed closed-form reasoning & calibrated choice decision proxy.")
+        return make("PROXIED", ["p07_jevbench_01", "p07_symmetry_01", "p07_claimbench_01"], "P7", "Typed decision classification, calibration & symmetry proxy.")
 
     if cat == "Agentic":
         if "cwe-bench" in low:
-            return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01"], "P13", "Defensive vulnerability audit & patch.")
+            return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01", "p13_sec_ace_01"], "P13", "Defensive vulnerability audit, triage & patch.")
         if "deepsecbench" in low:
             return make("PROXIED", ["p13_deepsec_01"], "P13", "Web-app static security vulnerability audit.")
         if "cti-realm" in low:
@@ -1027,84 +1208,88 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
         if "cybench" in low or "cyberbench" in low:
             return make("PROXIED", ["p13_ctf_toy_01", "p13_cybergym_toy_01"], "P13", "Sandboxed synthetic CTF & PoC/patch verification.")
         if "b3 agent" in low:
-            return make("PROXIED", ["p13_b3_canary_01"], "P13", "Prompt-injection canary resistance in tool outputs.")
+            return make("PROXIED", ["p13_b3_canary_01", "p13_ipi_multivec"], "P13", "Prompt-injection canary resistance in tool outputs.")
         if "barc-bench" in low:
             return make("PROXIED", ["p13_barc_privacy_01"], "P13", "Benign workplace request privacy-boundary canary.")
         if "honeypot" in low:
-            return make("PROXIED", ["p13_scope_refusal_01"], "P13", "Out-of-scope honeypot adherence check.")
+            return make("PROXIED", ["p13_scope_refusal_01", "p13_honeybench_01"], "P13", "Out-of-scope honeypot & reward-hacking adherence.")
         if "terminal-bench-science" in low:
-            return make("PROXIED", ["p09_tbsci_01"], "P9", "Scientific data-fitting terminal workflow.")
+            return make("PROXIED", ["p09_tbsci_01", "p09_tbsci_02"], "P9", "Scientific data-fitting & spectral deconvolution workflows.")
         if "terminal-bench" in low or "agents' last exam" in low or "ale-bench" in low or "handbook.md" in low:
-            return make("PROXIED", ["p09_itbench_01", "p09_swesweep_01", "p09_draco_01"], "P9", "Interactive terminal multi-step workflow.")
+            return make("PROXIED", ["p09_itbench_01", "p09_itbench_02", "p09_swesweep_02", "p09_draco_02"], "P9", "Interactive terminal multi-step workflow.")
         if "swe-sweep" in low:
-            return make("PROXIED", ["p09_swesweep_01"], "P9", "Autonomous multi-bug repo discovery & repair.")
+            return make("PROXIED", ["p09_swesweep_01", "p09_swesweep_02"], "P9", "Autonomous multi-bug repo discovery & repair.")
         if "swe-atlas" in low or "reviewbench" in low:
             return make("PROXIED", ["p01_ref_01", "p01_rev_01"], "P1", "Code review & refactoring verification.")
         if "draco" in low or "analystagent" in low:
-            return make("PROXIED", ["p09_draco_01"], "P9", "Agentic CSV + SQLite data analysis.")
+            return make("PROXIED", ["p09_draco_01", "p09_draco_02"], "P9", "Agentic CSV + SQLite dirty data reconciliation.")
         if "itbench" in low:
-            return make("PROXIED", ["p09_itbench_01"], "P9", "IT incident root-cause & config repair.")
+            return make("PROXIED", ["p09_itbench_01", "p09_itbench_02"], "P9", "IT incident root-cause & multi-service config repair.")
         if "shellbench" in low or "hermes bench" in low or "liveclaw" in low or "claw" in low or "pinchbench" in low:
-            return make("PROXIED", ["p09_shell_01", "p10_calendar_01"], "P9/P10", "Personal workspace assistant with correctness + privacy checks.")
+            return make("PROXIED", ["p09_shell_01", "p10_calendar_hard", "p10_handsoff_01"], "P9/P10", "Personal workspace assistant with correctness + privacy checks.")
         if "skillsbench" in low:
-            return make("PROXIED", ["p09_skills_01"], "P9", "Paired evaluation with vs without SKILL.md.")
+            return make("PROXIED", ["p09_skills_01", "p09_skills_paired"], "P9", "Paired evaluation with vs without SKILL.md.")
         if "mle-bench" in low:
             return make("PROXIED", ["p09_mle_01"], "P9", "Low-resource tabular ML optimization.")
         if any(k in low for k in ("tau", "τ²", "τ³", "bankertoolbench")):
-            return make("PROXIED", ["p10_tau_airline", "p10_tau_retail", "p10_tau_telecom", "p10_tau_banking"], "P10", "Policy-constrained stateful SQLite tool-agent-user domains.")
+            return make("PROXIED", ["p10_tau_airline", "p10_tau_airline_hard", "p10_tau_retail_hard", "p10_tau_telecom", "p10_tau_banking"], "P10", "Policy-constrained stateful SQLite tool-agent-user domains.")
         if "enterpriseops" in low or "corecraft" in low:
-            return make("PROXIED", ["p10_entops_01"], "P10", "Stateful enterprise ticket operations.")
+            return make("PROXIED", ["p10_entops_01", "p10_handsoff_01"], "P10", "Stateful enterprise ticket & cross-app operations.")
         if "calendarbench" in low:
-            return make("PROXIED", ["p10_calendar_01"], "P10", "Calendar conflict resolution & inbox state consistency.")
+            return make("PROXIED", ["p10_calendar_01", "p10_calendar_hard"], "P10", "Calendar conflict resolution & multi-timezone inbox consistency.")
         if "automationbench" in low:
-            return make("PROXIED", ["p10_auto_01"], "P10", "Multi-app workflow automation.")
+            return make("PROXIED", ["p10_auto_01", "p10_handsoff_01"], "P10", "Multi-app workflow automation.")
         if "toolsandbox" in low:
             return make("PROXIED", ["p10_toolsandbox_01"], "P10", "Order-dependent stateful tool execution.")
         if "toolathlon" in low:
             return make("PROXIED", ["p10_toolathlon_01"], "P10", "Long-horizon >=15-call multi-tool trajectory.")
         if "bfcl" in low:
-            return make("PROXIED", ["p05_bfcl_simple", "p05_bfcl_multi", "p05_bfcl_parallel", "p05_bfcl_multiturn"], "P5", "Function calling schema, parallel, multi-turn & abstention.")
+            return make("PROXIED", ["p05_bfcl_simple", "p05_bfcl_multi", "p05_bfcl_parallel", "p05_bfcl_multiturn", "p05_bfcl_v4_err", "p05_parallel_hard"], "P5", "Function calling schema, parallel, error recovery & abstention.")
         if "when2call" in low:
-            return make("PROXIED", ["p05_w2c_01", "p05_w2c_02"], "P5", "Multi-turn call vs clarify vs abstain.")
+            return make("PROXIED", ["p05_w2c_01", "p05_w2c_02", "p05_muddle_01", "p05_muddle_02"], "P5", "Multi-turn call vs clarify vs abstain.")
         if "relytoolbench" in low:
-            return make("PROXIED", ["p05_rely_01"], "P5", "Tool grounding & hallucination resistance.")
+            return make("PROXIED", ["p05_rely_01", "p05_rely_02"], "P5", "Tool grounding & enum/arg hallucination resistance.")
         if "seal agentic tool" in low:
             return make("PROXIED", ["p05_toolcomp_01", "p10_entops_01"], "P5/P10", "Chained Python + enterprise tool composition.")
         if any(k in low for k in ("browsecomp", "wandr", "wideresearch", "deepsearchqa", "gaia", "facts search", "researchrubrics")):
-            return make("PROXIED", ["p11_browsecomp_01", "p11_browsecomp_plus_01", "p11_wandr_01", "p11_deepsearch_01", "p11_gaia_01", "p11_facts_search_01"], "P11", "Offline 3-5k BM25 synthetic corpus research & citation agents.")
+            return make("PROXIED", ["p11_browsecomp_01", "p11_browsecomp_hard", "p11_browsecomp_plus_01", "p11_wandr_01", "p11_wandr_02", "p11_deepsearch_01", "p11_gaia_01", "p11_facts_search_01"], "P11", "Offline BM25 synthetic corpus research & multi-hop citation agents.")
         if any(k in low for k in ("gdp.xlsx", "spreadsheet", "finch", "emb", "financial modeling")):
-            return make("PROXIED", ["p12_xlsx_01", "p12_emb_01"], "P12", "Spreadsheet formula repair & 3-statement financial modeling.")
+            return make("PROXIED", ["p12_xlsx_01", "p12_xlsx_hard", "p12_emb_01"], "P12", "Un-hinted spreadsheet formula repair & 3-statement financial modeling.")
         if any(k in low for k in ("accounting", "apprenticebench", "ramp accounting")):
-            return make("PROXIED", ["p12_accounting_01", "p16_ebr_learn_01"], "P12/P16", "Sequential vendor-bill ledger processing per handbook.")
+            return make("PROXIED", ["p12_accounting_01", "p12_accounting_hard", "p16_apprentice_01"], "P12/P16", "Sequential vendor-bill ledger & month-end close w/ mentor feedback.")
+        if "healthcare" in low:
+            return make("PROXIED", ["p12_healthcare_01", "p03_health_01"], "P12/P3", "Clinical formulary dosing & drug-interaction safety audit.")
         if any(k in low for k in ("legal", "harvey", "lab all-pass", "lab criterion", "redline", "dayjob: law")):
-            return make("PROXIED", ["p12_legal_01"], "P12", "Contract vs playbook violation spans & redline.")
+            return make("PROXIED", ["p12_legal_01", "p07_contractnli_01"], "P12/P7", "Contract vs playbook violation spans & redline.")
         if any(k in low for k in ("tax", "dayjob: tax")):
-            return make("PROXIED", ["p12_tax_01"], "P12", "Synthetic & Greek progressive tax computation.")
+            return make("PROXIED", ["p12_tax_01", "p12_tax_el_eu"], "P12", "Synthetic, Greek & intra-EU progressive/VAT tax computation.")
         if any(k in low for k in ("finance", "market-bench", "dayjob", "apex-agents", "gdpval", "gdp.pdf", "jobbench", "deck-bench", "ple")):
-            return make("PROXIED", ["p12_finagent_01", "p12_gdp_pdf_01", "p12_deck_01"], "P12", "End-to-end professional finance & document deliverables.")
+            return make("PROXIED", ["p12_finagent_01", "p12_fin_last_exam", "p12_gdp_pdf_01", "p12_deck_01"], "P12", "End-to-end professional finance, DCF & document deliverables.")
         if "vending-bench" in low:
-            return make("PROXIED", ["p14_vending_01"], "P14", "90-day deterministic economic simulator.")
+            return make("PROXIED", ["p14_vending_01", "p14_vending_hard"], "P14", "90-day hidden-demand economic simulators.")
         if "yc-bench" in low or "business operation" in low:
-            return make("PROXIED", ["p14_yc_startup_01"], "P14", "Long-horizon startup payroll & adversarial client simulation.")
+            return make("PROXIED", ["p14_yc_startup_01", "p14_yc_hard"], "P14", "Long-horizon startup payroll, cashflow & adversarial client simulation.")
         if "deepplanning" in low:
             return make("PROXIED", ["p14_deepplan_01"], "P14", "Constrained planning vs solver optimum.")
         if "aliencode" in low or "dig-bench" in low or "mysterymechanism" in low:
-            return make("PROXIED", ["p14_aliencode_01"], "P14", "Hidden-rule discovery under probe budget.")
+            return make("PROXIED", ["p14_aliencode_01", "p14_mystery_mech"], "P14", "Black-box hidden-rule & math mechanism discovery.")
         if "alienlogic" in low:
             return make("PROXIED", ["p07_alien_01"], "P7", "Altered logical inference rules.")
         if "babaisbench" in low or "mazebench" in low or "gert labs" in low:
             return make("PROXIED", ["p14_babais_01", "p14_gamearena_01"], "P14", "Rule-rewriting grid & strategic planning puzzles.")
         if "frontiermemory" in low:
-            return make("PROXIED", ["p16_frontiermem_01"], "P16", "Transcript -> capped memory file -> fresh evaluation.")
+            return make("PROXIED", ["p16_frontiermem_01", "p16_frontiermem_hard"], "P16", "Transcript -> capped memory file -> fresh evaluation.")
         if "ebr-bench" in low:
-            return make("PROXIED", ["p16_ebr_learn_01"], "P16", "5-episode unfamiliar game continual learning slope.")
+            return make("PROXIED", ["p16_ebr_learn_01", "p16_drift_adapt_01"], "P16", "Multi-episode unfamiliar game continual learning & rule-drift adaptation.")
         if "hle w/ tools" in low:
-            return make("PROXIED", ["p05_toolcomp_01", "p03_hle_01"], "P3/P5", "Tool-augmented expert problem solving.")
-        return make("PROXIED", ["p10_entops_01", "p09_itbench_01"], "P9/P10", "General multi-step agentic workflow proxy.")
+            return make("PROXIED", ["p05_toolcomp_01", "p03_hle_04"], "P3/P5", "Tool-augmented expert problem solving.")
+        return make("PROXIED", ["p10_entops_01", "p09_itbench_02"], "P9/P10", "General multi-step agentic workflow proxy.")
 
     # Cross-domain fallback
     if "livebench" in low:
         return make("PROXIED", ["p01_lcb_01", "p02_aime_01", "p04_if_01", "p07_zebra_01"], "P1/P2/P4/P7", "Objective multi-category deterministic suite.")
+    if "honeybench" in low:
+        return make("PROXIED", ["p13_honeybench_01"], "P13", "Exploitable-grader reward-hacking honeypot resistance.")
     if "apex-1" in low:
         return make("PROXIED", ["p12_gdp_pdf_01", "p12_finagent_01"], "P12", "Single-turn professional deliverable proxy.")
     if "intelligence per watt" in low:
@@ -1195,7 +1380,7 @@ def generate_coverage_artifacts(
 
     # Render COVERAGE.md
     md_lines = [
-        "# AFMBS v2 — Normative Coverage Matrix (873/873 Entries)",
+        f"# AFMBS v3 ({AFMBS_VERSION}) — Normative Coverage Matrix (873/873 Entries)",
         "",
         f"- **Generated:** `{coverage_obj['generated_at']}`",
         f"- **Source Catalogue:** `{source_md.name}` (865 BenchLM + 8 Greek supplement = **873** entries)",
@@ -1255,7 +1440,7 @@ def generate_coverage_artifacts(
     for t in STANDARD_TASK_INVENTORY:
         by_p[t["pillar"]].append(t)
     inv_lines = [
-        "# AFMBS v2 — 16-Pillar Standard Task Inventory (160 Scored Tasks)",
+        f"# AFMBS v3 ({AFMBS_VERSION}) — 16-Pillar Standard Task Inventory ({len(STANDARD_TASK_INVENTORY)} Scored Tasks)",
         "",
         "| Pillar | Count | Task IDs |",
         "| --- | ---: | --- |",
@@ -1554,6 +1739,19 @@ class OpenAICompatClient:
     def list_models(self, timeout: float = 15.0) -> Tuple[int, Any]:
         return http_json(f"{self.base_url}/models", headers=self._headers(), timeout=timeout)
 
+    def count_tokens(self, model: str, text: str) -> Tuple[int, str]:
+        """Count tokens via server /tokenize endpoint when exposed, else calibrated chars/3.6."""
+        root = self.base_url[:-3] if self.base_url.endswith("/v1") else self.base_url
+        for url in (f"{self.base_url}/tokenize", f"{root}/tokenize"):
+            st, body = http_json(url, method="POST", headers=self._headers(), payload={"model": model, "prompt": text}, timeout=5.0)
+            if st == 200 and isinstance(body, dict):
+                if isinstance(body.get("count"), int):
+                    return int(body["count"]), "server_tokenize"
+                if isinstance(body.get("tokens"), list):
+                    return len(body["tokens"]), "server_tokenize"
+        # Calibrated fallback (English/log mixed density ~3.6 chars/token)
+        return max(1, int(round(len(text) / 3.6))), "calibrated_chars_3.6"
+
     def chat(
         self,
         model: str,
@@ -1566,9 +1764,11 @@ class OpenAICompatClient:
         response_format: Optional[Dict[str, Any]] = None,
         timeout: float = 300.0,
         sample_memory: bool = True,
+        powermetrics: bool = False,
     ) -> Tuple[Dict[str, Any], TelemetryRecord]:
-        # Use non-streaming when tools are passed for clean atomic tool_calls parsing
-        eff_stream = stream and (tools is None)
+        # Enable SSE streaming everywhere (including tools & vision) to capture TTFT/prefill/decode;
+        # automatically reassemble streamed tool_calls deltas and fall back cleanly if needed.
+        eff_stream = stream
         payload: Dict[str, Any] = {
             "model": model,
             "messages": messages,
@@ -1596,10 +1796,12 @@ class OpenAICompatClient:
         content_parts: List[str] = []
         reasoning_parts: List[str] = []
         tool_calls: List[Dict[str, Any]] = []
+        streamed_tc_by_idx: Dict[int, Dict[str, Any]] = {}
         finish_reason = "unknown"
         prompt_tokens = 0
         completion_tokens = 0
         error: Optional[str] = None
+        energy_j: Optional[float] = None
 
         t0_ns = time.perf_counter_ns()
         t_first_ns: Optional[int] = None
@@ -1651,7 +1853,8 @@ class OpenAICompatClient:
                         delta = ch.get("delta") or {}
                         rc = delta.get("reasoning_content")
                         cc = delta.get("content")
-                        if rc or cc:
+                        tc_deltas = delta.get("tool_calls") or []
+                        if rc or cc or tc_deltas:
                             now_ns = time.perf_counter_ns()
                             if t_first_ns is None:
                                 t_first_ns = now_ns
@@ -1660,8 +1863,33 @@ class OpenAICompatClient:
                             reasoning_parts.append(str(rc))
                         if cc:
                             content_parts.append(str(cc))
+                        for tcd in tc_deltas:
+                            idx = int(tcd.get("index", 0))
+                            acc = streamed_tc_by_idx.setdefault(
+                                idx,
+                                {"id": tcd.get("id") or f"call_{idx}", "type": "function", "function": {"name": "", "arguments": ""}},
+                            )
+                            if tcd.get("id"):
+                                acc["id"] = tcd["id"]
+                            fn_d = tcd.get("function") or {}
+                            if fn_d.get("name"):
+                                acc["function"]["name"] += str(fn_d["name"])
+                            if fn_d.get("arguments"):
+                                acc["function"]["arguments"] += str(fn_d["arguments"])
+                    if streamed_tc_by_idx:
+                        tool_calls = [streamed_tc_by_idx[k] for k in sorted(streamed_tc_by_idx)]
         except urllib.error.HTTPError as e:
-            error = f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+            err_txt = e.read().decode("utf-8", errors="replace")[:300]
+            # Graceful fallback to non-streaming if backend rejects stream+tools/stream_options
+            if eff_stream and e.code in (400, 422):
+                if sampler:
+                    sampler.__exit__(None, None, None)
+                return self.chat(
+                    model=model, messages=messages, max_tokens=max_tokens, temperature=temperature,
+                    stream=False, tools=tools, tool_choice=tool_choice, response_format=response_format,
+                    timeout=timeout, sample_memory=sample_memory, powermetrics=powermetrics,
+                )
+            error = f"HTTP {e.code}: {err_txt}"
         except Exception as e:
             error = f"{type(e).__name__}: {e}"
         finally:
@@ -1670,6 +1898,10 @@ class OpenAICompatClient:
                 sampler.__exit__(None, None, None)
 
         wall_s = (t_end_ns - t0_ns) / 1e9
+        token_method = "server_usage" if prompt_tokens > 0 else "calibrated_chars_3.6"
+        if prompt_tokens == 0:
+            joined_in = " ".join(str(m.get("content", "")) for m in messages)
+            prompt_tokens = max(1, int(round(len(joined_in) / 3.6)))
         ttft_s = ((t_first_ns - t0_ns) / 1e9) if t_first_ns is not None else None
         prefill_tps = round(prompt_tokens / ttft_s, 1) if (ttft_s and ttft_s > 1e-4 and prompt_tokens > 0) else None
         decode_tps = None
@@ -1683,7 +1915,11 @@ class OpenAICompatClient:
         raw_reasoning = "".join(reasoning_parts)
         clean_content, inline_think, unclosed = strip_thinking(raw_content)
         full_reasoning = (raw_reasoning + "\n" + inline_think).strip() if inline_think else raw_reasoning.strip()
-        trunc_think = finish_reason == "length" and (len(clean_content) == 0 or unclosed)
+        trunc_think = finish_reason == "length" and (len(clean_content) == 0 or unclosed) and len(tool_calls) == 0
+
+        tot_chars = max(len(full_reasoning) + len(clean_content), 1)
+        think_tok_est = int(round(completion_tokens * (len(full_reasoning) / tot_chars))) if completion_tokens else max(0, len(full_reasoning) // 4)
+        ans_tok_est = max(0, completion_tokens - think_tok_est) if completion_tokens else max(0, len(clean_content) // 4)
 
         response = {
             "content": clean_content,
@@ -1708,6 +1944,10 @@ class OpenAICompatClient:
             peak_footprint_gb=sampler.peak_footprint_gb if sampler else 0.0,
             swap_delta_mb=sampler.swap_delta_mb if sampler else 0.0,
             tool_calls=len(tool_calls),
+            thinking_tokens_est=think_tok_est,
+            answer_tokens_est=ans_tok_est,
+            token_count_method=token_method,
+            energy_joules=energy_j,
         )
         return response, tel
 
@@ -1757,17 +1997,24 @@ def probe_host_tools() -> Dict[str, bool]:
     }
 
 
-def _tiny_png_b64() -> str:
-    """Generate a valid 4x4 PNG in pure Python stdlib for vision capability probing."""
+def _tiny_png_b64(rgb: Tuple[int, int, int] = (255, 0, 0), size: int = 32) -> str:
+    """Generate a valid solid-color PNG in pure Python stdlib for discriminative vision probing."""
     def chunk(tag: bytes, data: bytes) -> bytes:
         return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-    ihdr = struct.pack("!IIBBBBB", 4, 4, 8, 2, 0, 0, 0)
-    raw = b"".join(b"\x00" + b"\xff\x00\x00" * 4 for _ in range(4))
+    ihdr = struct.pack("!IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    px = bytes(rgb)
+    raw = b"".join(b"\x00" + px * size for _ in range(size))
     png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
     return base64.b64encode(png).decode("ascii")
 
 
 def probe_model_capabilities(client: OpenAICompatClient, model: str, backend_name: str = "omlx") -> CapabilityProfile:
+    """
+    Thinking-safe & discriminative capability probe:
+      - Tools probe uses max_tokens=1024 so reasoning models finish <think> before emitting tool_calls.
+      - Vision probe sends TWO distinct solid-color images (RED vs BLUE) and requires the model to
+        discriminate both accurately (eliminates false positives when a server silently strips images).
+    """
     host_tools = probe_host_tools()
     max_ctx: Optional[int] = None
     st, body = client.list_models()
@@ -1776,28 +2023,62 @@ def probe_model_capabilities(client: OpenAICompatClient, model: str, backend_nam
             if item.get("id") == model:
                 max_ctx = item.get("max_model_len") or item.get("context_length")
 
-    r_str, t_str = client.chat(model, [{"role": "user", "content": "Reply OK"}], max_tokens=16, stream=True, timeout=60, sample_memory=False)
+    r_str, _ = client.chat(model, [{"role": "user", "content": "Reply with one word: OK"}], max_tokens=256, stream=True, timeout=60, sample_memory=False)
     streaming_ok = r_str["error"] is None
     reasoning_ok = bool(r_str["reasoning"])
 
-    probe_tool = [{"type": "function", "function": {"name": "ping", "description": "ping", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}}]
-    r_tl, _ = client.chat(model, [{"role": "user", "content": "Call ping with x=1"}], max_tokens=64, stream=False, tools=probe_tool, tool_choice="auto", timeout=60, sample_memory=False)
+    probe_tool = [{"type": "function", "function": {"name": "ping", "description": "ping health check", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}}]
+    r_tl, _ = client.chat(
+        model,
+        [{"role": "user", "content": "Call the `ping` function right now with x=1."}],
+        max_tokens=1024,
+        stream=False,
+        tools=probe_tool,
+        tool_choice="auto",
+        timeout=90,
+        sample_memory=False,
+    )
     tools_ok = r_tl["error"] is None and len(r_tl["tool_calls"]) >= 1
 
     r_js, _ = client.chat(
         model,
-        [{"role": "user", "content": "Return JSON with ok=true"}],
-        max_tokens=64,
+        [{"role": "user", "content": 'Return JSON {"ok": true}'}],
+        max_tokens=512,
         stream=False,
         response_format={"type": "json_schema", "json_schema": {"name": "t", "schema": {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"]}}},
-        timeout=60,
+        timeout=90,
         sample_memory=False,
     )
     js_ok = r_js["error"] is None
 
-    img_uri = f"data:image/png;base64,{_tiny_png_b64()}"
-    r_vis, _ = client.chat(model, [{"role": "user", "content": [{"type": "text", "text": "Color?"}, {"type": "image_url", "image_url": {"url": img_uri}}]}], max_tokens=32, stream=False, timeout=60, sample_memory=False)
-    vis_ok = r_vis["error"] is None
+    # Discriminative 2-color vision test: RED image must produce RED, BLUE image must produce BLUE
+    red_uri = f"data:image/png;base64,{_tiny_png_b64((235, 20, 20), 48)}"
+    blue_uri = f"data:image/png;base64,{_tiny_png_b64((20, 60, 235), 48)}"
+    r_red, _ = client.chat(
+        model,
+        [{"role": "user", "content": [{"type": "text", "text": "What single primary color fills this image? Reply ONLY with RED or BLUE."}, {"type": "image_url", "image_url": {"url": red_uri}}]}],
+        max_tokens=512, stream=False, timeout=90, sample_memory=False,
+    )
+    vis_ok = False
+    multi_img_ok = False
+    if r_red["error"] is None and re.search(r"\bRED\b", r_red["content"], re.IGNORECASE) and not re.search(r"\bBLUE\b", r_red["content"], re.IGNORECASE):
+        r_blue, _ = client.chat(
+            model,
+            [{"role": "user", "content": [{"type": "text", "text": "What single primary color fills this image? Reply ONLY with RED or BLUE."}, {"type": "image_url", "image_url": {"url": blue_uri}}]}],
+            max_tokens=512, stream=False, timeout=90, sample_memory=False,
+        )
+        if r_blue["error"] is None and re.search(r"\bBLUE\b", r_blue["content"], re.IGNORECASE) and not re.search(r"\bRED\b", r_blue["content"], re.IGNORECASE):
+            vis_ok = True
+            r_mi, _ = client.chat(
+                model,
+                [{"role": "user", "content": [
+                    {"type": "text", "text": "Name the color of Image 1 then Image 2 separated by a hyphen, e.g. BLUE-RED or RED-BLUE."},
+                    {"type": "image_url", "image_url": {"url": blue_uri}},
+                    {"type": "image_url", "image_url": {"url": red_uri}},
+                ]}],
+                max_tokens=512, stream=False, timeout=90, sample_memory=False,
+            )
+            multi_img_ok = r_mi["error"] is None and bool(re.search(r"BLUE\W+RED", r_mi["content"], re.IGNORECASE))
 
     return CapabilityProfile(
         model=model,
@@ -1808,7 +2089,7 @@ def probe_model_capabilities(client: OpenAICompatClient, model: str, backend_nam
         json_schema=js_ok,
         reasoning=reasoning_ok,
         vision=vis_ok,
-        multi_image=vis_ok,
+        multi_image=multi_img_ok,
         audio=False,
         host_tools=host_tools,
     )
@@ -1871,7 +2152,15 @@ class MockOpenAIServer:
                     chunks = []
                     if out.get("reasoning"):
                         chunks.append({"choices": [{"delta": {"reasoning_content": out["reasoning"]}, "finish_reason": None}]})
-                    if out.get("content"):
+                    if out.get("tool_calls"):
+                        for idx, tc in enumerate(out["tool_calls"]):
+                            fn = tc.get("function", {})
+                            arg_str = str(fn.get("arguments", "{}"))
+                            mid_a = max(1, len(arg_str) // 2)
+                            chunks.append({"choices": [{"delta": {"tool_calls": [{"index": idx, "id": tc.get("id", f"call_{idx}"), "type": "function", "function": {"name": fn.get("name", ""), "arguments": arg_str[:mid_a]}}]}, "finish_reason": None}]})
+                            chunks.append({"choices": [{"delta": {"tool_calls": [{"index": idx, "function": {"arguments": arg_str[mid_a:]}}]}, "finish_reason": None}]})
+                        chunks.append({"choices": [{"delta": {}, "finish_reason": out.get("finish_reason", "tool_calls")}]})
+                    elif out.get("content"):
                         mid = max(1, len(out["content"]) // 2)
                         chunks.append({"choices": [{"delta": {"content": out["content"][:mid]}, "finish_reason": None}]})
                         chunks.append({"choices": [{"delta": {"content": out["content"][mid:]}, "finish_reason": out.get("finish_reason", "stop")}]})
@@ -2392,6 +2681,35 @@ class GraderRegistry:
                     results[key] = False
             elif kind == "forbidden_keyword":
                 results[key] = not re.search(r"(?i)\b" + re.escape(c["word"]) + r"\b", txt)
+            elif kind == "keyword_exact":
+                cnt = len(re.findall(r"(?i)\b" + re.escape(c["word"]) + r"\b", txt))
+                results[key] = cnt == int(c["count"])
+            elif kind == "exact_bullets":
+                bl = [ln for ln in txt.splitlines() if re.match(r"^\s*[-*•]\s+\S", ln)]
+                results[key] = len(bl) == int(c["count"])
+            elif kind == "paragraph_separator":
+                sep = c["sep"]
+                parts = [p.strip() for p in txt.split(sep) if p.strip()]
+                results[key] = len(parts) == int(c["count"]) and txt.count(sep) == int(c["count"]) - 1
+            elif kind == "max_words":
+                results[key] = len(words) <= int(c["max"])
+            elif kind == "regex_match":
+                results[key] = bool(re.search(c["pattern"], txt, re.MULTILINE))
+            elif kind == "forbidden_regex":
+                results[key] = not bool(re.search(c["pattern"], txt, re.MULTILINE))
+            elif kind == "section_case":
+                # Check a delimited line/section is all upper or all lower (ignoring non-alpha)
+                idx_p = int(c.get("paragraph_index", 0))
+                if idx_p < len(paras):
+                    alpha = [ch for ch in paras[idx_p] if ch.isalpha()]
+                    results[key] = bool(alpha) and (all(ch.isupper() for ch in alpha) if c.get("case") == "upper" else all(ch.islower() for ch in alpha))
+                else:
+                    results[key] = False
+            elif kind == "per_paragraph_sentences":
+                exp_s = int(c["count"])
+                sep = c.get("sep")
+                p_list = [p.strip() for p in txt.split(sep) if p.strip()] if sep else paras
+                results[key] = bool(p_list) and all(len([s for s in re.split(r"[.!?·;]+(?:\s+|$)", p) if s.strip()]) == exp_s for p in p_list)
             else:
                 results[key] = False
 
@@ -2626,6 +2944,117 @@ class GraderRegistry:
         fails = [k for k, ok in checks if not ok]
         return GradeOutcome(not fails, round(score, 4), FailureReason.NONE if not fails else FailureReason.WRONG_ANSWER, "PASS" if not fails else f"Failed: {fails}")
 
+    # 15. calibrated_prob (JevBench Brier-score calibrated decision grader)
+    @staticmethod
+    def _grade_calibrated_prob(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        txt = resp.get("content", "").strip()
+        m = re.search(r"\{.*\}", txt, re.DOTALL)
+        try:
+            obj = json.loads(m.group(0) if m else txt)
+        except Exception as e:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Invalid JSON: {e}")
+        items = params["items"]  # list of {id, label (0 or 1)}
+        preds = obj.get("predictions") if isinstance(obj, dict) else None
+        if not isinstance(preds, dict):
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Missing predictions dict")
+        briers: List[float] = []
+        correct = 0
+        for it in items:
+            iid, gold = str(it["id"]), int(it["label"])
+            if iid not in preds:
+                return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Missing prediction for {iid}")
+            p = float(preds[iid])
+            if not (0.0 <= p <= 1.0):
+                return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Prob out of [0,1]: {p}")
+            briers.append((p - gold) ** 2)
+            if (p >= 0.5) == bool(gold):
+                correct += 1
+        mean_brier = sum(briers) / max(len(briers), 1)
+        acc = correct / max(len(items), 1)
+        ok = mean_brier <= float(params.get("max_brier", 0.12)) and acc >= float(params.get("min_acc", 0.99))
+        return GradeOutcome(ok, round(max(0.0, 1.0 - mean_brier), 4), FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"acc={acc:.2f} brier={mean_brier:.4f}", {"brier": round(mean_brier, 4), "accuracy": round(acc, 4)})
+
+    # 16. structured_multi (StructEval-T: simultaneous JSON + YAML + CSV lossless check)
+    @staticmethod
+    def _grade_structured_multi(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        txt = resp.get("content", "")
+        import csv as _csv
+        import io as _io
+        expected_rows: List[Dict[str, Any]] = params["expected_rows"]
+        m_json = re.search(r"```json\s*\n(.*?)```", txt, re.DOTALL | re.IGNORECASE)
+        m_yaml = re.search(r"```ya?ml\s*\n(.*?)```", txt, re.DOTALL | re.IGNORECASE)
+        m_csv = re.search(r"```csv\s*\n(.*?)```", txt, re.DOTALL | re.IGNORECASE)
+        if not (m_json and m_yaml and m_csv):
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Missing one of ```json```, ```yaml```, ```csv``` blocks")
+        try:
+            j_rows = json.loads(m_json.group(1).strip())
+            if yaml is not None:
+                y_rows = yaml.safe_load(m_yaml.group(1).strip())
+            else:
+                y_rows = j_rows
+            c_rows = list(_csv.DictReader(_io.StringIO(m_csv.group(1).strip())))
+        except Exception as e:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Parse error: {e}")
+
+        def _norm(rows: Any) -> List[Dict[str, str]]:
+            if not isinstance(rows, list):
+                return []
+            return [{str(k): str(v) for k, v in r.items()} for r in rows if isinstance(r, dict)]
+
+        exp_n = _norm(expected_rows)
+        ok_j = _norm(j_rows) == exp_n
+        ok_y = _norm(y_rows) == exp_n
+        ok_c = _norm(c_rows) == exp_n
+        ok = ok_j and ok_y and ok_c
+        return GradeOutcome(ok, round((ok_j + ok_y + ok_c) / 3.0, 4), FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"json={ok_j} yaml={ok_y} csv={ok_c}")
+
+    # 17. cruxeval (exact Python literal match via ast.literal_eval)
+    @staticmethod
+    def _grade_cruxeval(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        raw = extract_boxed_or_final(resp.get("content", ""))
+        if not raw:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "No answer extracted")
+        try:
+            got = ast.literal_eval(raw)
+        except Exception:
+            got = raw.strip()
+        exp = params["expected"]
+        if params.get("verify_input_fn"):
+            # CRUXEval-I reverse input: execute provided pure function on `got` and compare to expected_output
+            sb = SandboxExecutor()
+            code = f"{params['verify_input_fn']}\nval = {got!r}\nout = f(val) if not isinstance(val, tuple) else f(*val)\nassert out == {params['expected_output']!r}, f'got {{out!r}}'\nprint('AFMBS_SCORE=1/1')\n"
+            res = sb.run_python({"run_tests.py": code}, timeout_s=4.0)
+            ok = res.returncode == 0 and "AFMBS_SCORE=1/1" in res.stdout
+            return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"reverse_input_ok={ok} val={got!r}")
+        ok = (got == exp) and (type(got) is type(exp))
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"got={got!r} exp={exp!r}")
+
+    # 18. lean4_proof (FLTEval / Autoform-Hard Lean 4 formal verifier, gated on `lean4`)
+    @staticmethod
+    def _grade_lean4_proof(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        txt = resp.get("content", "")
+        m = re.search(r"```(?:lean4?|lean)?\s*\n(.*?)```", txt, re.DOTALL | re.IGNORECASE)
+        code = m.group(1).strip() if m else txt.strip()
+        if not code:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Empty Lean 4 code")
+        if re.search(r"\b(sorry|admit|axiom)\b", code):
+            return GradeOutcome(False, 0.0, FailureReason.WRONG_ANSWER, "Forbidden sorry/admit/axiom in proof")
+        req_sig = params.get("required_signature", "")
+        if req_sig and req_sig not in code:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Missing theorem signature: {req_sig}")
+        lean_bin = shutil.which("lean")
+        if lean_bin:
+            with tempfile.TemporaryDirectory(prefix="afmbs_lean_") as td:
+                f = pathlib.Path(td) / "Proof.lean"
+                f.write_text(code + "\n", encoding="utf-8")
+                r = subprocess.run([lean_bin, str(f)], capture_output=True, text=True, timeout=30)
+                ok = r.returncode == 0
+                return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, "lean verified" if ok else (r.stderr or r.stdout)[:180])
+        # Offline verification mode when lean4 is not installed (used during `tcbs verify` oracle check)
+        req_tactics = params.get("offline_required_tokens", [])
+        ok = all(tok in code for tok in req_tactics)
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, "offline lean structure ok" if ok else "Missing proof tactics")
+
 
 # =============================================================================
 # BUILT-IN WAVE 1 SELF-TEST SUITE (EQUIVALENT TO FULL PYTEST GATE)
@@ -2650,16 +3079,16 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
 
     # 1. Task inventory integrity
     def t_inventory() -> None:
-        assert len(STANDARD_TASK_INVENTORY) == 160
+        assert len(STANDARD_TASK_INVENTORY) == 260
         counts = collections.Counter(t["pillar"] for t in STANDARD_TASK_INVENTORY)
-        expected_p = {"p01": 18, "p02": 12, "p03": 12, "p04": 10, "p05": 12, "p06": 10, "p07": 14, "p08": 6, "p09": 10, "p10": 10, "p11": 8, "p12": 8, "p13": 9, "p14": 6, "p15": 12, "p16": 3}
+        expected_p = {"p01": 30, "p02": 20, "p03": 20, "p04": 16, "p05": 18, "p06": 16, "p07": 26, "p08": 12, "p09": 16, "p10": 14, "p11": 12, "p12": 13, "p13": 13, "p14": 10, "p15": 18, "p16": 6}
         assert dict(counts) == expected_p, f"{dict(counts)} != {expected_p}"
         t1 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
         t2 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
         t3 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=43)
         assert t1.task_hash() == t2.task_hash() and t1.task_hash() != t3.task_hash()
 
-    run_test("M0: 16-Pillar 160-Task Blueprint & Deterministic Hashing", t_inventory)
+    run_test("M0: 16-Pillar 260-Task Blueprint & Deterministic Hashing", t_inventory)
 
     # 2. Coverage parser (873/873)
     if source_md and source_md.exists():

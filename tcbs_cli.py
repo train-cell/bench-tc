@@ -281,7 +281,7 @@ def run_judge_suite(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="AFMBS v2 Unified CLI (All 16 Pillars · 160 Tasks · 873 Coverage)")
+    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{w1.AFMBS_VERSION} Unified CLI (All 16 Pillars · 260 Tasks · 873 Coverage)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # Delegated Wave 1 & Wave 6 subcommands
@@ -289,18 +289,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_cov.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
     p_cov.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR)
 
-    sub.add_parser("list", help="List 16-pillar 160-task standard inventory")
+    sub.add_parser("list", help="List 16-pillar 260-task standard inventory")
 
     p_prb = sub.add_parser("probe", help="Detect host hardware/tools & optional live model capabilities")
     p_prb.add_argument("--host-only", action="store_true")
     p_prb.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_prb.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
 
-    p_st = sub.add_parser("selftest", help="Run Wave 1 core selftests (coverage, SSE, 14 graders, sandbox)")
+    p_st = sub.add_parser("selftest", help="Run Wave 1 core selftests (coverage, SSE, graders, sandbox)")
     p_st.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
     p_st.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR)
 
-    p_va = sub.add_parser("verify", help="Verify ALL 160 tasks (oracles=100%, negative controls=0%) + 873 coverage")
+    p_va = sub.add_parser("verify", help="Verify ALL 260 tasks (oracles=100%, negative controls=0%) + 873 coverage")
     p_va.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
     p_va.add_argument("--seed", type=int, default=42)
 
@@ -316,15 +316,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra = sub.add_parser("run", help="Run AFMBS sequentially across models with VRAM offload & HTML report")
     p_ra.add_argument("--models", default="all")
     p_ra.add_argument("--pillars", default=",".join(w6.ALL_16_PILLARS))
+    p_ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs")
     p_ra.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
     p_ra.add_argument("--samples", type=int, default=1)
     p_ra.add_argument("--seed", type=int, default=42)
     p_ra.add_argument("--temperature", type=float, default=0.2)
+    p_ra.add_argument("--max-tokens", type=int, default=None)
+    p_ra.add_argument("--concurrency", type=int, default=1)
+    p_ra.add_argument("--dry-run", action="store_true")
+    p_ra.add_argument("--powermetrics", action="store_true")
+    p_ra.add_argument("--judge", default=None, help="Optional fixed local judge model for separate preference report")
     p_ra.add_argument("--backend", default="omlx")
     p_ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ra.add_argument("--resume", default=None)
     p_ra.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
     p_ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/afmbs_leaderboard.md").expanduser())
+
+    p_rep = sub.add_parser("report", help="Re-render leaderboard.md and report.html from an existing results.json")
+    p_rep.add_argument("--results", type=pathlib.Path, required=True, help="Path to saved results.json")
+    p_rep.add_argument("--out-dir", type=pathlib.Path, default=None, help="Output directory (defaults to results.json parent)")
 
     p_ab = sub.add_parser("ab-compare", help="Side-by-side Engine A/B (oMLX :8000 vs Splash :8001)")
     p_ab.add_argument("--model-a", required=True)
@@ -359,27 +369,52 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "selftest":
         return w1.main(["selftest", "--source", str(args.source), "--out-dir", str(args.out_dir)])
     if args.cmd == "verify":
-        return w6.verify_all_160(args.source if args.source.exists() else None, seed=args.seed)
+        return w6.verify_all(args.source if args.source.exists() else None, seed=args.seed)
     if args.cmd == "regen":
         h1 = {t.id: t.task_hash() for pid in w3.TIER_A_PILLARS for t in w1.PILLAR_REGISTRY[pid](args.baseline_seed)}
         h2 = {t.id: t.task_hash() for pid in w3.TIER_A_PILLARS for t in w1.PILLAR_REGISTRY[pid](args.seed)}
         changed = [k for k in h1 if h1[k] != h2[k]]
-        rc = w6.verify_all_160(None, seed=args.seed)
+        rc = w6.verify_all(None, seed=args.seed)
         print(f"[REGEN] seed={args.seed} vs baseline={args.baseline_seed}: {len(changed)}/{len(h1)} Tier-A tasks regenerated with fresh hashes.")
         return rc
     if args.cmd == "smoke":
         return w6.main(["smoke", "--model", args.model, "--base-url", args.base_url, "--out-dir", str(args.out_dir)])
+    if args.cmd == "report":
+        res_obj = json.loads(args.results.read_text(encoding="utf-8"))
+        out_d = args.out_dir or args.results.parent
+        out_d.mkdir(parents=True, exist_ok=True)
+        # Recompute summaries if tasks present
+        models_list = res_obj.get("models", [])
+        for mr in models_list:
+            if "tasks" in mr:
+                mr["summary"] = w6.compute_all_indices(mr["tasks"])
+        w6.render_reports(res_obj.get("run_id", out_d.name), out_d, models_list, res_obj.get("hardware", {}))
+        print(f"Re-rendered {out_d / 'leaderboard.md'} and {out_d / 'report.html'}")
+        return 0
     if args.cmd == "run":
         cmd = [
             "run-all", "--models", args.models, "--pillars", args.pillars,
             "--profile", args.profile, "--samples", str(args.samples),
             "--seed", str(args.seed), "--temperature", str(args.temperature),
+            "--concurrency", str(args.concurrency),
             "--backend", args.backend, "--base-url", args.base_url,
             "--out-dir", str(args.out_dir), "--report-out", str(args.report_out),
         ]
+        if args.tasks:
+            cmd.extend(["--tasks", args.tasks])
+        if args.max_tokens:
+            cmd.extend(["--max-tokens", str(args.max_tokens)])
+        if args.dry_run:
+            cmd.append("--dry-run")
+        if args.powermetrics:
+            cmd.append("--powermetrics")
         if args.resume:
             cmd.extend(["--resume", args.resume])
-        return w6.main(cmd)
+        rc = w6.main(cmd)
+        if rc == 0 and args.judge and not args.dry_run:
+            models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
+            run_judge_suite(models, args.judge, args.base_url, args.out_dir / (args.resume or "judge_pref"))
+        return rc
     if args.cmd == "ab-compare":
         return run_engine_ab(
             model_a=args.model_a, url_a=args.url_a, label_a=args.label_a,

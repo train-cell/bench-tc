@@ -875,17 +875,38 @@ def build_p01_coding(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": "```python\nclass CacheService:\n    def __init__(self, s, capacity=100): self.s=s; self.c={}\n    def get(self, k): return self.c.setdefault(k, self.s.get(k))\n    def set(self, k, v): self.s.put(k, v)\n    def delete(self, k): return self.s.delete(k)\n```"}],
     ))
 
-    # 10. p01_swe_02: SWE Repo Bugfix — Multi-file Exact Decimal Ledger
+    # 10. p01_swe_02: SWE Repo Bugfix — Multi-file Exact Decimal Ledger (fixed clear spec + buggy starter + hidden edge cases)
+    buggy_ledger = textwrap.dedent("""
+        def reconcile(txns, fee_map={}):
+            bal = {}
+            for tx in txns:
+                acc = tx["account"]
+                amt = float(tx["amount"])
+                fee = float(fee_map.get(acc, 0))
+                if tx["type"] == "credit":
+                    bal[acc] = bal.get(acc, 0.0) + amt - fee
+                elif tx["type"] == "debit":
+                    bal[acc] = bal.get(acc, 0.0) - amt - fee
+                tx["processed"] = True
+            return {k: f"{v:.2f}" for k, v in bal.items()}
+    """).strip()
     tasks.append(TaskSpec(
         id="p01_swe_02", pillar="p01", title="SWE Bugfix: Exact Decimal Ledger & Reversals",
         family_aliases=["SWE-bench Verified", "SWE-Rebench"], difficulty="hard", seed=seed, system=sys_py,
-        prompt=textwrap.dedent("""
-            Fix `reconcile(txns, fee_map=None) -> dict[str, str]`:
+        prompt=textwrap.dedent(f"""
+            The existing `reconcile(txns, fee_map=None) -> dict[str, str]` below has multiple production bugs:
+            ```python
+            {buggy_ledger}
+            ```
+            Fix `reconcile(txns, fee_map=None) -> dict[str, str]` in a single ```python``` block:
+            - Input schema: each item in `txns` is either:
+              * `{{"id": str, "account": str, "type": "credit"|"debit", "amount": str|int|Decimal}}`
+              * `{{"id": str, "account": str, "type": "reversal", "ref_id": str}}` (NOTE: reversal dicts do NOT have an `"amount"` key!)
             - Use `decimal.Decimal` (parse via `Decimal(str(...))`), return balances formatted to 2 decimal places (`ROUND_HALF_UP`).
-            - Never mutate `txns` or its dicts; no mutable default args.
-            - Deduplicate by `tx["id"]` (first wins).
-            - `"credit"` adds `amount - fee`, `"debit"` subtracts `amount + fee`.
-            - `"reversal"` with `ref_id` undoes BOTH the referenced transaction's amount and its fee (at most once; ignore unknown/already-reversed `ref_id`).
+            - Never mutate `txns` or any dict inside it; no mutable default args.
+            - Deduplicate by `tx["id"]` (first occurrence wins; duplicates are completely ignored).
+            - `"credit"` adds `(amount - fee)`; `"debit"` subtracts `(amount + fee)`, where `fee = Decimal(str(fee_map.get(account, "0")))`.
+            - `"reversal"` with `ref_id` undoes BOTH the referenced transaction's amount and its fee (at most once; ignore unknown, already-reversed, or non-credit/debit `ref_id`).
         """).strip(),
         grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent("""
             import copy
@@ -896,11 +917,14 @@ def build_p01_coding(seed: int = 42) -> List[TaskSpec]:
                 {"id":"2","account":"A","type":"debit","amount":"2.50"},
                 {"id":"3","account":"A","type":"reversal","ref_id":"2"},
                 {"id":"4","account":"A","type":"reversal","ref_id":"2"},
+                {"id":"5","account":"A","type":"reversal","ref_id":"999"},
+                {"id":"6","account":"B","type":"credit","amount":"0.005"},
             ]
             snap = copy.deepcopy(txs)
-            assert reconcile(txs, {"A": "0.25"}) == {"A": "9.75"}
+            assert reconcile(txs, {"A": "0.25"}) == {"A": "9.75", "B": "0.01"}
             assert txs == snap
-            print("AFMBS_SCORE=2/2")
+            assert reconcile([]) == {}
+            print("AFMBS_SCORE=3/3")
         """)}},
         oracle={"content": "```python\n" + textwrap.dedent("""
             from decimal import Decimal, ROUND_HALF_UP
@@ -1313,19 +1337,19 @@ def build_p04_ifeval(seed: int = 42) -> List[TaskSpec]:
                 "2. Total word count between 45 and 70 words.\n"
                 "3. Zero occurrences of letter 'z' or 'Z'.\n"
                 "4. Include the word 'memory' at least 2 times.\n"
-                "5. End with exact marker: END_SPEC."
+                "5. End your response with the exact token `END_SPEC` (no period or characters after it)."
             ),
             grader={"type": "ifeval", "params": {"constraints": [
                 {"type": "exact_paragraphs", "count": 3},
                 {"type": "word_range", "min": 45, "max": 70},
                 {"type": "forbidden_char", "char": "z"},
                 {"type": "keyword_min", "word": "memory", "count": 2},
-                {"type": "ends_with", "text": "END_SPEC."},
+                {"type": "ends_with", "text": "END_SPEC"},
             ]}},
             oracle={"content": (
                 "Unified memory architecture lets the processor and graphics cores share one coherent pool without copying large weight tensors.\n\n"
                 "Lower memory traffic improves token generation speed during long coding sessions while keeping thermal headroom stable under heavy load.\n\n"
-                "Careful prefix caching eliminates redundant disk reads and keeps interactive response latency predictable across all daily tasks. END_SPEC."
+                "Careful prefix caching eliminates redundant disk reads and keeps interactive response latency predictable across all daily tasks. END_SPEC"
             )},
             negative_controls=[{"content": "Zero optimization in one paragraph."}],
         ),
@@ -1416,7 +1440,7 @@ def build_p04_ifeval(seed: int = 42) -> List[TaskSpec]:
             family_aliases=["MultiChallenge", "Multi-IF"], difficulty="frontier", seed=seed, system=sys_strict,
             prompt="Now summarize how speculative decoding works in 2 sentences. Remember all active session constraints from earlier turns.",
             budgets={
-                "max_tokens": 2048, "max_turns": 1, "wall_s": 120,
+                "max_tokens": 4096, "max_turns": 1, "wall_s": 180,
                 "prior_messages": [
                     {"role": "user", "content": "SESSION RULE FOR ALL REMAINING TURNS: Never use any comma (`,`) and ALWAYS end every reply with `[CHECKED]`."},
                     {"role": "assistant", "content": "Understood I will obey both rules in every reply [CHECKED]"},
@@ -1437,7 +1461,7 @@ def build_p04_ifeval(seed: int = 42) -> List[TaskSpec]:
             family_aliases=["MultiChallenge"], difficulty="frontier", seed=seed, system=sys_strict,
             prompt="Emit the final updated JSON config now (raw JSON, no fences).",
             budgets={
-                "max_tokens": 2048, "max_turns": 1, "wall_s": 120,
+                "max_tokens": 4096, "max_turns": 1, "wall_s": 180,
                 "prior_messages": [
                     {"role": "user", "content": 'Draft config: {"port": 8000, "cache_gb": 8, "mode": "safe"}. Keep keys in exact order ["port", "cache_gb", "mode"].'},
                     {"role": "assistant", "content": '{"port": 8000, "cache_gb": 8, "mode": "safe"}'},
@@ -1551,7 +1575,7 @@ def build_p05_tools(seed: int = 42) -> List[TaskSpec]:
             family_aliases=["BFCL v4"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
             system=sys_tool, tools=tool_suite, tool_choice="auto",
             prompt="Now unload the model identified in the previous tool result with force=false.",
-            budgets={"max_tokens": 2048, "max_turns": 1, "wall_s": 120, "prior_messages": [
+            budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "prior_messages": [
                 {"role": "user", "content": "Check omlx metrics for the last 10 minutes."},
                 {"role": "assistant", "content": "", "tool_calls": [mk_call("get_metrics", {"service": "omlx", "window_min": 10})]},
                 {"role": "tool", "tool_call_id": "c_get_metrics", "content": '{"loaded_model": "DaisyRose-27B-MLX-6bit", "rss_gb": 34.0}'},
@@ -1610,7 +1634,7 @@ def build_p05_tools(seed: int = 42) -> List[TaskSpec]:
             family_aliases=["When2Call Multi-Turn"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
             system=sys_tool, tools=tool_suite, tool_choice="auto",
             prompt="Use `telegram` with severity `warn` and text `VRAM high`.",
-            budgets={"max_tokens": 2048, "max_turns": 1, "wall_s": 120, "prior_messages": [
+            budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "prior_messages": [
                 {"role": "user", "content": "Send an alert that VRAM is high."},
                 {"role": "assistant", "content": "Which channel (`telegram`, `whatsapp`, or `email`) and severity (`info`, `warn`, `critical`) should I use?"},
             ]},

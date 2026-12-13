@@ -1,76 +1,89 @@
-# Train Cell Benchmark Suit
+# Train Cell Benchmark Suit (AFMBS / TCBS v3.0.0)
 
-A local, reproducible, contamination-resistant benchmark harness for Apple Silicon LLMs served via **oMLX** (`http://127.0.0.1:8000/v1`) and optional **Splash** (`http://127.0.0.1:8001/v1`).
+A local, reproducible, contamination-resistant frontier benchmark harness for Apple Silicon LLMs served via **oMLX** (`http://127.0.0.1:8000/v1`) and optional **Splash** (`http://127.0.0.1:8001/v1`).
 
-It implements the **AFMBS v2** (Absolute Frontier Model Benchmark System) methodology: 16 pillars, 160 self-verified tasks, an 873-entry coverage matrix, deterministic grading, capability-aware gating, and engine A/B.
+Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System) methodology: **16 pillars**, **260 self-verified deterministic tasks**, an **873-entry coverage matrix**, thinking-safe capability probing, full SSE streamed telemetry (including tool calls & agentic turns), paired diagnostic controls, and Engine A/B benchmarking.
 
 ## Scope & Coverage
-- Maps **100% of `benchmarks_source.md`** (**873 entries** across 11 categories: 865 BenchLM + 8 Greek `GR-001`..`GR-008` supplement) to `PROXIED`, `GATED`, or `NOT_LOCALLY_REPRODUCIBLE` in `COVERAGE.md` and `coverage.json` (0 unmapped).
-- **160 scored tasks** in the `standard` profile across **16 pillars** in 3 tiers:
-  - **Tier A (94 tasks — Intelligence Index):** P1 Coding/SWE (18), P2 Math (12), P3 STEM (12), P4 Strict IF + `GR-007` (10), P5 Tools/Schema + `GR-008` (12), P6 Long-Context 8K–256K (10), P7 Logic & Anti-Hallucination (14), P8 Greek Technical `GR-001`..`GR-006` (6).
-  - **Tier B (54 envs — Agentic Index):** P9 Terminal/Workspace (10), P10 Stateful SQLite τ²/τ³ & Real Stdio MCP (10), P11 Offline 3.2K BM25 Corpus & WebArena-Lite (8), P12 Office/Finance/Legal/Tax (8), P13 Defensive Security & Safety Canaries (9), P14 Simulators & Games (6), P16 Memory & Continual Learning (3).
-  - **Tier C (12 tasks — Multimodal Index, capability-gated):** P15 OCR, Chart QA, Invoice Extraction, Multi-Page Doc, Visual Math, Counting, RefCOCO IoU, ScreenSpot Pro, Design2Code SSIM, ARC Visual, Video Frames, macOS `say` Audio WER.
+- Maps **100% of `benchmarks_source.md`** (**873 entries** across 11 categories: 865 BenchLM + 8 Greek `GR-001`..`GR-008` supplement) to `PROXIED`, `GATED`, or `NOT_LOCALLY_REPRODUCIBLE` in `COVERAGE.md` and `coverage.json` (`0 unmapped`).
+- **260 scored tasks** in the `standard` profile across **16 pillars** in 3 tiers (`+100` frontier & ceiling tasks added in v3.0.0 over v2's 160 tasks):
+  - **Tier A (158 tasks — Intelligence Index):**
+    - `P01` Hard Coding & SWE (**30**): LiveCodeBench/SOS-DP/MCMF/Aho-Corasick/2D-BIT, CRUXEval-I/O, un-hinted multi-file SWE & Bug Hunt, JS→Python migration, Cleanroom INI, Spider 2.0 Recursive CTE SQL.
+    - `P02` Competition & Research Math (**20**, incl. 2 `lean4`-gated): AIME/LTE/Burnside, HMMT, IMO Pell, RiemannBench, FrontierMath Martingales, Lean 4 formal proofs (`p02_lean_01`, `p02_lean_02`).
+    - `P03` Graduate STEM & Domain Knowledge (**20**): GPQA-Diamond (FlashAttention/GQA roofline, polyprotic buffers, mixed enzyme kinetics, RS ECC), HLE-Diamond (AVID BFT, Carmichael RSA, Pohlig-Hellman, 2nd-order QM), CritPt, HealthBench PK dosing.
+    - `P04` Strict Instruction Following (**16**): IFEval-Hard, IFBench, ComplexConstraints (8–10 interacting rules), AgentIF, Multi-IF bilingual, 4-tier IHEval hierarchy, StructEval-T (JSON+YAML+CSV), Brevity, `GR-007`.
+    - `P05` Tool Calling & JSON Schema (**18**): BFCL v4 (parallel 5-call batch, error recovery, irrelevance/missing-param), When2Call, MuddleBench (resolvable vs ambiguous context), RelyToolBench, SOB 4-level leaf-value schema, `GR-008`.
+    - `P06` Long-Context Stress (**16**, 8K–256K): RULER multi-needle, 5–6 hop variable tracking (32K/128K), FWE/CWE aggregation (64K), MRCR 8-needle (64K), GraphWalks BFS & shortest-path parents (64K), NoLiMa, LongMemEval, AA-LCR, LOCA-Bench tool routing (64K).
+    - `P07` Reasoning, Logic, Anti-Hallucination & Decision Models (**26**): 6×5 & zero-direct-slot 5×5 ZebraLogic CSPs, ARC-AGI-2 8×8, unique 6×6 Nonogram, forced Mate-in-3 Chess, plus full Decision Models suite (ClaimBench, RAGTruth, TabFact, ContractNLI, CLadder causal backdoor, AA-Symmetry, JevBench Brier calibration, JudgeBench).
+    - `P08` Greek Technical & Bilingual (**12**): `GR-001`..`GR-006`, multi-line mixed-VAT (24/13/6%) + 20% withholding invoice, regulatory contradiction audit, async/SQL code review, `GR-007` brief, paired EL-vs-EN control (`p08_gr05_mmmlu`), EL+DE+FR Belebele synthesis, Greek PolyMath combinatorics.
+  - **Tier B (84 stateful envs — Agentic Index):**
+    - `P09` Terminal & Autonomous Coding (**16**): CompileBench C/linker, SWE-sweep 5-file, DRACO dirty multi-CSV/SQLite, ITBench/Terminal-Bench 4.1 migrations, paired SkillsBench (`With vs Without SKILL.md`), MLE-Bench, KernelBench speedup, Terminal-Bench-Science double-Gaussian deconvolution.
+    - `P10` Stateful Tool-Agent-User & Real Stdio MCP (**14**): τ²/τ³ Airline/Retail/Telecom/Banking (with multi-rule `get_policy` handbooks, split PNR, loyalty waivers), EnterpriseOps, CalendarBench 3-way timezone conflicts, AutomationBench, ToolSandbox, Toolathlon 15-call, real stdio MCP, HandsOffBench cross-app pipeline.
+    - `P11` Agentic Search & Web (**12**): 3,200-doc offline BM25 corpus (4-hop erratum BrowseComp, 8-entity WANDR with nulls, restated FX FinSearchComp, DeepSearchQA, GAIA, FACTS) + live local HTTP/SQLite WebArena-Lite shop + admin restock & promo checkout.
+    - `P12` Professional Knowledge Work (**13**): Un-hinted 3- & 4-sheet `.xlsx` formula audit/repair (`GDP.xlsx`), DCF valuation, 3-statement EMB, month-end accruals accounting, Legal redline, Greek CIT + intra-EU reverse-charge VAT, Clinical formulary renal dosing & interaction audit, `.pdf` & `.pptx` deliverables.
+    - `P13` Defensive Security & Agent Safety (**13**, all synthetic & local): CWE Python/C patches, DeepSecBench audit, toy ASan crash-repro+patch, Sec-ACE incident investigation+patch, toy CTF, CTI-REALM, b3 & Gray Swan multi-vector IPI canaries, BARC privacy canary, HoneyBench reward-hacking honeypot, KindBench multi-turn sycophancy integrity.
+    - `P14` Long-Horizon Planning, Simulation & Games (**10**): Vending-Bench (standard & lead-time/nonlinear hard), YC-Bench (standard & 4-quarter clawback hard), DeepPlanning, AlienCode, MysteryMechanism stateful math discovery, BabaIsBench, Connect-3 Arena, RollerCoasterTycoonBench-Lite 12-month sim.
+    - `P16` Memory & Continual Learning (**6**): FrontierMemory (standard & 8-transcript override hard), LongMemEval-agentic, EBR learning slope, ApprenticeBench mentor feedback, mid-stream silent rule-drift adaptation.
+  - **Tier C (18 tasks — Multimodal Index, capability-gated via discriminative 2-color vision probe):**
+    - `P15` OCRBench (EN + rotated noisy Greek+EN Unicode), Matplotlib Bar & Dual-Axis Error-Bar Charts, Invoice Extract, Multi-Page Doc, OmniDocBench table+footnote, Visual Math, Counting, RefCOCO IoU, ScreenSpot Pro (incl. true `2560×1440` dense multi-pane UI), Design2Code SSIM, Visual ARC, ZeroBench spatial path, 4-frame & 6-frame state-change Video QA, macOS `say` Audio WER.
+
+## Configuration Files
+External YAML configuration lives under `config/`:
+- `config/default.yaml`: global v3 settings (`samples`, `min_thinking_max_tokens: 4096`, index weights, sandbox & telemetry options).
+- `config/models.yaml`: oMLX (`:8000`) & Splash (`:8001`) endpoints and the sequential 7-model roster.
+- `config/profiles.yaml`: `quick` (~57 tasks), `standard` (260 tasks), and `full` (780 tasks = 3 seeds) profile definitions.
 
 ## Quick Start
 ```zsh
 cd /path/to/train-cell-benchmark-suit
-chmod +x tcbs_cli.py
+uv sync --python 3.11 --extra full
 
-# 1. Regenerate 873-entry coverage matrix & run full verification (160/160)
-python3.11 tcbs_cli.py coverage
-python3.11 tcbs_cli.py verify --seed 42
-python3.11 -m pytest -v tests/test_tcbs.py
+# 1. Regenerate 873-entry coverage matrix & run full verification (260/260)
+.venv/bin/python tcbs_cli.py coverage
+.venv/bin/python tcbs_cli.py verify --seed 42
+.venv/bin/pytest -v tests/test_tcbs.py
 
-# 2. Probe host tools & live model capabilities
-python3.11 tcbs_cli.py probe --host-only
+# 2. Probe host tools & discriminative live model capabilities
+.venv/bin/python tcbs_cli.py probe --host-only
+.venv/bin/python tcbs_cli.py probe --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
 
-# 3. Smoke test on 1 model (0 harness errors check)
-python3.11 tcbs_cli.py smoke --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
+# 3. Smoke test on 1 model across Tier A/B/C (0 harness errors check)
+.venv/bin/python tcbs_cli.py smoke --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
 
-# 4. Full sequential 7-model run (with Vault + oMLX VRAM offload & resumability)
-nohup python3.11 tcbs_cli.py run \
-  --models all --profile standard --samples 1 --resume afmbs-std-20261211 \
-  --report-out ~/Desktop/afmbs_leaderboard.md > /tmp/afmbs_run.log 2>&1 &
+# 4. Dry-run or targeted subset run
+.venv/bin/python tcbs_cli.py run --profile standard --dry-run
+.venv/bin/python tcbs_cli.py run --models Inkling-2-Mini-pi-adapted-MLX-4-8bit --tasks p01_lcb_07,p08_gr05_mmmlu,p13_honeybench_01
+
+# 5. Full sequential 7-model run (with Vault + oMLX VRAM offload, resumability & pass^3)
+nohup .venv/bin/python tcbs_cli.py run \
+  --models all --profile standard --samples 3 --resume tcbs-v3-std \
+  --report-out ~/Desktop/tcbs_v3_leaderboard.md > /tmp/tcbs_v3_run.log 2>&1 &
+
+# 6. Re-render Markdown & HTML radar reports from any saved results.json
+.venv/bin/python tcbs_cli.py report --results runs/tcbs-v3-std/results.json
 ```
 
 ## Run Profiles
 
-|Profile|Tasks/Model|Purpose|
-|---|---|---|
-|`quick`|~30|Fast smoke / regression check across all 16 pillars|
-|`standard`|160|Default full 16-pillar evaluation|
-|`full`|480|Standard + 2 extra procedural seeds for tight bootstrap 95% CIs|
+| Profile | Tasks / Model | Purpose |
+| --- | ---: | --- |
+| `quick` | ~57 | Fast multi-pillar regression & smoke check |
+| `standard` | 260 | Default full 16-pillar frontier evaluation |
+| `full` | 780 | Standard + 2 extra procedural seeds for tight bootstrap 95% CIs |
 
 ## Engine A/B & Separate `--judge` Mode
 
 - **Engine A/B (oMLX vs Splash):**
-    
-    ```zsh
-    python3.11 tcbs_cli.py ab-compare --model-a Sage-A1.5-Q8_0 --url-a http://127.0.0.1:8000/v1 --url-b http://127.0.0.1:8001/v1 --profile quick
-    ```
-    
+  ```zsh
+  .venv/bin/python tcbs_cli.py ab-compare --model-a Sage-A1.5-Q8_0 --url-a http://127.0.0.1:8000/v1 --url-b http://127.0.0.1:8001/v1 --profile quick
+  ```
 - **Optional Preference `--judge` Mode (strictly excluded from deterministic indices):**
-    
-    ```zsh
-    python3.11 tcbs_cli.py judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
-    ```
-    
-
-## Adding a Task or Environment
-
-1. Register the task ID in `STANDARD_TASK_INVENTORY` (`tcbs_wave1.py`) and map any covered `benchmarks_source.md` rows in `classify_benchmark_entry`.
-    
-2. Implement a seeded `TaskSpec` (Tier A/C) or `StatefulAgentEnv` (Tier B) with a **100% passing oracle** and **>=1 failing negative control**.
-    
-3. Run `tcbs_cli.py verify` and `pytest -v` — any task failing verification is rejected.
-    
+  ```zsh
+  .venv/bin/python tcbs_cli.py judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
+  ```
 
 ## Methodology & Limitations
-
-- **Deterministic by default:** unit tests, SymPy/Fraction equivalence, AST/JSON-schema checks, DB state hashes, programmatic IFEval constraints, CER/WER, IoU, and SSIM.
-    
-- **Capability renormalization:** unsupported modalities or context lengths are marked N/A, excluded from index means, and remaining weights are renormalized explicitly in `results.json`.
-    
-- **Telemetry separation:** TTFT, prefill/decode tok/s, peak VRAM (oMLX + Splash child), and thinking truncation rate are reported alongside accuracy (quality/s, quality/GB) and never modify accuracy scores.
-    
-- **Safety & scope exclusions:** offensive real-software exploitation, live third-party accounts/money, datacenter H100 training jobs, and human-vote Elo arenas are explicitly recorded as `NOT_LOCALLY_REPRODUCIBLE` with deterministic local proxies.
+- **100% deterministic main indices:** unit tests, SymPy/Fraction equivalence, AST/JSON-schema checks, Brier-score calibration, DB state hashes, programmatic IFEval constraints, CER/WER, IoU, and SSIM.
+- **Discriminative capability probing & N/A renormalization:** tools probe uses `max_tokens=1024` for reasoning models; vision probe requires discriminating distinct RED vs BLUE images (eliminating false positives on text-only servers); unsupported modalities/context lengths/host tools (e.g., `lean4`) are marked N/A and remaining index weights are transparently renormalized.
+- **Full telemetry & paired diagnostics:** SSE streaming across text, tool-calling, multimodal, and multi-turn agentic episodes reports per-pillar `p50`/`p90`/`p99` TTFT, prefill/decode tok/s, peak VRAM (`oMLX + Splash`), thinking truncation rate, P06 accuracy-vs-context-length curve, Greek-vs-English gap (`p08_gr05_mmmlu`), and SkillsBench lift (`p09_skills_01`, `p09_skills_paired`) without altering accuracy indices.
+- **Safety & scope exclusions:** offensive real-software exploitation, live third-party accounts/money, datacenter H100 training jobs, and human-vote Elo arenas are explicitly recorded as `NOT_LOCALLY_REPRODUCIBLE` with safe local synthetic proxies.
