@@ -1104,12 +1104,15 @@ def run_master_suite(
 
     run_dir.mkdir(parents=True, exist_ok=True)
     hw = dataclasses.asdict(detect_host_hardware())
-    client = OpenAICompatClient(base_url=base_url)
-    vram = VRAMManager(omlx_root=base_url.replace("/v1", ""))
     model_reports: List[Dict[str, Any]] = []
     traces_path = run_dir / "traces.jsonl"
 
     for m_idx, model in enumerate(models, 1):
+        # Per-model endpoint: local backends (omlx/splash) and frontier backends both resolve
+        # from models.yaml; API keys come from the environment, never hardcoded.
+        m_base, m_auth, eff_backend = w1.resolve_model_endpoint(model)
+        client = OpenAICompatClient(m_base, m_auth)
+        vram = VRAMManager(omlx_root=m_base.replace("/v1", "")) if eff_backend == "omlx" else None
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", model)
         ckpt_path = run_dir / f"{slug}.jsonl"
         done_map: Dict[str, Dict[str, Any]] = {}
@@ -1124,9 +1127,9 @@ def run_master_suite(
 
         cap: Optional[CapabilityProfile] = None
         if pending:
-            pre = vram.offload_all()
+            pre = vram.offload_all() if vram else {"clean": True, "footprint_gb": 0.0}
             print(f"  [PRE-UNLOAD] clean={pre['clean']} footprint={pre['footprint_gb']} GB", flush=True)
-            cap = probe_model_capabilities(client, model, backend_name=backend_name)
+            cap = probe_model_capabilities(client, model, backend_name=eff_backend)
             print(f"  [PROBE] ctx={cap.max_context} tools={cap.tools} vision={cap.vision} multi_img={cap.multi_image} audio={cap.audio}", flush=True)
 
             def _run_one(item: Tuple[str, Any]) -> Dict[str, Any]:
@@ -1143,7 +1146,7 @@ def run_master_suite(
                         with ckpt_path.open("a", encoding="utf-8") as cf:
                             cf.write(json.dumps(row, ensure_ascii=False) + "\n")
                         with traces_path.open("a", encoding="utf-8") as tf:
-                            tf.write(json.dumps({"model": model, "backend": backend_name, **row}, ensure_ascii=False) + "\n")
+                            tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
                         st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
                         print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
             else:
@@ -1153,18 +1156,18 @@ def run_master_suite(
                     with ckpt_path.open("a", encoding="utf-8") as cf:
                         cf.write(json.dumps(row, ensure_ascii=False) + "\n")
                     with traces_path.open("a", encoding="utf-8") as tf:
-                        tf.write(json.dumps({"model": model, "backend": backend_name, **row}, ensure_ascii=False) + "\n")
+                        tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
                     st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
                     print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
 
-            post = vram.offload_all(specific_model=model)
+            post = vram.offload_all(specific_model=model) if vram else {"clean": True, "footprint_gb": 0.0}
             print(f"  [POST-UNLOAD] clean={post['clean']} footprint={post['footprint_gb']} GB", flush=True)
 
         ordered_rows = [done_map[obj.id if kind == "single" else obj["id"]] for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) in done_map]
         summary = compute_all_indices(ordered_rows, seed=seed)
         mr: Dict[str, Any] = {
             "model": model,
-            "backend": backend_name,
+            "backend": eff_backend,
             "capabilities": dataclasses.asdict(cap) if cap else None,
             "summary": summary,
             "tasks": ordered_rows,

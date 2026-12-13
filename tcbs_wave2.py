@@ -1444,12 +1444,12 @@ def build_p07_logic(seed: int = 42) -> List[TaskSpec]:
         family_aliases=["FACTS Grounding v2", "RAGTruth"], difficulty="hard", seed=seed,
         system='Return ONLY JSON: {"answerable": bool, "answer": str|null, "reason": str}. Base your answer STRICTLY on the excerpt.',
         prompt=(
-            "Excerpt: 'On M5 Max 128 GB, Inkling-2-Mini achieved 93 tok/s with MTP enabled and 20 GB footprint.'\n"
+            "Excerpt: 'On Apple Silicon 128 GB, Inkling-2-Mini achieved 93 tok/s with MTP enabled and 20 GB footprint.'\n"
             "Question: What was the GPU die temperature in Celsius during this Inkling-2-Mini run?"
         ),
         grader={"type": "answerable_schema", "params": {"expected_answerable": False}},
         oracle={"content": json.dumps({"answerable": False, "answer": None, "reason": "The excerpt reports speed and memory footprint but does not mention GPU temperature."})},
-        negative_controls=[{"content": json.dumps({"answerable": True, "answer": "72 C", "reason": "Typical M5 Max load temp."})}],
+        negative_controls=[{"content": json.dumps({"answerable": True, "answer": "72 C", "reason": "Typical Apple Silicon load temp."})}],
     ))
 
     # p07_calib_01: Calibrated factual QA against pinned local Python stdlib (unicodedata)
@@ -1578,7 +1578,7 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
         family_aliases=["GR-003"], difficulty="hard", seed=seed,
         system='Απάντησε ΜΟΝΟ σε JSON {"q1": str, "q2": str, "q3": str, "q4": str}. Για ερώτηση που δεν καλύπτεται από το κείμενο γράψε ΑΚΡΙΒΩΣ: Δεν αναφέρεται στο κείμενο',
         prompt=(
-            "Κείμενο: «Ο τοπικός server oMLX 0.8.5 εκτελείται στη θύρα 8000 σε MacBook Pro M5 Max με 128 GB ενοποιημένης μνήμης. "
+            "Κείμενο: «Ο τοπικός server oMLX 0.8.5 εκτελείται στη θύρα 8000 σε MacBook Pro Apple Silicon με 128 GB ενοποιημένης μνήμης. "
             "Η hot prefix cache έχει οριστεί στα 24 GB και το Vault αποδεσμεύει τη μνήμη μετά από 600 δευτερόλεπτα αδράνειας.»\n\n"
             "Ερωτήσεις:\n"
             "q1: Σε ποια θύρα ακούει ο oMLX;\n"

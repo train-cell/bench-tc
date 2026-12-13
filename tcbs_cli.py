@@ -518,6 +518,21 @@ def cmd_graph(runs_dir: pathlib.Path, out: Optional[pathlib.Path]) -> int:
     return 0
 
 
+def cmd_models() -> int:
+    """List every configured model (local + frontier) with its backend and endpoint. API keys are never printed."""
+    import tcbs_ui as _u
+    rows = w1.all_models_with_backends()
+    print(_u.bold("\n  CONFIGURED MODELS (local + frontier)\n"))
+    print(f"    {'MODEL':<46} {'BACKEND':<16} {'ENDPOINT':<34} {'KEY'}")
+    for mid, backend in rows:
+        base, key, _ = w1.resolve_model_endpoint(mid)
+        key_env = (w1.MODELS_CONFIG.get("backends", {}).get(backend, {}) or {}).get("api_key_env", "")
+        key_state = ("set" if key else "unset") if key_env else ("omlx-local" if backend == "omlx" else "none")
+        print(f"    {mid:<46} {backend:<16} {base:<34} {key_env + '=' + key_state if key_env else key_state}")
+    print(_u.dim(f"\n  {len(rows)} models. Frontier keys come from the environment named by api_key_env.\n"))
+    return 0
+
+
 def cmd_ui(base_url: str, out_dir: pathlib.Path) -> int:
     """
     Full interactive benchmark UI (stdlib only, no extra deps): pick a model from the
@@ -690,6 +705,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_gr.add_argument("--runs-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
     p_gr.add_argument("--out", type=pathlib.Path, default=None)
 
+    sub.add_parser("models", help="List all configured models (local + frontier) with backend/endpoint")
+
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
@@ -775,6 +792,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_trend(args.runs_dir, args.out)
     if args.cmd == "graph":
         return cmd_graph(args.runs_dir, args.out)
+    if args.cmd == "models":
+        return cmd_models()
     if args.cmd == "ui":
         import tcbs_ui
         vd = args.vault_dir

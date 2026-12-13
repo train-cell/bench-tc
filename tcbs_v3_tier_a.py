@@ -2647,7 +2647,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         system="Identify EVERY sentence ID containing unsupported or contradicted facts. Return ONLY space-separated IDs (e.g. `S2 S5`).",
         prompt=(
             "Source Passage:\n"
-            "The M5 Max workstation ships with 128 GB of unified memory and 18 CPU cores (6 super + 12 performance) paired with 40 GPU cores. "
+            "The Apple Silicon workstation ships with 128 GB of unified memory and 18 CPU cores (6 super + 12 performance) paired with 40 GPU cores. "
             "oMLX listens on loopback port 8000 with a 24 GB SSD prefix cache, while Vault runs on port 7868. "
             "During overnight runs, models are loaded sequentially and offloaded via POST /v1/models/unload.\n\n"
             "Candidate RAG Summary:\n"

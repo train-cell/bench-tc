@@ -1510,6 +1510,38 @@ def load_omlx_api_key() -> str:
     return ""
 
 
+def _backend_cfg(name: str) -> Dict[str, Any]:
+    return (MODELS_CONFIG.get("backends") or {}).get(name) or {}
+
+
+def resolve_model_endpoint(model_id: str) -> Tuple[str, str, str]:
+    """
+    Resolve (base_url, api_key, backend) for a model id from models.yaml.
+    Supports local backends (omlx/splash) and arbitrary frontier backends:
+    a backend may declare base_url + api_key_env; a model may override base_url
+    or api_key_env. API keys are read from the environment, never hardcoded.
+    """
+    models = {m.get("id"): m for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict)}
+    m = models.get(model_id) or {}
+    backend = m.get("backend") or "omlx"
+    bc = _backend_cfg(backend)
+    base = m.get("base_url") or bc.get("base_url") or DEFAULT_OMLX_BASE_URL
+    key_env = m.get("api_key_env") or bc.get("api_key_env") or ""
+    if key_env:
+        api_key = os.environ.get(key_env, "")
+    elif backend == "omlx":
+        api_key = load_omlx_api_key()
+    else:
+        api_key = ""
+    return base, api_key, backend
+
+
+def all_models_with_backends() -> List[Tuple[str, str]]:
+    """[(model_id, backend)] for every configured model (local + frontier)."""
+    return [(m.get("id"), m.get("backend") or "omlx")
+            for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict) and m.get("id")]
+
+
 def _run_cmd_out(cmd: List[str], timeout: float = 5.0) -> str:
     try:
         return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout).strip()

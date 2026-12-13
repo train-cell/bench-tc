@@ -1,4 +1,4 @@
-# AFMBS v3 / Train Cell Benchmark Suit — Backends & Local Model Roster (Apple M5 Max 128 GB)
+# AFMBS v3 / Train Cell Benchmark Suit — Backends & Model Roster (Apple Silicon local + frontier)
 backends:
   omlx:
     base_url: "http://127.0.0.1:8000/v1"
@@ -8,6 +8,16 @@ backends:
   splash:
     base_url: "http://127.0.0.1:8001/v1"
     auth_source: "none"
+    vram_offload: false
+  # Frontier (remote, OpenAI-compatible) backends. API keys come from the environment
+  # named by api_key_env — never hardcoded. Add as many as you like.
+  frontier_openai:
+    base_url: "https://api.openai.com/v1"
+    api_key_env: "OPENAI_API_KEY"
+    vram_offload: false
+  frontier_custom:
+    base_url: "http://127.0.0.1:9000/v1"   # any OpenAI-compatible endpoint (vLLM, LM Studio, proxy…)
+    api_key_env: "FRONTIER_API_KEY"
     vram_offload: false
 
 # Sequential roster ordered from lighter to heavier footprint (clean VRAM offload between models)
@@ -53,3 +63,15 @@ models:
     native_context: 262144
     recommended_temperature: 0.2
     notes: "MLX Q8 MoE + MTP + TurboQuant"
+
+  # Frontier (remote) models — run alongside local ones. Require the backend's api_key_env.
+  - id: "gpt-5.2"
+    backend: "frontier_openai"
+    native_context: 400000
+    recommended_temperature: 0.2
+    notes: "Frontier OpenAI-compatible; needs OPENAI_API_KEY"
+  - id: "frontier-custom-1"
+    backend: "frontier_custom"
+    native_context: 131072
+    recommended_temperature: 0.2
+    notes: "Any OpenAI-compatible endpoint; needs FRONTIER_API_KEY"

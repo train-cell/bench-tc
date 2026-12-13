@@ -204,7 +204,7 @@ def test_v3_scoring_telemetry_lc_curve_paired_deltas_and_report(tmp_path: pathli
 
     # Test `tcbs_cli.py report` re-rendering from results.json
     res_file = tmp_path / "results.json"
-    res_file.write_text(json.dumps({"run_id": "test-v3", "version": w1.AFMBS_VERSION, "hardware": {"chip": "M5 Max", "ram_gb": 128}, "models": [{"model": "demo-model", "backend": "omlx", "summary": summ, "tasks": rows}]}))
+    res_file.write_text(json.dumps({"run_id": "test-v3", "version": w1.AFMBS_VERSION, "hardware": {"chip": "Apple Silicon", "ram_gb": 128}, "models": [{"model": "demo-model", "backend": "omlx", "summary": summ, "tasks": rows}]}))
     assert tcbs_cli.main(["report", "--results", str(res_file), "--out-dir", str(tmp_path)]) == 0
     assert (tmp_path / "leaderboard.md").exists() and (tmp_path / "report.html").exists()
     assert "Long-Context Scaling Curve" in (tmp_path / "leaderboard.md").read_text()

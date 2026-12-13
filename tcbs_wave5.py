@@ -518,7 +518,7 @@ def build_p12_specs(seed: int = 42) -> List[Dict[str, Any]]:
     specs.append({
         "id": "p12_deck_01", "pillar": "p12", "title": "DECK-Bench: 3-Slide PPTX Deliverable",
         "caps": ["tools"], "env_factory": lambda: WorkspaceEnv(setup_deck, grade_deck),
-        "oracle_steps": [("run_cmd", {"argv": ["python3", "-c", "import pathlib; from pptx_helper import write_minimal_pptx; write_minimal_pptx(pathlib.Path('deck.pptx'), [('Q4 AI Stack Review',['M5 Max 128 GB']),('Speed Gains',['Inkling +41%','Sofos 101.2 tok/s']),('Next Steps',['24 GB hot cache'])])"]})],
+        "oracle_steps": [("run_cmd", {"argv": ["python3", "-c", "import pathlib; from pptx_helper import write_minimal_pptx; write_minimal_pptx(pathlib.Path('deck.pptx'), [('Q4 AI Stack Review',['Apple Silicon 128 GB']),('Speed Gains',['Inkling +41%','Sofos 101.2 tok/s']),('Next Steps',['24 GB hot cache'])])"]})],
         "oracle_final": "Built 3-slide deck.pptx.", "neg_steps": [], "neg_final": "Done.",
     })
 
