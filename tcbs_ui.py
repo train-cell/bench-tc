@@ -118,6 +118,8 @@ HELP_TEXT = """\
 
   @G@graph@/G@      Per-model performance graph: colored index bars + HTML chart.
 
+  @G@models@/G@     List all configured models (local + frontier) with backend/endpoint.
+
   @G@docs@/G@       Browse every benchmark Markdown document (colored pager).
 
   @G@vault save@/G@ Save latest run results into the Vault (benchmarks/tcbs/).
@@ -383,6 +385,9 @@ def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]
         elif low.startswith("graph"):
             import tcbs_cli
             tcbs_cli.cmd_graph(out_dir, None)
+        elif low.startswith("model"):
+            import tcbs_cli
+            tcbs_cli.cmd_models()
         elif low.startswith("doc"):
             _act_docs()
         elif low.startswith("vault save"):

@@ -1,5 +1,8 @@
 # Train Cell Benchmark Suit (AFMBS / TCBS v3.0.0)
 
+> **New here?** Start with [GETTING_STARTED.md](GETTING_STARTED.md) — install, the `bench-tc`
+> UI, running local + frontier models, Vault integration, and troubleshooting.
+
 A local, reproducible, contamination-resistant frontier benchmark harness for Apple Silicon LLMs served via **oMLX** (`http://127.0.0.1:8000/v1`) and optional **Splash** (`http://127.0.0.1:8001/v1`).
 
 Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System) methodology: **16 pillars**, **267 self-verified deterministic tasks**, an **873-entry coverage matrix**, thinking-safe capability probing, full SSE streamed telemetry (including tool calls & agentic turns), paired diagnostic controls, and Engine A/B benchmarking.
