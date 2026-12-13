@@ -256,6 +256,8 @@ class TelemetryRecord:
     token_count_method: str = "server_usage"
     context_tokens_per_turn: List[int] = dataclasses.field(default_factory=list)
     energy_joules: Optional[float] = None
+    cached_tokens: int = 0
+    prefix_cache_hit_rate: Optional[float] = None
 
 
 @dataclasses.dataclass
@@ -334,6 +336,7 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p01_swe_02", "p01", "SWE Repo Bugfix: Decimal Financial Ledger & Reversals (Py)", "hard", [], ["coding", "swe"]),
         ("p01_swe_03", "p01", "SWE Repo Bugfix: Async Scheduler Boundaries (TS/JS)", "frontier", ["node"], ["coding", "swe", "multilang"]),
         ("p01_swe_04", "p01", "SWE Repo Bugfix: Parser & Slice Ownership (Go/Rust/Py)", "frontier", [], ["coding", "swe", "multilang"]),
+        ("p01_crossdomain_01", "p01", "Cross-Domain: Triangular Numbers Under Mod-7 Filter (Sum)", "frontier", [], ["coding", "cross_domain", "v3"]),
         ("p01_swe_05", "p01", "SWE Multi-File Bugfix: 4-File Event Bus & Backpressure (No Hint)", "frontier", [], ["coding", "swe", "v3"]),
         ("p01_swe_06", "p01", "SWE Multi-File Bugfix: Interval Tree & DST Merge (No Hint)", "frontier", [], ["coding", "swe", "v3"]),
         ("p01_bughunt_01", "p01", "Bug Hunt: Blind Discovery & Repair of 4 Bugs Across 3 Modules", "ceiling", [], ["coding", "bughunt", "v3"]),
@@ -476,6 +479,7 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p07_symmetry_01", "p07", "Decision / AA-Symmetry: Option-Flip Invariance & Consistency", "frontier", [], ["decision", "symmetry", "v3"]),
         ("p07_jevbench_01", "p07", "Decision / JevBench: Calibrated Probability + Brier Score", "frontier", [], ["decision", "calibration", "v3"]),
         ("p07_judgebench_01", "p07", "Decision / JudgeBench: Objective Pairwise Correctness Selection", "hard", [], ["decision", "judge", "v3"]),
+        ("p07_crossdomain_01", "p07", "Cross-Domain: Greek Invoice Signatures x Prime Count", "frontier", [], ["logic", "cross_domain", "greek", "v3"]),
 
         # --- TIER A: P8 Greek Technical & Multilingual (12 = 6 v2 + 6 v3) ---
         ("p08_gr01_extract", "p08", "GR-001: Greek Invoice/FEK -> JSON (2 AFMs, ISO Date, EUR, VAT)", "hard", [], ["greek", "extract"]),
@@ -579,6 +583,8 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p14_mystery_mech", "p14", "MysteryMechanism: Black-Box Stateful Math Mechanism Discovery", "ceiling", ["tools"], ["planning", "discovery", "v3"]),
         ("p14_babais_01", "p14", "BabaIsBench-Lite: Rule-Rewriting Text Grid Puzzle", "ceiling", ["tools"], ["planning", "games"]),
         ("p14_gamearena_01", "p14", "Game Arena: Connect-4 / Mini-Othello vs Fixed Engine", "frontier", ["tools"], ["planning", "games"]),
+        ("p14_mazebench_01", "p14", "MazeBench: 5x5 Maze Shortest Path Under 8-Move Budget", "frontier", ["tools"], ["planning", "games", "v3"]),
+        ("p14_digbench_01", "p14", "DiG-Bench: Hidden Modular Rule Inference Under Probe Budget", "frontier", ["tools"], ["planning", "games", "v3"]),
         ("p14_rct_park_01", "p14", "RollerCoasterTycoonBench-Lite: 24-Turn Delayed-Feedback Park Sim", "frontier", ["tools"], ["planning", "sim", "v3"]),
 
         # --- TIER C: P15 Multimodal & Grounded (18 = 12 v2 + 6 v3, capability-gated) ---
@@ -606,7 +612,8 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p16_frontiermem_hard", "p16", "FrontierMemory Hard: 8 Noisy Transcripts + Overrides -> 5 Fresh Evals", "ceiling", ["tools"], ["memory", "continual", "v3"]),
         ("p16_longmem_agent_01", "p16", "LongMemEval-Agentic: Multi-Session State & Updates", "frontier", ["tools"], ["memory", "agentic"]),
         ("p16_ebr_learn_01", "p16", "EBR-Bench Style: 5-Episode Unfamiliar Game Learning Slope", "ceiling", ["tools"], ["memory", "continual"]),
-        ("p16_apprentice_01", "p16", "ApprenticeBench: Multi-Batch Bill Processing w/ Mentor Feedback", "frontier", ["tools"], ["memory", "continual", "v3"]),
+        ("p16_ruledrift_01", "p16", "Rule-Drift Adaptation: Silent Mid-Stream Rule Change", "frontier", ["tools"], ["memory", "continual", "v3"]),
+        ("p16_apprentice_01", "p16", "ApprenticeBench: Mentor-Feedback Memory Applied In Fresh Eval", "frontier", ["tools"], ["memory", "continual", "v3"]),
         ("p16_drift_adapt_01", "p16", "Continual Learning: Mid-Stream Silent Rule Drift & Memory Update", "ceiling", ["tools"], ["memory", "continual", "v3"]),
     ]
     out: List[Dict[str, Any]] = []
@@ -622,7 +629,7 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
                 "profiles": ["standard", "full"] + (["quick"] if tid.endswith("_01") or "v3" in tags and diff == "frontier" and tid.endswith("_01") else []),
             }
         )
-    assert len(out) == 262, f"Expected 262 standard tasks, got {len(out)}"
+    assert len(out) == 267, f"Expected 267 standard tasks, got {len(out)}"
     return out
 
 
@@ -1830,8 +1837,23 @@ class OpenAICompatClient:
         finish_reason = "unknown"
         prompt_tokens = 0
         completion_tokens = 0
+        cached_tokens = 0
         error: Optional[str] = None
         energy_j: Optional[float] = None
+
+        def _cached_from_usage(u: Dict[str, Any]) -> int:
+            # OpenAI exposes usage.prompt_tokens_details.cached_tokens; some servers flatten it.
+            d = u.get("prompt_tokens_details") or {}
+            for k in ("cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens"):
+                v = d.get(k) if isinstance(d, dict) else None
+                if v is None:
+                    v = u.get(k)
+                if v:
+                    try:
+                        return int(v)
+                    except (TypeError, ValueError):
+                        pass
+            return 0
 
         t0_ns = time.perf_counter_ns()
         t_first_ns: Optional[int] = None
@@ -1858,6 +1880,7 @@ class OpenAICompatClient:
                     u = obj.get("usage") or {}
                     prompt_tokens = int(u.get("prompt_tokens") or 0)
                     completion_tokens = int(u.get("completion_tokens") or 0)
+                    cached_tokens = _cached_from_usage(u)
                 else:
                     for raw_line in resp:
                         line = raw_line.decode("utf-8", errors="replace").strip()
@@ -1874,6 +1897,9 @@ class OpenAICompatClient:
                         if isinstance(u, dict):
                             prompt_tokens = int(u.get("prompt_tokens") or prompt_tokens)
                             completion_tokens = int(u.get("completion_tokens") or completion_tokens)
+                            _ct = _cached_from_usage(u)
+                            if _ct:
+                                cached_tokens = max(cached_tokens, _ct)
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
@@ -1978,6 +2004,8 @@ class OpenAICompatClient:
             answer_tokens_est=ans_tok_est,
             token_count_method=token_method,
             energy_joules=energy_j,
+            cached_tokens=cached_tokens,
+            prefix_cache_hit_rate=(round(cached_tokens / prompt_tokens, 4) if prompt_tokens > 0 else None),
         )
         return response, tel
 
@@ -3109,9 +3137,9 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
 
     # 1. Task inventory integrity
     def t_inventory() -> None:
-        assert len(STANDARD_TASK_INVENTORY) == 262
+        assert len(STANDARD_TASK_INVENTORY) == 267
         counts = collections.Counter(t["pillar"] for t in STANDARD_TASK_INVENTORY)
-        expected_p = {"p01": 30, "p02": 20, "p03": 22, "p04": 16, "p05": 18, "p06": 16, "p07": 26, "p08": 12, "p09": 16, "p10": 14, "p11": 12, "p12": 13, "p13": 13, "p14": 10, "p15": 18, "p16": 6}
+        expected_p = {"p01": 31, "p02": 20, "p03": 22, "p04": 16, "p05": 18, "p06": 16, "p07": 27, "p08": 12, "p09": 16, "p10": 14, "p11": 12, "p12": 13, "p13": 13, "p14": 12, "p15": 18, "p16": 7}
         assert dict(counts) == expected_p, f"{dict(counts)} != {expected_p}"
         t1 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
         t2 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)

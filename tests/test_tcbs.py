@@ -54,7 +54,7 @@ def test_coverage_matrix_873_complete(tmp_path: pathlib.Path) -> None:
 
 
 def test_all_260_oracles_and_negative_controls() -> None:
-    assert len(w1.STANDARD_TASK_INVENTORY) == 262
+    assert len(w1.STANDARD_TASK_INVENTORY) == 267
     assert w6.verify_all(None, seed=42) == 0
 
 
@@ -181,7 +181,7 @@ def test_v3_scoring_telemetry_lc_curve_paired_deltas_and_report(tmp_path: pathli
     cfg_def = w1.load_yaml_config(ROOT / "config" / "default.yaml")
     cfg_prof = w1.load_yaml_config(ROOT / "config" / "profiles.yaml")
     assert cfg_def.get("version") == "3.0.0"
-    assert sum(cfg_prof["profiles"]["standard"]["pillar_counts"].values()) == 262
+    assert sum(cfg_prof["profiles"]["standard"]["pillar_counts"].values()) == 267
 
     # Text-only model (P15 = None) + LC curve + paired deltas + per-pillar telemetry
     rows = [

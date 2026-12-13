@@ -16,6 +16,7 @@ Unifies tcbs_wave1.py .. tcbs_wave6.py under a single entrypoint and adds:
 from __future__ import annotations
 
 import argparse
+import collections
 import dataclasses
 import datetime
 import json
@@ -223,6 +224,8 @@ def run_judge_suite(
     for model in candidate_models:
         scores = []
         per_task = []
+        abs_diffs: List[float] = []
+        exact_matches = 0
         for t in PREFERENCE_JUDGE_TASKS:
             ans = collected[model][t["id"]]
             j_prompt = (
@@ -241,10 +244,31 @@ def run_judge_suite(
             )
             obj = w2._parse_json_lenient(j_resp.get("content", "")) or {}
             sc = max(0.0, min(10.0, float(obj.get("score", 0.0))))
+            # Judge-reliability calibration: re-grade independently and measure agreement.
+            j_resp2, _ = client.chat(
+                model=judge_model,
+                messages=[{"role": "user", "content": j_prompt}],
+                max_tokens=1024,
+                temperature=0.0,
+                stream=False,
+            )
+            obj2 = w2._parse_json_lenient(j_resp2.get("content", "")) or {}
+            sc2 = max(0.0, min(10.0, float(obj2.get("score", 0.0))))
+            abs_diffs.append(abs(sc - sc2))
+            if abs(sc - sc2) < 1e-6:
+                exact_matches += 1
             scores.append(sc)
-            per_task.append({"task_id": t["id"], "family": t["family"], "score_10": sc, "justification": str(obj.get("justification", ""))[:220]})
+            per_task.append({"task_id": t["id"], "family": t["family"], "score_10": sc,
+                             "score_10_regrade": sc2, "justification": str(obj.get("justification", ""))[:220]})
         mean_100 = round(10.0 * sum(scores) / max(len(scores), 1), 2)
-        judge_results.append({"model": model, "judge_model": judge_model, "preference_score_100": mean_100, "tasks": per_task})
+        n_gr = len(PREFERENCE_JUDGE_TASKS)
+        judge_reliability = {
+            "mean_abs_diff_10": round(sum(abs_diffs) / max(len(abs_diffs), 1), 3),
+            "exact_agreement_pct": round(100.0 * exact_matches / max(n_gr, 1), 1),
+            "n_grades_per_task": 2,
+        }
+        judge_results.append({"model": model, "judge_model": judge_model, "preference_score_100": mean_100,
+                              "judge_reliability": judge_reliability, "tasks": per_task})
     vram.offload_all(specific_model=judge_model)
 
     judge_results.sort(key=lambda x: -x["preference_score_100"])
@@ -261,17 +285,240 @@ def run_judge_suite(
         "",
         f"> **Methodology Note:** Scored by fixed local judge `{judge_model}`. Excluded from all deterministic AFMBS indices.",
         "",
-        "| Rank | Model | Preference Score (0–100) | EQ-Bench | Design Arena | GDPval Memo |",
-        "| ---: | --- | ---: | ---: | ---: | ---: |",
+        "| Rank | Model | Preference Score (0–100) | Judge reliability (exact agree %) | EQ-Bench | Design Arena | GDPval Memo |",
+        "| ---: | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for i, r in enumerate(judge_results, 1):
         tmap = {x["task_id"]: x["score_10"] for x in r["tasks"]}
+        rel = (r.get("judge_reliability") or {}).get("exact_agreement_pct")
         md.append(
             f"| {i} | `{r['model']}` | **{r['preference_score_100']:.1f}** | "
+            f"{rel if rel is not None else '—'}% | "
             f"{tmap.get('judge_eqbench_01', 0):.1f}/10 | {tmap.get('judge_design_arena_01', 0):.1f}/10 | {tmap.get('judge_gdpval_brief_01', 0):.1f}/10 |"
         )
     (out_dir / "judge_report.md").write_text("\n".join(md) + "\n", encoding="utf-8")
     print(f"Separate judge report written to: {out_dir / 'judge_report.md'}")
+    return 0
+
+
+# =============================================================================
+# DIFFICULTY CALIBRATION, RUN-TREND HISTORY & INTERACTIVE BENCHMARK UI
+# =============================================================================
+
+
+def _load_model_roster() -> List[str]:
+    """Read the configured local model roster (ids) from config/models.yaml."""
+    try:
+        cfg = w1.load_yaml_config(str(ROOT_DIR / "config" / "models.yaml"))
+        return [str(m.get("id")) for m in (cfg.get("models") or []) if m.get("id")]
+    except Exception:
+        return list(DEFAULT_MODELS_ORDERED)
+
+
+def _base_task_id(tid: str) -> str:
+    return re.sub(r"_s\d+$", "", tid)
+
+
+def cmd_calibrate(
+    model: str,
+    profile: str,
+    samples: int,
+    base_url: str,
+    out_dir: pathlib.Path,
+    low: float,
+    high: float,
+    from_results: Optional[pathlib.Path],
+) -> int:
+    """
+    Difficulty calibration: measure empirical per-task pass rate for one model and
+    flag tasks outside the [low, high] frontier window (default 0.20-0.70).
+    Either runs the live suite (--model) or analyses an existing results.json
+    (--from-results), so calibration is reproducible offline.
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if from_results:
+        res_obj = json.loads(from_results.read_text(encoding="utf-8"))
+        run_id = res_obj.get("run_id", from_results.parent.name)
+        mr = res_obj["models"][0]
+    else:
+        run_id = f"cal_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
+        run_dir = out_dir / run_id
+        w6.run_master_suite(
+            models=[model], pillars=list(w6.ALL_16_PILLARS), profile=profile,
+            samples=samples, seed=42, temperature=0.2, base_url=base_url,
+            backend_name="omlx", run_dir=run_dir, desktop_report=None,
+        )
+        res_obj = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+        mr = res_obj["models"][0]
+
+    # Aggregate empirical pass rate per base task id (averaging across seed variants)
+    agg: Dict[str, Dict[str, Any]] = {}
+    for r in mr.get("tasks", []):
+        if r.get("pass_at_1") is None:
+            continue
+        b = _base_task_id(r["task_id"])
+        d = agg.setdefault(b, {"pillar": r["pillar"], "rates": []})
+        d["rates"].append(float(r["pass_at_1"]))
+    rows = []
+    for b, d in sorted(agg.items()):
+        rate = sum(d["rates"]) / len(d["rates"])
+        flag = "too_easy" if rate > high else ("too_hard" if rate < low else "ok")
+        rows.append({"task_id": b, "pillar": d["pillar"], "pass_rate": round(rate, 3),
+                     "n": len(d["rates"]), "flag": flag})
+    too_easy = [r for r in rows if r["flag"] == "too_easy"]
+    too_hard = [r for r in rows if r["flag"] == "too_hard"]
+    payload = {
+        "run_id": run_id, "model": model, "profile": profile, "samples": samples,
+        "target_window": [low, high], "n_tasks": len(rows),
+        "n_too_easy": len(too_easy), "n_too_hard": len(too_hard),
+        "tasks": rows,
+    }
+    (out_dir / "calibration.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    md = [
+        "# AFMBS Difficulty Calibration Report",
+        "",
+        f"> Model `{model}` · profile `{profile}` · samples {samples} · target window [{low:.0%}, {high:.0%}].",
+        f"> {len(rows)} scored tasks · {len(too_easy)} too easy (> {high:.0%}) · {len(too_hard)} too hard (< {low:.0%}).",
+        "",
+        "| Task | Pillar | Pass rate | n | Flag |",
+        "| --- | --- | ---: | ---: | --- |",
+    ]
+    for r in rows:
+        md.append(f"| `{r['task_id']}` | {r['pillar']} | {r['pass_rate']:.0%} | {r['n']} | {r['flag']} |")
+    (out_dir / "calibration.md").write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"[CALIBRATE] {len(rows)} tasks · too_easy={len(too_easy)} too_hard={len(too_hard)}")
+    print(f"[CALIBRATE] wrote {out_dir / 'calibration.md'} and calibration.json")
+    return 0
+
+
+def cmd_trend(runs_dir: pathlib.Path, out_file: Optional[pathlib.Path]) -> int:
+    """
+    Leaderboard history: scan runs/**/results.json, build per-model index time series
+    (Composite / Intelligence / Agentic) and render trends.md with ASCII sparklines.
+    """
+    results_files = sorted(runs_dir.rglob("results.json"))
+    series: Dict[str, List[Dict[str, Any]]] = collections.defaultdict(list)
+    for f in results_files:
+        try:
+            obj = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        ts = f.stat().st_mtime
+        for mr in obj.get("models", []):
+            idx = (mr.get("summary") or {}).get("indices") or {}
+            if idx.get("composite") is None:
+                continue
+            series[mr["model"]].append({
+                "run_id": obj.get("run_id", f.parent.name), "ts": ts,
+                "composite": idx.get("composite"), "intelligence": idx.get("intelligence"),
+                "agentic": idx.get("agentic"),
+            })
+    for m in series:
+        series[m].sort(key=lambda x: x["ts"])
+
+    def spark(vals: List[float]) -> str:
+        if not vals:
+            return ""
+        bars = "▁▂▃▄▅▆▇█"
+        lo, hi = min(vals), max(vals)
+        rng = (hi - lo) or 1.0
+        return "".join(bars[int((v - lo) / rng * (len(bars) - 1))] for v in vals)
+
+    out_file = out_file or (runs_dir / "trends.md")
+    md = ["# AFMBS Leaderboard Trends", "",
+          f"> {len(results_files)} results.json scanned · {len(series)} models with history.", ""]
+    md.append("| Model | Runs | Composite (latest) | Composite trend | Intelligence | Agentic |")
+    md.append("| --- | ---: | ---: | --- | ---: | ---: |")
+    for m in sorted(series, key=lambda x: -(series[x][-1]["composite"] or 0)):
+        s = series[m]
+        comp = [x["composite"] for x in s if x["composite"] is not None]
+        intel = [x["intelligence"] for x in s if x["intelligence"] is not None]
+        agent = [x["agentic"] for x in s if x["agentic"] is not None]
+        md.append(
+            f"| `{m}` | {len(s)} | {s[-1]['composite']} | `{spark(comp)}` | "
+            f"{intel[-1] if intel else '—'} | {agent[-1] if agent else '—'} |"
+        )
+    out_file.write_text("\n".join(md) + "\n", encoding="utf-8")
+    print(f"[TREND] {len(series)} models, {len(results_files)} runs -> {out_file}")
+    return 0
+
+
+def _fmt_index(v: Optional[float]) -> str:
+    return f"{v:.2f}" if isinstance(v, (int, float)) else "—"
+
+
+def cmd_ui(base_url: str, out_dir: pathlib.Path) -> int:
+    """
+    Full interactive benchmark UI (stdlib only, no extra deps): pick a model from the
+    configured roster, pick a profile, run the suite, then display the complete scoring
+    (5 indices, per-pillar scores with 95% CIs, telemetry, worst tasks). Loops until quit.
+    """
+    roster = _load_model_roster()
+    print("=" * 68)
+    print(f"  AFMBS / TCBS v{w1.AFMBS_VERSION} — Interactive Benchmark UI")
+    print(f"  Backend: {base_url}")
+    print("=" * 68)
+    while True:
+        print("\nModels:")
+        for i, m in enumerate(roster, 1):
+            print(f"  [{i}] {m}")
+        print("  [q] quit")
+        choice = input("Select model # (or q): ").strip()
+        if choice.lower() in ("q", "quit", ""):
+            break
+        if not choice.isdigit() or not (1 <= int(choice) <= len(roster)):
+            print("  invalid selection"); continue
+        model = roster[int(choice) - 1]
+        prof = input("Profile [quick/standard/full] (standard): ").strip() or "standard"
+        if prof not in ("quick", "standard", "full"):
+            prof = "standard"
+        samp = input("Samples per task [1]: ").strip() or "1"
+        try:
+            samples = max(1, int(samp))
+        except ValueError:
+            samples = 1
+        run_id = f"ui_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
+        run_dir = out_dir / run_id
+        print(f"\n>>> Running {model} · profile={prof} · samples={samples} ...\n", flush=True)
+        rc = w6.run_master_suite(
+            models=[model], pillars=list(w6.ALL_16_PILLARS), profile=prof,
+            samples=samples, seed=42, temperature=0.2, base_url=base_url,
+            backend_name="omlx", run_dir=run_dir, desktop_report=None,
+        )
+        if rc != 0:
+            print("  run failed"); continue
+        res_obj = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+        mr = res_obj["models"][0]
+        summ = mr.get("summary") or w6.compute_all_indices(mr.get("tasks", []))
+        idx = summ["indices"]
+        print("\n" + "=" * 68)
+        print(f"  RESULTS — {model}")
+        print("=" * 68)
+        print(f"  Composite Index   : {_fmt_index(idx.get('composite'))}")
+        print(f"  Intelligence Index: {_fmt_index(idx.get('intelligence'))}")
+        print(f"  Agentic Index     : {_fmt_index(idx.get('agentic'))}")
+        print(f"  Coding Index      : {_fmt_index(idx.get('coding'))}")
+        print(f"  Multimodal Index  : {_fmt_index(idx.get('multimodal'))}")
+        print(f"  pass^k headline   : {_fmt_index(idx.get('pass_pow_k'))}")
+        print(f"  Scored tasks      : {summ.get('scored_tasks')}  skipped: {summ.get('skipped_tasks')}")
+        print("\n  Per-pillar scores (95% CI):")
+        ps = summ.get("pillar_scores") or {}
+        cis = summ.get("pillar_cis_95") or {}
+        for pid in w6.ALL_16_PILLARS:
+            v = ps.get(pid)
+            ci = cis.get(pid)
+            ci_s = f"[{ci[0]:.1f},{ci[1]:.1f}]" if ci else ""
+            print(f"    {pid}: {_fmt_index(v)} {ci_s}")
+        tel = summ.get("telemetry") or {}
+        print("\n  Telemetry: TTFT p50 {}s · decode p50 {} tok/s · peak VRAM {} GB · cache-hit p50 {}".format(
+            tel.get("ttft_p50_s"), tel.get("decode_tps_p50"), tel.get("peak_vram_gb"),
+            tel.get("prefix_cache_hit_rate_p50")))
+        worst = sorted([t for t in mr.get("tasks", []) if t.get("pass_at_1") == 0.0],
+                       key=lambda t: t["task_id"])[:8]
+        if worst:
+            print("\n  Sample failures: " + ", ".join(f"`{t['task_id']}`" for t in worst))
+        print(f"\n  Report: {run_dir / 'report.html'}")
     return 0
 
 
@@ -281,7 +528,7 @@ def run_judge_suite(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{w1.AFMBS_VERSION} Unified CLI (All 16 Pillars · 260 Tasks · 873 Coverage)")
+    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{w1.AFMBS_VERSION} Unified CLI (All 16 Pillars · 267 Tasks · 873 Coverage)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # Delegated Wave 1 & Wave 6 subcommands
@@ -289,7 +536,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_cov.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
     p_cov.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR)
 
-    sub.add_parser("list", help="List 16-pillar 260-task standard inventory")
+    sub.add_parser("list", help="List 16-pillar 267-task standard inventory")
 
     p_prb = sub.add_parser("probe", help="Detect host hardware/tools & optional live model capabilities")
     p_prb.add_argument("--host-only", action="store_true")
@@ -300,7 +547,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_st.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
     p_st.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR)
 
-    p_va = sub.add_parser("verify", help="Verify ALL 260 tasks (oracles=100%, negative controls=0%) + 873 coverage")
+    p_va = sub.add_parser("verify", help="Verify ALL 267 tasks (oracles=100%%, negative controls=0%%) + 873 coverage")
     p_va.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
     p_va.add_argument("--seed", type=int, default=42)
 
@@ -354,6 +601,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_jd.add_argument("--judge-model", default="DaisyRose-27B-MLX-6bit")
     p_jd.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_jd.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "judge_pref")
+
+    p_cal = sub.add_parser("calibrate", help="Difficulty calibration: per-task pass rate vs frontier window (20-70%%)")
+    p_cal.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
+    p_cal.add_argument("--profile", choices=["quick", "standard", "full"], default="quick")
+    p_cal.add_argument("--samples", type=int, default=1)
+    p_cal.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
+    p_cal.add_argument("--low", type=float, default=0.20)
+    p_cal.add_argument("--high", type=float, default=0.70)
+    p_cal.add_argument("--from-results", type=pathlib.Path, default=None, help="Analyse an existing results.json instead of running live")
+    p_cal.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "calibration")
+
+    p_tr = sub.add_parser("trend", help="Leaderboard history: per-model index time series across all saved runs")
+    p_tr.add_argument("--runs-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
+    p_tr.add_argument("--out", type=pathlib.Path, default=None)
+
+    p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
+    p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
+    p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
 
     args = p.parse_args(argv)
 
@@ -425,6 +690,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "judge-run":
         models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
         return run_judge_suite(models, args.judge_model, args.base_url, args.out_dir)
+    if args.cmd == "calibrate":
+        return cmd_calibrate(
+            model=args.model, profile=args.profile, samples=args.samples,
+            base_url=args.base_url, out_dir=args.out_dir, low=args.low, high=args.high,
+            from_results=args.from_results,
+        )
+    if args.cmd == "trend":
+        return cmd_trend(args.runs_dir, args.out)
+    if args.cmd == "ui":
+        return cmd_ui(args.base_url, args.out_dir)
     return 0
 
 

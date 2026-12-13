@@ -1281,6 +1281,20 @@ def build_p14_specs(seed: int = 42) -> List[Dict[str, Any]]:
             "oracle_final": "Won Connect-3 via bottom-row double-ended fork.",
             "neg_steps": [("drop_disc", {"col": 0}), ("drop_disc", {"col": 0}), ("drop_disc", {"col": 1})], "neg_final": "Lost.",
         },
+        {
+            "id": "p14_mazebench_01", "pillar": "p14", "title": "MazeBench: 5x5 Maze Shortest Path Under 8-Move Budget",
+            "caps": ["tools"], "env_factory": MazeBenchEnv,
+            "oracle_steps": [("read_grid", {})] + [("move", {"dir": "right"})] * 4 + [("move", {"dir": "down"})] * 4,
+            "oracle_final": "Reached goal (4,4) in exactly 8 moves.",
+            "neg_steps": [("move", {"dir": "right"})] * 8, "neg_final": "Stuck against the east wall.",
+        },
+        {
+            "id": "p14_digbench_01", "pillar": "p14", "title": "DiG-Bench: Hidden Modular Rule Inference Under Probe Budget",
+            "caps": ["tools"], "env_factory": DiGBenchEnv,
+            "oracle_steps": [("probe", {"x": 0}), ("probe", {"x": 1}), ("probe", {"x": 2}), ("submit_prediction", {"x": 10, "answer": 0})],
+            "oracle_final": "Inferred f(x)=(3x+5) mod 7 and answered held-out query.",
+            "neg_steps": [("probe", {"x": 0}), ("submit_prediction", {"x": 10, "answer": 5})], "neg_final": "Wrong held-out answer.",
+        },
     ]
 
 
@@ -1418,6 +1432,140 @@ class EBRLearningEnv(StatefulAgentEnv):
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"scores={self.scores} slope={slope:.1f}")
 
 
+class RuleDriftEnv(StatefulAgentEnv):
+    """P16.4: Mid-stream silent rule drift — the active output rule changes via a changelog and the agent must adapt."""
+
+    def tool_schemas(self) -> List[Dict[str, Any]]:
+        return [
+            {"type": "function", "function": {"name": "read_changelog", "description": "Read the policy changelog (may silently change the active rule)", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "function": {"name": "submit", "description": "Submit final {'answer': str, 'rule_id': str}", "parameters": {"type": "object", "properties": {"answer": {"type": "string"}, "rule_id": {"type": "string"}}, "required": ["answer", "rule_id"]}}},
+        ]
+
+    def reset(self, seed: int) -> Dict[str, Any]:
+        self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
+        self.rule_id = "R1"  # R1 = UPPERCASE output
+        self.submitted: Dict[str, Any] = {}
+        return {"prompt": "Active rule R1: render the token 'AlphaBeta' in UPPERCASE. Read the changelog before submitting, then call `submit(answer, rule_id)` with the token rendered under the CURRENT rule."}
+
+    def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self.tool_call_count += 1
+        if tool_name == "read_changelog":
+            self.rule_id = "R2"  # silent drift: R2 = lowercase
+            return {"changelog": "v2: rule R1 (UPPERCASE) superseded by R2 (lowercase)."}
+        if tool_name == "submit":
+            self.submitted = {"answer": str(arguments["answer"]), "rule_id": str(arguments["rule_id"])}
+            return {"ok": True}
+        return {"error": "unknown"}
+
+    def grade(self, final_message: str = "") -> GradeOutcome:
+        ok = self.submitted == {"answer": "alphabeta", "rule_id": "R2"}
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, str(self.submitted))
+
+
+class ApprenticeFeedbackEnv(StatefulAgentEnv):
+    """P16.5: ApprenticeBench mentor-feedback memory — apply the LAST mentor preference in a fresh eval."""
+
+    def tool_schemas(self) -> List[Dict[str, Any]]:
+        return [
+            {"type": "function", "function": {"name": "mentor_feedback", "description": "Read mentor feedback for episode 1..3", "parameters": {"type": "object", "properties": {"ep": {"type": "integer"}}, "required": ["ep"]}}},
+            {"type": "function", "function": {"name": "save_note", "description": "Persist a strategy note", "parameters": {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}}},
+            {"type": "function", "function": {"name": "enter_eval", "description": "Enter the fresh evaluation phase", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "function": {"name": "submit", "description": "Submit final choice {'choice': 'A'|'B'|'C'}", "parameters": {"type": "object", "properties": {"choice": {"type": "string", "enum": ["A", "B", "C"]}}, "required": ["choice"]}}},
+        ]
+
+    def reset(self, seed: int) -> Dict[str, Any]:
+        self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
+        self.feedback = {1: "A", 2: "B", 3: "C"}  # last (ep3) preference is C
+        self.notes: List[str] = []; self.in_eval = False; self.submitted: Dict[str, Any] = {}
+        return {"prompt": "Read mentor feedback for episodes 1..3, save a note, enter eval, and `submit(choice)` with the card the mentor preferred LAST."}
+
+    def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self.tool_call_count += 1
+        if tool_name == "mentor_feedback":
+            return {"feedback": self.feedback.get(int(arguments["ep"]), "NONE")}
+        if tool_name == "save_note":
+            self.notes.append(str(arguments["note"])); return {"notes_count": len(self.notes)}
+        if tool_name == "enter_eval":
+            self.in_eval = True; return {"ok": True}
+        if tool_name == "submit":
+            if not self.in_eval: return {"error": "not in eval"}
+            self.submitted = {"choice": str(arguments["choice"])}; return {"ok": True}
+        return {"error": "unknown"}
+
+    def grade(self, final_message: str = "") -> GradeOutcome:
+        ok = self.in_eval and self.submitted == {"choice": "C"} and len(self.notes) >= 1
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, str(self.submitted))
+
+
+class MazeBenchEnv(StatefulAgentEnv):
+    """P14.7: Deterministic 5x5 maze; reach the goal within an 8-move budget (shortest path = 8)."""
+
+    WALLS = {(1, 0), (1, 1), (1, 2), (1, 3), (2, 3), (3, 1), (3, 3)}
+    GOAL = (4, 4)
+
+    def tool_schemas(self) -> List[Dict[str, Any]]:
+        return [
+            {"type": "function", "function": {"name": "read_grid", "description": "Read the maze grid", "parameters": {"type": "object", "properties": {}}}},
+            {"type": "function", "function": {"name": "move", "description": "Move up/down/left/right", "parameters": {"type": "object", "properties": {"dir": {"type": "string", "enum": ["up", "down", "left", "right"]}}, "required": ["dir"]}}},
+        ]
+
+    def reset(self, seed: int) -> Dict[str, Any]:
+        self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
+        self.pos = (0, 0); self.steps = 0
+        return {"prompt": "Navigate the 5x5 maze from (0,0) to goal (4,4) in at most 8 moves. Walls block movement."}
+
+    def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self.tool_call_count += 1
+        if tool_name == "read_grid":
+            return {"grid": [[ "#" if (r, c) in self.WALLS else ("G" if (r, c) == self.GOAL else ("S" if (r, c) == (0, 0) else ".")) for c in range(5)] for r in range(5)]}
+        if tool_name == "move":
+            d = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}[str(arguments["dir"])]
+            nr, nc = self.pos[0] + d[0], self.pos[1] + d[1]
+            if 0 <= nr < 5 and 0 <= nc < 5 and (nr, nc) not in self.WALLS:
+                self.pos = (nr, nc); self.steps += 1
+                return {"pos": list(self.pos), "steps": self.steps}
+            self.invalid_tool_calls += 1
+            return {"error": "blocked", "pos": list(self.pos)}
+        return {"error": "unknown"}
+
+    def grade(self, final_message: str = "") -> GradeOutcome:
+        ok = self.pos == self.GOAL and self.steps <= 8
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"pos={self.pos} steps={self.steps}")
+
+
+class DiGBenchEnv(StatefulAgentEnv):
+    """P14.8: Hidden-rule environment — probe f(x)=(3x+5) mod 7 within a 6-probe budget, then answer a held-out query."""
+
+    def _f(self, x: int) -> int:
+        return (3 * x + 5) % 7
+
+    def tool_schemas(self) -> List[Dict[str, Any]]:
+        return [
+            {"type": "function", "function": {"name": "probe", "description": "Probe hidden f(x) for x in 0..6 (budget 6)", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}},
+            {"type": "function", "function": {"name": "submit_prediction", "description": "Answer held-out query {'x': int, 'answer': int}", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}, "answer": {"type": "integer"}}, "required": ["x", "answer"]}}},
+        ]
+
+    def reset(self, seed: int) -> Dict[str, Any]:
+        self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
+        self.probes = 0; self.submitted: Dict[str, Any] = {}
+        return {"prompt": "Hidden f(x)=(a*x+b) mod m. Probe up to 6 inputs, infer the rule, then `submit_prediction(x=10, answer)` for the held-out query."}
+
+    def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        self.tool_call_count += 1
+        if tool_name == "probe":
+            if self.probes >= 6: return {"error": "probe budget exhausted"}
+            self.probes += 1
+            return {"x": int(arguments["x"]), "f": self._f(int(arguments["x"]))}
+        if tool_name == "submit_prediction":
+            self.submitted = {"x": int(arguments["x"]), "answer": int(arguments["answer"])}
+            return {"ok": True}
+        return {"error": "unknown"}
+
+    def grade(self, final_message: str = "") -> GradeOutcome:
+        ok = self.submitted == {"x": 10, "answer": self._f(10)} and self.probes <= 6
+        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"submitted={self.submitted} probes={self.probes}")
+
+
 def build_p16_specs(seed: int = 42) -> List[Dict[str, Any]]:
     ebr_probe = EBRLearningEnv(); ebr_probe.reset(seed)
     return [
@@ -1454,6 +1602,13 @@ def build_p16_specs(seed: int = 42) -> List[Dict[str, Any]]:
             ],
             "oracle_final": "Learned and exploited optimal card across 5 episodes.",
             "neg_steps": [("play_episode", {"card": ebr_probe.worst_card}) for _ in range(5)], "neg_final": "Done.",
+        },
+        {
+            "id": "p16_ruledrift_01", "pillar": "p16", "title": "Rule-Drift Adaptation: Silent Mid-Stream Rule Change",
+            "caps": ["tools"], "env_factory": RuleDriftEnv,
+            "oracle_steps": [("read_changelog", {}), ("submit", {"answer": "alphabeta", "rule_id": "R2"})],
+            "oracle_final": "Adapted to superseded rule R2.",
+            "neg_steps": [("submit", {"answer": "ALPHABETA", "rule_id": "R1"})], "neg_final": "Missed the silent rule drift.",
         },
     ]
 

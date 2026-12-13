@@ -1151,7 +1151,25 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": "```python\ndef get_sql(): return 'SELECT 1, \"2026-01\", 0, 0, 0'\n```"}],
     ))
 
-    assert len(tasks) == 12
+    # 13. p01_crossdomain_01: Cross-domain (Number Theory + Combinatorial Definition + Modular Arithmetic)
+    tri = [k * (k + 1) // 2 for k in range(1, 201)]
+    sel = [t for t in tri if t % 7 == 3]
+    cross_sum = sum(sel)
+    all_sum = sum(tri)
+    tasks.append(TaskSpec(
+        id="p01_crossdomain_01", pillar="p01", title="Cross-Domain: Triangular Numbers Under Mod-7 Filter (Sum)",
+        family_aliases=["Cross-domain", "NumberTheory"], difficulty="frontier", seed=seed,
+        system="You are a mathematical programmer. Compute exactly and end with FINAL_ANSWER: <integer>.",
+        prompt=(
+            "A triangular number is T_k = k(k+1)/2 for k >= 1. For N = 200, sum every triangular number T_k "
+            "(k = 1..200) whose value satisfies T_k mod 7 == 3. Report the exact integer sum."
+        ),
+        grader={"type": "math_sympy", "params": {"expected": str(cross_sum)}},
+        oracle={"content": f"Selected {len(sel)} triangular numbers; sum = {cross_sum}.\nFINAL_ANSWER: {cross_sum}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {all_sum}"}],  # forgot the mod-7 filter
+    ))
+
+    assert len(tasks) == 13
     return tasks
 
 
@@ -2798,7 +2816,23 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": json.dumps({"winners": {"pair1": "A", "pair2": "B", "pair3": "A", "pair4": "B"}}, sort_keys=True)}],
     ))
 
-    assert len(tasks) == 12
+    # 13. p07_crossdomain_01: Cross-domain (Greek Decimal Parsing + Strict Comparison + Prime Counting)
+    tasks.append(TaskSpec(
+        id="p07_crossdomain_01", pillar="p07", title="Cross-Domain: Greek Invoice Signatures x Prime Count",
+        family_aliases=["Cross-domain", "Greek"], difficulty="frontier", seed=seed,
+        system="You are a careful logician. Parse Greek decimal notation exactly and end with FINAL_ANSWER: <integer>.",
+        prompt=(
+            "Four invoices are written in Greek decimal notation: «650,00 €», «720,50 €», «600,00 €», «850,25 €». "
+            "A regulation requires two signatures ONLY for invoices STRICTLY above 600,00 €. "
+            "Count the qualifying invoices, then multiply that count by the number of prime numbers strictly below 20. "
+            "Report the resulting integer."
+        ),
+        grader={"type": "exact", "params": {"expected": "24"}},
+        oracle={"content": "Qualifying (>600,00): 650,00 / 720,50 / 850,25 = 3 (600,00 is not strictly above). Primes < 20: 2,3,5,7,11,13,17,19 = 8. 3 x 8 = 24.\nFINAL_ANSWER: 24"},
+        negative_controls=[{"content": "FINAL_ANSWER: 32"}],  # wrongly counted 600,00 as qualifying (4 x 8)
+    ))
+
+    assert len(tasks) == 13
     return tasks
 
 

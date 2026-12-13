@@ -8,27 +8,27 @@ profiles:
     tier_c_per_pillar: 4
     target_tasks: 57
   standard:
-    description: "Default full 16-pillar frontier evaluation (262 tasks: 160 Tier A, 84 Tier B, 18 Tier C)"
+    description: "Default full 16-pillar frontier evaluation (267 tasks: 162 Tier A, 88 Tier B, 18 Tier C)"
     seeds_offset: [0]
-    target_tasks: 262
+    target_tasks: 267
     pillar_counts:
-      p01: 30
+      p01: 31
       p02: 20   # includes 2 host-gated Lean 4 formalization tasks
       p03: 22
       p04: 16
       p05: 18
       p06: 16
-      p07: 26
+      p07: 27
       p08: 12
       p09: 16
       p10: 14
       p11: 12
       p12: 13
       p13: 13
-      p14: 10
+      p14: 12
       p15: 18
-      p16: 6
+      p16: 7
   full:
-    description: "Tight-CI 3-seed procedural expansion (standard x 3 seeds = 786 tasks)"
+    description: "Tight-CI 3-seed procedural expansion (standard x 3 seeds = 801 tasks)"
     seeds_offset: [0, 100, 200]
-    target_tasks: 786
+    target_tasks: 801
