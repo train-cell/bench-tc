@@ -8,4 +8,7 @@ while [ -L "$src" ]; do src="$(readlink "$src")"; done
 ROOT="$(cd "$(dirname "$src")" && pwd)"
 PY="$ROOT/.venv/bin/python"
 [ -x "$PY" ] || PY="$(command -v python3)"
+if [ "$#" -eq 0 ]; then
+  exec "$PY" "$ROOT/tcbs_cli.py" ui
+fi
 exec "$PY" "$ROOT/tcbs_cli.py" "$@"

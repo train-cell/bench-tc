@@ -1,25 +1,25 @@
 #!/usr/bin/env python3
 """
-AFMBS / TCBS — Interactive Benchmark TUI
-=========================================
-A colorful, Claude-Code-style interactive CLI for the Train Cell Benchmark Suit.
-Stdlib only (ANSI colors + ASCII art, no extra deps). Features:
-  - ASCII-art banner and full-color output everywhere
-  - /help detailing every command and feature
-  - run the benchmark, judge mode, difficulty calibration, leaderboard trends
-  - browse every benchmark-related Markdown document
-  - save each run's full results to a Markdown file and into the Vault
-  - search the Vault
-Set TCBS_VAULT_DIR (or pass --vault-dir) to point at the Vault; defaults to ~/AI-Lab/vault.
+AFMBS / TCBS — `bench-tc` Interactive Benchmark TUI
+===================================================
+A polished, full-color terminal UI in the spirit of Claude Code / Hermes / Antigravity:
+hero welcome panel, gradient ASCII logo, styled prompt glyph, animated spinner,
+color-coded indices & pillars, and boxed help. Stdlib only (ANSI + box-drawing).
+
+Commands: run · judge · calibrate · trend · docs · vault save · vault find · help · clear · quit
+Env: TCBS_VAULT_DIR (or --vault-dir) sets the Vault; default ~/AI-Lab/vault. NO_COLOR=1 disables color.
 """
 from __future__ import annotations
 
 import datetime
+import itertools
 import json
 import os
 import pathlib
 import re
 import sys
+import threading
+import time
 from typing import Any, Dict, List, Optional
 
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -28,7 +28,7 @@ import tcbs_wave1 as w1  # noqa: E402
 import tcbs_wave6 as w6  # noqa: E402
 
 # ---------------------------------------------------------------------------
-# ANSI color layer (disabled when not a TTY so piping stays clean)
+# Color layer
 # ---------------------------------------------------------------------------
 _COLOR = sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
 
@@ -42,70 +42,80 @@ def dim(s): return _c("2", s)
 def red(s): return _c("31", s)
 def green(s): return _c("32", s)
 def yellow(s): return _c("33", s)
-def blue(s): return _c("34", s)
-def magenta(s): return _c("35", s)
 def cyan(s): return _c("36", s)
-def white(s): return _c("97", s)
 def bblue(s): return _c("94", s)
-def bmagenta(s): return _c("95", s)
 def bcyan(s): return _c("96", s)
+def bgreen(s): return _c("92", s)
+def byellow(s): return _c("93", s)
+def bmagenta(s): return _c("95", s)
 
-
-PILLAR_COLOR = {
-    "p01": "94", "p02": "96", "p03": "95", "p04": "92", "p05": "93",
-    "p06": "94", "p07": "96", "p08": "95", "p09": "92", "p10": "93",
-    "p11": "94", "p12": "96", "p13": "95", "p14": "92", "p15": "93", "p16": "94",
-}
+GRADIENT = ["96", "95", "94", "92", "93"]
+PILLAR_COLOR = {f"p{i:02d}": GRADIENT[i % len(GRADIENT)] for i in range(1, 17)}
 
 
 def pillar_col(pid: str, s: str) -> str:
     return _c(PILLAR_COLOR.get(pid, "37"), s)
 
 
-BANNER = r"""
- _____ _____ _____ _____      _   _  ___  ____  _____
-|_   _|_   _|_   )|  ___|    / \ | |/ _ \|  _ \|  ___|
-  | |   | |   | | | |___    / _ \| | | | | |_) | |___
-  | |   | |   | | |  ___|  / ___ \ | |_| |  _ <|  ___|
-  | |   | |   | | | |     / /   \ \|  _  | |_) | |___
-  |_|   |_|   |_| |_|    /_/     \_\_| |_|____/|_____|
-        Train Cell Benchmark Suit  ·  AFMBS v{ver}
+LOGO = r"""
+████████╗██████╗ ██████╗ ███████╗     ████████╗ ██████╗
+╚══██╔══╝██╔══██╗██╔══██╗██╔════╝     ╚══██╔══╝██╔════╝
+   ██║   ██████╔╝██████╔╝███████╗█████╗  ██║   ██║
+   ██║   ██╔══██╗██╔══██╗╚════██║╚════╝  ██║   ██║
+   ██║   ██║  ██║██████╔╝███████║        ██║   ╚██████╗
+   ╚═╝   ╚═╝  ╚═╝╚═════╝ ╚══════╝        ╚═╝    ╚═════╝
+       T R A I N I N G   C E L L   ·   B E N C H M A R K
 """
+TAGLINE = "Absolute Frontier Model Benchmark System · deterministic · contamination-resistant · local"
+
+
+def _gradient_logo() -> str:
+    return "\n".join(_c(GRADIENT[i % len(GRADIENT)], ln) if ln.strip() else ln
+                     for i, ln in enumerate(LOGO.splitlines()))
+
+
+def _strip(s: str) -> str:
+    return re.sub(r"\033\[[0-9;]*m", "", s)
+
+
+def _box(lines: List[str], color: str = "96") -> str:
+    w = max((len(_strip(l)) for l in lines), default=0) + 4
+    top = _c(color, "╭" + "─" * (w - 2) + "╮")
+    bot = _c(color, "╰" + "─" * (w - 2) + "╯")
+    mid = [_c(color, "│") + " " + l + " " * (w - 4 - len(_strip(l))) + " " + _c(color, "│") for l in lines]
+    return "\n".join([top, *mid, bot])
+
+
+def _hero(vault: Optional[pathlib.Path]) -> str:
+    meta = [
+        _c("96", "version") + "  " + bold(f"AFMBS v{w1.AFMBS_VERSION}"),
+        _c("96", "backend") + "  " + w1.DEFAULT_OMLX_BASE_URL,
+        _c("96", "vault") + "   " + (str(vault) if vault else dim("(unset — TCBS_VAULT_DIR)")),
+        _c("96", "tasks") + "   " + str(len(w1.STANDARD_TASK_INVENTORY)) + " scored · 16 pillars · 873-entry coverage",
+    ]
+    return _gradient_logo() + "\n" + _box([dim(TAGLINE), *meta], "95")
+
 
 HELP_TEXT = """\
-@H@AFMBS / TCBS Interactive Benchmark UI@/H@ — every command:
+@H@bench-tc — Interactive Benchmark UI@/H@  (Training Cell)
 
-  @G@run@/G@        Run the full benchmark for a chosen model/profile/samples,
-             then show live scoring: 5 indices, per-pillar scores + 95% CIs,
-             telemetry (TTFT, decode tok/s, peak VRAM, prefix-cache hit), failures.
-             Writes runs/<id>/leaderboard.md, report.html and ui_result.md.
+  @G@run@/G@        Run the benchmark for a model/profile/samples; live scoring:
+             5 indices, per-pillar scores + 95% CIs, telemetry, failures.
+             Writes runs/<id>/{leaderboard.md,report.html,ui_result.md}.
 
-  @G@judge@/G@      Preference-style judge evaluation (EQ-Bench / Design Arena /
-             GDPval memo) with a fixed local judge model. Reports preference
-             score AND intra-judge reliability (exact-agreement %). Separate
-             from deterministic indices. Writes judge_report.md.
+  @G@judge@/G@      Preference judge eval (EQ-Bench / Design Arena / GDPval) with
+             fixed local judge; preference score + intra-judge reliability.
 
-  @G@calibrate@/G@  Difficulty calibration: empirical per-task pass rate vs the
-             20-70% frontier window; flags too_easy / too_hard tasks.
-             Writes calibration.md + calibration.json.
+  @G@calibrate@/G@  Difficulty calibration: per-task pass rate vs 20-70% window.
 
-  @G@trend@/G@      Leaderboard history: per-model Composite/Intelligence/Agentic
-             time series across all saved runs, with ASCII sparklines.
-             Writes trends.md.
+  @G@trend@/G@      Leaderboard history: per-model index time series + sparklines.
 
-  @G@docs@/G@       Browse every benchmark Markdown document (README, COVERAGE,
-             TASK_INVENTORY, COVERAGE_AUDIT, leaderboards, calibration, trends,
-             judge reports) with a colored pager.
+  @G@docs@/G@       Browse every benchmark Markdown document (colored pager).
 
-  @G@vault save@/G@ Save the latest run's full results as a Markdown note into
-             the Vault (benchmarks/tcbs/<run>.md).
+  @G@vault save@/G@ Save latest run results into the Vault (benchmarks/tcbs/).
+  @G@vault find@/G@ Search the Vault's Markdown notes.
 
-  @G@vault find@/G@ Search the Vault's Markdown notes for a query.
-
-  @G@help@/G@       Show this help.   @G@quit@/G@  Exit.
-
-Environment: TCBS_VAULT_DIR (or --vault-dir) sets the Vault path;
-default ~/AI-Lab/vault. NO_COLOR=1 disables color.
+  @G@help@/G@ this help · @G@clear@/G@ redraw · @G@quit@/G@ exit.
 """
 
 
@@ -114,17 +124,41 @@ def _help_colored() -> str:
             .replace("@G@", green("")).replace("@/G@", _c("0", "")))
 
 
+class Spinner:
+    def __init__(self, label: str):
+        self.label = label
+        self._stop = threading.Event()
+        self._th: Optional[threading.Thread] = None
+
+    def _run(self):
+        for f in itertools.cycle(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]):
+            if self._stop.is_set():
+                break
+            sys.stdout.write(f"\r  {bcyan(f)} {dim(self.label)}   ")
+            sys.stdout.flush()
+            time.sleep(0.08)
+        sys.stdout.write("\r" + " " * (len(self.label) + 8) + "\r")
+        sys.stdout.flush()
+
+    def __enter__(self):
+        if _COLOR:
+            self._th = threading.Thread(target=self._run, daemon=True)
+            self._th.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._stop.set()
+        if self._th:
+            self._th.join(timeout=1)
+
+
 def _fmt(v: Optional[float]) -> str:
     return f"{v:.2f}" if isinstance(v, (int, float)) else dim("—")
 
 
-def _banner() -> None:
-    print(cyan(BANNER.format(ver=w1.AFMBS_VERSION)))
-
-
 def _prompt(s: str) -> str:
     try:
-        return input(bmagenta(" tcbs❯ ") + s).strip()
+        return input(bmagenta(" bench-tc ") + bcyan("❯ ") + s).strip()
     except (EOFError, KeyboardInterrupt):
         return "quit"
 
@@ -142,65 +176,47 @@ def _latest_result(out_dir: pathlib.Path) -> Optional[Dict[str, Any]]:
 def _print_scoring(mr: Dict[str, Any], summ: Dict[str, Any]) -> None:
     idx = summ["indices"]
     print()
-    print(bblue("╭──────────────────────────── RESULTS " + "─" * 24))
-    print(bblue("│ ") + bold(mr["model"]))
-    print(bblue("╰────────────────────────────────────────────────────"))
-    rows = [
-        ("Composite Index", idx.get("composite"), "93"),
-        ("Intelligence Index", idx.get("intelligence"), "96"),
-        ("Agentic Index", idx.get("agentic"), "92"),
-        ("Coding Index", idx.get("coding"), "94"),
-        ("Multimodal Index", idx.get("multimodal"), "95"),
-        ("pass^k headline", idx.get("pass_pow_k"), "96"),
-    ]
-    for label, val, code in rows:
-        print(f"  {bold(label):<22}{_c(code, _fmt(val))}")
-    print(f"  {bold('Scored tasks'):<22}{green(str(summ.get('scored_tasks')))}  {dim('skipped ' + str(summ.get('skipped_tasks')))}")
-    print(bold("\n  Per-pillar scores (95% CI):"))
+    print(_box([
+        bold(mr["model"]) + "  " + dim("· AFMBS v" + w1.AFMBS_VERSION),
+        "",
+        f"  Composite   {_c('93', _fmt(idx.get('composite')))}   Intelligence  {_c('96', _fmt(idx.get('intelligence')))}",
+        f"  Agentic     {_c('92', _fmt(idx.get('agentic')))}   Coding        {_c('94', _fmt(idx.get('coding')))}",
+        f"  Multimodal  {_c('95', _fmt(idx.get('multimodal')))}   pass^k        {_c('96', _fmt(idx.get('pass_pow_k')))}",
+        f"  scored {green(str(summ.get('scored_tasks')))} · skipped {dim(str(summ.get('skipped_tasks')))}",
+    ], "93"))
+    print(bold("\n  Per-pillar (95% CI):"))
     ps = summ.get("pillar_scores") or {}
     cis = summ.get("pillar_cis_95") or {}
     for pid in w6.ALL_16_PILLARS:
         v = ps.get(pid)
         ci = cis.get(pid)
         ci_s = dim(f"[{ci[0]:.1f},{ci[1]:.1f}]") if ci else ""
-        bar = "█" * int(round((v or 0) / 10)) if v is not None else ""
-        print(f"    {pillar_col(pid, pid + ':'):<8}{_fmt(v):>7}  {green(bar)} {ci_s}")
+        bar = _c(PILLAR_COLOR.get(pid, "37"), "█" * int(round((v or 0) / 5))) if v is not None else ""
+        print(f"    {pillar_col(pid, pid + ':'):<7}{_fmt(v):>7}  {bar} {ci_s}")
     tel = summ.get("telemetry") or {}
     print(bold("\n  Telemetry:"))
-    print(f"    TTFT p50 {tel.get('ttft_p50_s')}s · decode p50 {tel.get('decode_tps_p50')} tok/s · peak VRAM {tel.get('peak_vram_gb')} GB")
-    print(f"    prefix-cache hit p50 {tel.get('prefix_cache_hit_rate_p50')} · cached tokens {tel.get('cached_tokens_total')} · energy {tel.get('total_energy_joules')} J")
+    print(f"    TTFT p50 {tel.get('ttft_p50_s')}s · decode p50 {tel.get('decode_tps_p50')} tok/s · VRAM {tel.get('peak_vram_gb')} GB")
+    print(f"    cache-hit p50 {tel.get('prefix_cache_hit_rate_p50')} · cached {tel.get('cached_tokens_total')} tok · energy {tel.get('total_energy_joules')} J")
     worst = sorted([t for t in mr.get("tasks", []) if t.get("pass_at_1") == 0.0], key=lambda t: t["task_id"])[:10]
     if worst:
-        print(bold("\n  Sample failures: ") + red(", ".join(f"`{t['task_id']}`" for t in worst)))
+        print(bold("\n  Failures: ") + red(", ".join(f"`{t['task_id']}`" for t in worst)))
 
 
 def _write_ui_result_md(run_dir: pathlib.Path, mr: Dict[str, Any], summ: Dict[str, Any]) -> pathlib.Path:
     idx = summ["indices"]
-    lines = [
-        f"# AFMBS/TCBS UI Run — {mr['model']}",
-        "",
-        f"> Generated {datetime.datetime.now().isoformat(timespec='seconds')} · AFMBS v{w1.AFMBS_VERSION}",
-        "",
-        "## Indices",
-        f"- Composite: {idx.get('composite')}",
-        f"- Intelligence: {idx.get('intelligence')}",
-        f"- Agentic: {idx.get('agentic')}",
-        f"- Coding: {idx.get('coding')}",
-        f"- Multimodal: {idx.get('multimodal')}",
-        f"- pass^k: {idx.get('pass_pow_k')}",
-        f"- Scored: {summ.get('scored_tasks')} · skipped: {summ.get('skipped_tasks')}",
-        "",
-        "## Per-pillar",
-        "| Pillar | Score |",
-        "| --- | ---: |",
-    ]
+    lines = [f"# AFMBS/TCBS UI Run — {mr['model']}", "",
+             f"> {datetime.datetime.now().isoformat(timespec='seconds')} · AFMBS v{w1.AFMBS_VERSION}", "",
+             "## Indices", f"- Composite: {idx.get('composite')}", f"- Intelligence: {idx.get('intelligence')}",
+             f"- Agentic: {idx.get('agentic')}", f"- Coding: {idx.get('coding')}", f"- Multimodal: {idx.get('multimodal')}",
+             f"- pass^k: {idx.get('pass_pow_k')}", f"- Scored: {summ.get('scored_tasks')} · skipped: {summ.get('skipped_tasks')}",
+             "", "## Per-pillar", "| Pillar | Score |", "| --- | ---: |"]
     for pid in w6.ALL_16_PILLARS:
         v = (summ.get("pillar_scores") or {}).get(pid)
         if v is not None:
             lines.append(f"| {pid} | {v} |")
     tel = summ.get("telemetry") or {}
     lines += ["", "## Telemetry", f"- TTFT p50: {tel.get('ttft_p50_s')}s", f"- decode p50: {tel.get('decode_tps_p50')} tok/s",
-              f"- peak VRAM: {tel.get('peak_vram_gb')} GB", f"- cache-hit p50: {tel.get('prefix_cache_hit_rate_p50')}",
+              f"- VRAM: {tel.get('peak_vram_gb')} GB", f"- cache-hit p50: {tel.get('prefix_cache_hit_rate_p50')}",
               f"- energy: {tel.get('total_energy_joules')} J"]
     p = run_dir / "ui_result.md"
     p.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -212,7 +228,7 @@ def _act_run(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.P
     print(bold("\n  Models:"))
     for i, m in enumerate(roster, 1):
         print(f"   {cyan(f'[{i}]')} {m}")
-    ch = _prompt("model # (or q): ")
+    ch = _prompt("model # (q): ")
     if ch.lower() in ("q", ""):
         return
     model = roster[int(ch) - 1] if ch.isdigit() and 1 <= int(ch) <= len(roster) else roster[0]
@@ -223,10 +239,11 @@ def _act_run(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.P
     samples = max(1, int(samp)) if samp.isdigit() else 1
     run_id = f"ui_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
     run_dir = out_dir / run_id
-    print(yellow(f"\n  ▶ Running {model} · {prof} · samples={samples}\n"))
-    rc = w6.run_master_suite(models=[model], pillars=list(w6.ALL_16_PILLARS), profile=prof,
-                             samples=samples, seed=42, temperature=0.2, base_url=base_url,
-                             backend_name="omlx", run_dir=run_dir, desktop_report=None)
+    print(yellow(f"\n  ▶ {model} · {prof} · samples={samples}\n"))
+    with Spinner(f"running {model} ({prof})…"):
+        rc = w6.run_master_suite(models=[model], pillars=list(w6.ALL_16_PILLARS), profile=prof,
+                                 samples=samples, seed=42, temperature=0.2, base_url=base_url,
+                                 backend_name="omlx", run_dir=run_dir, desktop_report=None)
     if rc != 0:
         print(red("  run failed")); return
     res = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
@@ -234,23 +251,21 @@ def _act_run(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.P
     summ = mr.get("summary") or w6.compute_all_indices(mr.get("tasks", []))
     _print_scoring(mr, summ)
     p = _write_ui_result_md(run_dir, mr, summ)
-    print(dim(f"\n  wrote {p} · {run_dir/'report.html'} · {run_dir/'leaderboard.md'}"))
+    print(green(f"\n  ✓ wrote {p} · report.html · leaderboard.md"))
     if vault_dir:
         _vault_save(vault_dir, run_id, mr, summ)
 
 
 def _act_judge(base_url: str, out_dir: pathlib.Path) -> None:
-    import tcbs_cli  # lazy: avoid circular import
-    models = list(w1.DEFAULT_MODELS_ORDERED)
-    print(bold("\n  Judge models (candidate → judge):"))
+    import tcbs_cli
     jm = _prompt("judge model (DaisyRose-27B-MLX-6bit): ") or "DaisyRose-27B-MLX-6bit"
     out = out_dir / "judge_pref"
-    print(yellow("\n  ▶ Running judge suite...\n"))
-    tcbs_cli.run_judge_suite(models, jm, base_url, out)
+    print(yellow("\n  ▶ judge suite…\n"))
+    with Spinner("judging preference outputs…"):
+        tcbs_cli.run_judge_suite(list(w1.DEFAULT_MODELS_ORDERED), jm, base_url, out)
     jr = out / "judge_report.md"
     if jr.exists():
-        print(green(f"\n  judge report: {jr}"))
-        print(dim("  (preference score + intra-judge exact-agreement reliability)"))
+        print(green(f"\n  ✓ judge report: {jr}"))
 
 
 def _act_calibrate(base_url: str, out_dir: pathlib.Path) -> None:
@@ -262,27 +277,26 @@ def _act_calibrate(base_url: str, out_dir: pathlib.Path) -> None:
     ch = _prompt("model # (1): ")
     model = roster[int(ch) - 1] if ch.isdigit() and 1 <= int(ch) <= len(roster) else roster[0]
     prof = _prompt("profile [quick/standard] (quick): ") or "quick"
-    out = out_dir / "calibration"
-    tcbs_cli.cmd_calibrate(model=model, profile=prof if prof in ("quick", "standard", "full") else "quick",
-                           samples=1, base_url=base_url, out_dir=out, low=0.20, high=0.70, from_results=None)
+    with Spinner(f"calibrating {model}…"):
+        tcbs_cli.cmd_calibrate(model=model, profile=prof if prof in ("quick", "standard", "full") else "quick",
+                               samples=1, base_url=base_url, out_dir=out_dir / "calibration",
+                               low=0.20, high=0.70, from_results=None)
 
 
 def _act_trend(out_dir: pathlib.Path) -> None:
     import tcbs_cli
-    tcbs_cli.cmd_trend(out_dir, None)
+    with Spinner("scanning run history…"):
+        tcbs_cli.cmd_trend(out_dir, None)
     t = out_dir / "trends.md"
     if t.exists():
-        print(green(f"\n  {t}"))
+        print(green(f"\n  ✓ {t}"))
 
 
 def _md_docs() -> List[pathlib.Path]:
     pats = ["README.md", "COVERAGE.md", "TASK_INVENTORY.md", "COVERAGE_AUDIT.md", "ATTRIBUTION.md"]
     files = [ROOT / p for p in pats if (ROOT / p).exists()]
-    files += sorted((ROOT / "runs").rglob("leaderboard.md"))
-    files += sorted((ROOT / "runs").rglob("calibration.md"))
-    files += sorted((ROOT / "runs").rglob("trends.md"))
-    files += sorted((ROOT / "runs").rglob("judge_report.md"))
-    files += sorted((ROOT / "runs").rglob("ui_result.md"))
+    for pat in ("leaderboard.md", "calibration.md", "trends.md", "judge_report.md", "ui_result.md"):
+        files += sorted((ROOT / "runs").rglob(pat))
     return [f for f in files if f.exists()]
 
 
@@ -293,12 +307,12 @@ def _act_docs() -> None:
     print(bold("\n  Benchmark documents:"))
     for i, f in enumerate(docs, 1):
         print(f"   {cyan(f'[{i}]')} {f.relative_to(ROOT)}")
-    ch = _prompt("open # (or q): ")
+    ch = _prompt("open # (q): ")
     if not ch.isdigit() or not (1 <= int(ch) <= len(docs)):
         return
     f = docs[int(ch) - 1]
     txt = f.read_text(encoding="utf-8", errors="replace")
-    print(dim(f"\n  ── {f.name} ({len(txt)} chars) ──\n"))
+    print(_box([bold(f.name), dim(f"{len(txt)} chars")], "96"))
     for ln in txt.splitlines()[:120]:
         print(cyan("  │ ") + ln)
     if len(txt.splitlines()) > 120:
@@ -309,18 +323,14 @@ def _vault_save(vault_dir: pathlib.Path, run_id: str, mr: Dict[str, Any], summ: 
     d = vault_dir / "benchmarks" / "tcbs"
     d.mkdir(parents=True, exist_ok=True)
     idx = summ["indices"]
-    note = [
-        f"# TCBS Run — {mr['model']} ({run_id})",
-        "",
-        f"AFMBS v{w1.AFMBS_VERSION} · {datetime.datetime.now().isoformat(timespec='seconds')}",
-        "",
-        f"Composite {idx.get('composite')} · Intelligence {idx.get('intelligence')} · Agentic {idx.get('agentic')}",
-        f"Coding {idx.get('coding')} · Multimodal {idx.get('multimodal')} · pass^k {idx.get('pass_pow_k')}",
-        f"Scored {summ.get('scored_tasks')} / skipped {summ.get('skipped_tasks')}",
-    ]
+    note = [f"# TCBS Run — {mr['model']} ({run_id})", "",
+            f"AFMBS v{w1.AFMBS_VERSION} · {datetime.datetime.now().isoformat(timespec='seconds')}", "",
+            f"Composite {idx.get('composite')} · Intelligence {idx.get('intelligence')} · Agentic {idx.get('agentic')}",
+            f"Coding {idx.get('coding')} · Multimodal {idx.get('multimodal')} · pass^k {idx.get('pass_pow_k')}",
+            f"Scored {summ.get('scored_tasks')} / skipped {summ.get('skipped_tasks')}"]
     p = d / f"{run_id}.md"
     p.write_text("\n".join(note) + "\n", encoding="utf-8")
-    print(green(f"  vault: saved {p}"))
+    print(green(f"  ✓ vault: {p}"))
 
 
 def _vault_find(vault_dir: pathlib.Path) -> None:
@@ -343,16 +353,17 @@ def _vault_find(vault_dir: pathlib.Path) -> None:
 
 
 def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]) -> int:
-    _banner()
-    print(dim(f"  backend: {base_url}   vault: {vault_dir or '(unset — TCBS_VAULT_DIR)'}"))
-    print(dim("  type 'help' for all commands, 'quit' to exit\n"))
+    print(_hero(vault_dir))
+    print(dim("  type 'help' for commands · 'quit' to exit\n"))
     while True:
         cmd = _prompt("")
         low = cmd.lower()
         if low in ("q", "quit", "exit"):
             print(cyan("  bye.")); return 0
+        if low in ("clear", "cls"):
+            os.system("clear" if os.name != "nt" else "cls"); print(_hero(vault_dir)); continue
         if low in ("help", "/help", "?", "h"):
-            print(_help_colored()); continue
+            print(_box([_help_colored()], "95")); continue
         if low.startswith("run"):
             _act_run(base_url, out_dir, vault_dir)
         elif low.startswith("judge"):
