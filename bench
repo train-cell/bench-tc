@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# AFMBS / TCBS — one-word launcher: `bench` (or `bench <subcommand>`).
+# Resolves the repo root from its own (possibly symlinked) location, so it is
+# portable and leaks no absolute home path. Prefers the repo venv, falls back to python3.
+set -euo pipefail
+src="${BASH_SOURCE[0]}"
+while [ -L "$src" ]; do src="$(readlink "$src")"; done
+ROOT="$(cd "$(dirname "$src")" && pwd)"
+PY="$ROOT/.venv/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3)"
+exec "$PY" "$ROOT/tcbs_cli.py" "$@"

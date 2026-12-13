@@ -38,6 +38,11 @@ External YAML configuration lives under `config/`:
 cd /path/to/train-cell-benchmark-suit
 uv sync --python 3.11 --extra full
 
+# One-word launcher: install `bench` on your PATH (symlink into a bin dir), then just run `bench`
+chmod +x bench && ln -sf "$PWD/bench" /opt/homebrew/bin/bench   # or ~/.local/bin, /usr/local/bin
+bench            # opens the interactive UI
+bench verify     # or any subcommand: run, calibrate, trend, judge-run, coverage, list, ...
+
 # 1. Regenerate 873-entry coverage matrix & run full verification (267/267)
 .venv/bin/python tcbs_cli.py coverage
 .venv/bin/python tcbs_cli.py verify --seed 42
