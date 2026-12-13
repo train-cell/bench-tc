@@ -30,7 +30,7 @@ Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System
 ## Configuration Files
 External YAML configuration lives under `config/`:
 - `config/default.yaml`: global v3 settings (`samples`, `min_thinking_max_tokens: 4096`, index weights, sandbox & telemetry options).
-- `config/models.yaml`: oMLX (`:8000`) & Splash (`:8001`) endpoints and the sequential 7-model roster.
+- `config/models.yaml`: oMLX (`:8000`) & Splash (`:8001`) endpoints, frontier (remote OpenAI-compatible) backends, and the sequential model roster. Local + frontier models run from one config; frontier API keys come from the environment named by each backend's `api_key_env` (never hardcoded). `bench-tc models` lists every configured model with its backend/endpoint.
 - `config/profiles.yaml`: `quick` (~57 tasks), `standard` (267 tasks), and `full` (801 tasks = 3 seeds) profile definitions.
 
 ## Quick Start
@@ -41,7 +41,7 @@ uv sync --python 3.11 --extra full
 # One-word launcher: install `bench-tc` on your PATH (symlink into a bin dir), then just run `bench-tc`
 chmod +x bench-tc && ln -sf "$PWD/bench-tc" /opt/homebrew/bin/bench-tc   # or ~/.local/bin, /usr/local/bin
 bench-tc           # opens the interactive UI (no args = UI)
-bench-tc verify    # or any subcommand: run, calibrate, trend, graph, judge-run, coverage, list, ...
+bench-tc verify    # or any subcommand: run, calibrate, trend, graph, models, judge-run, coverage, list, ...
 
 # 1. Regenerate 873-entry coverage matrix & run full verification (267/267)
 .venv/bin/python tcbs_cli.py coverage
