@@ -20,6 +20,7 @@ import collections
 import dataclasses
 import datetime
 import json
+import os
 import pathlib
 import re
 import sys
@@ -619,6 +620,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
+    p_ui.add_argument("--vault-dir", type=pathlib.Path, default=None, help="Vault path for save/find (default $TCBS_VAULT_DIR or ~/AI-Lab/vault)")
 
     args = p.parse_args(argv)
 
@@ -699,7 +701,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "trend":
         return cmd_trend(args.runs_dir, args.out)
     if args.cmd == "ui":
-        return cmd_ui(args.base_url, args.out_dir)
+        import tcbs_ui
+        vd = args.vault_dir
+        if vd is None:
+            vd = pathlib.Path(os.environ.get("TCBS_VAULT_DIR", str(pathlib.Path.home() / "AI-Lab" / "vault")))
+        return tcbs_ui.main(args.base_url, args.out_dir, vd)
     return 0
 
 
