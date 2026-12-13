@@ -2,15 +2,15 @@
 
 A local, reproducible, contamination-resistant frontier benchmark harness for Apple Silicon LLMs served via **oMLX** (`http://127.0.0.1:8000/v1`) and optional **Splash** (`http://127.0.0.1:8001/v1`).
 
-Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System) methodology: **16 pillars**, **260 self-verified deterministic tasks**, an **873-entry coverage matrix**, thinking-safe capability probing, full SSE streamed telemetry (including tool calls & agentic turns), paired diagnostic controls, and Engine A/B benchmarking.
+Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System) methodology: **16 pillars**, **262 self-verified deterministic tasks**, an **873-entry coverage matrix**, thinking-safe capability probing, full SSE streamed telemetry (including tool calls & agentic turns), paired diagnostic controls, and Engine A/B benchmarking.
 
 ## Scope & Coverage
 - Maps **100% of `benchmarks_source.md`** (**873 entries** across 11 categories: 865 BenchLM + 8 Greek `GR-001`..`GR-008` supplement) to `PROXIED`, `GATED`, or `NOT_LOCALLY_REPRODUCIBLE` in `COVERAGE.md` and `coverage.json` (`0 unmapped`).
-- **260 scored tasks** in the `standard` profile across **16 pillars** in 3 tiers (`+100` frontier & ceiling tasks added in v3.0.0 over v2's 160 tasks):
-  - **Tier A (158 tasks — Intelligence Index):**
+- **262 scored tasks** in the `standard` profile across **16 pillars** in 3 tiers (`+100` frontier & ceiling tasks added in v3.0.0 over v2's 160 tasks, `+2` LABBench2 biology-research tasks):
+  - **Tier A (160 tasks — Intelligence Index):**
     - `P01` Hard Coding & SWE (**30**): LiveCodeBench/SOS-DP/MCMF/Aho-Corasick/2D-BIT, CRUXEval-I/O, un-hinted multi-file SWE & Bug Hunt, JS→Python migration, Cleanroom INI, Spider 2.0 Recursive CTE SQL.
     - `P02` Competition & Research Math (**20**, incl. 2 `lean4`-gated): AIME/LTE/Burnside, HMMT, IMO Pell, RiemannBench, FrontierMath Martingales, Lean 4 formal proofs (`p02_lean_01`, `p02_lean_02`).
-    - `P03` Graduate STEM & Domain Knowledge (**20**): GPQA-Diamond (FlashAttention/GQA roofline, polyprotic buffers, mixed enzyme kinetics, RS ECC), HLE-Diamond (AVID BFT, Carmichael RSA, Pohlig-Hellman, 2nd-order QM), CritPt, HealthBench PK dosing.
+    - `P03` Graduate STEM & Domain Knowledge (**22**): GPQA-Diamond (FlashAttention/GQA roofline, polyprotic buffers, mixed enzyme kinetics, RS ECC), HLE-Diamond (AVID BFT, Carmichael RSA, Pohlig-Hellman, 2nd-order QM), CritPt, HealthBench PK dosing, LABBench2 (qPCR ΔΔCt table analysis, circular-plasmid double digest).
     - `P04` Strict Instruction Following (**16**): IFEval-Hard, IFBench, ComplexConstraints (8–10 interacting rules), AgentIF, Multi-IF bilingual, 4-tier IHEval hierarchy, StructEval-T (JSON+YAML+CSV), Brevity, `GR-007`.
     - `P05` Tool Calling & JSON Schema (**18**): BFCL v4 (parallel 5-call batch, error recovery, irrelevance/missing-param), When2Call, MuddleBench (resolvable vs ambiguous context), RelyToolBench, SOB 4-level leaf-value schema, `GR-008`.
     - `P06` Long-Context Stress (**16**, 8K–256K): RULER multi-needle, 5–6 hop variable tracking (32K/128K), FWE/CWE aggregation (64K), MRCR 8-needle (64K), GraphWalks BFS & shortest-path parents (64K), NoLiMa, LongMemEval, AA-LCR, LOCA-Bench tool routing (64K).
@@ -31,14 +31,14 @@ Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System
 External YAML configuration lives under `config/`:
 - `config/default.yaml`: global v3 settings (`samples`, `min_thinking_max_tokens: 4096`, index weights, sandbox & telemetry options).
 - `config/models.yaml`: oMLX (`:8000`) & Splash (`:8001`) endpoints and the sequential 7-model roster.
-- `config/profiles.yaml`: `quick` (~57 tasks), `standard` (260 tasks), and `full` (780 tasks = 3 seeds) profile definitions.
+- `config/profiles.yaml`: `quick` (~57 tasks), `standard` (262 tasks), and `full` (786 tasks = 3 seeds) profile definitions.
 
 ## Quick Start
 ```zsh
 cd /path/to/train-cell-benchmark-suit
 uv sync --python 3.11 --extra full
 
-# 1. Regenerate 873-entry coverage matrix & run full verification (260/260)
+# 1. Regenerate 873-entry coverage matrix & run full verification (262/262)
 .venv/bin/python tcbs_cli.py coverage
 .venv/bin/python tcbs_cli.py verify --seed 42
 .venv/bin/pytest -v tests/test_tcbs.py
@@ -68,8 +68,8 @@ nohup .venv/bin/python tcbs_cli.py run \
 | Profile | Tasks / Model | Purpose |
 | --- | ---: | --- |
 | `quick` | ~57 | Fast multi-pillar regression & smoke check |
-| `standard` | 260 | Default full 16-pillar frontier evaluation |
-| `full` | 780 | Standard + 2 extra procedural seeds for tight bootstrap 95% CIs |
+| `standard` | 262 | Default full 16-pillar frontier evaluation |
+| `full` | 786 | Standard + 2 extra procedural seeds for tight bootstrap 95% CIs |
 
 ## Engine A/B & Separate `--judge` Mode
 

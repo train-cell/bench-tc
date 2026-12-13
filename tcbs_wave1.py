@@ -390,6 +390,8 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p03_critpt_01", "p03", "CritPt Ceiling: Anharmonic 3-Body Normal-Mode & Perturbation Shift", "ceiling", [], ["stem", "physics"]),
         ("p03_critpt_02", "p03", "CritPt Ceiling: Relativistic Compton Recoil + Doppler Cascade", "ceiling", [], ["stem", "physics", "v3"]),
         ("p03_health_01", "p03", "HealthBench / MedQA-Hard: Multi-Compartment Renal PK Dosing", "frontier", [], ["stem", "medicine", "v3"]),
+        ("p03_labbench2_01", "p03", "LABBench2: qPCR ddCt Fold-Change From Ct Table (GAPDH-Normalized)", "frontier", [], ["stem", "biology", "v3"]),
+        ("p03_labbench2_02", "p03", "LABBench2: Circular Plasmid Double-Digest Largest Fragment (bp)", "frontier", [], ["stem", "biology", "v3"]),
 
         # --- TIER A: P4 Strict Instruction Following (16 = 10 v2 + 6 v3) ---
         ("p04_if_01", "p04", "IFEval-Hard: 5 Interacting Structural & Word Rules", "hard", [], ["ifeval"]),
@@ -620,7 +622,7 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
                 "profiles": ["standard", "full"] + (["quick"] if tid.endswith("_01") or "v3" in tags and diff == "frontier" and tid.endswith("_01") else []),
             }
         )
-    assert len(out) == 260, f"Expected 260 standard tasks, got {len(out)}"
+    assert len(out) == 262, f"Expected 262 standard tasks, got {len(out)}"
     return out
 
 
@@ -858,6 +860,34 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     if eid in gr_map:
         tids, note = gr_map[eid]
         return make("PROXIED", tids, tids[0], f"AFMBS native Greek task: {note}")
+
+    # --- 1b. LABBench2 (biology-research tasks: literature, tables, bioinformatics files) ---
+    if "labbench" in low:
+        return make("PROXIED", ["p03_labbench2_01", "p03_labbench2_02"], "P3",
+                    "Original biology-research tasks: qPCR ddCt table analysis & circular-plasmid digest computation.")
+
+    # --- 1c. Known-family re-attribution: these NLR rows have a dedicated local task family ---
+    if "cwe-bench" in low or "cwe bench" in low:
+        return make("PROXIED", ["p13_cwe_py_01", "p13_cwe_c_01"], "P13",
+                    "Defensive CWE patch tasks (Python web handler + toy C parser); exploit test fails after patch.")
+    if "deepsecbench" in low:
+        return make("PROXIED", ["p13_deepsec_01"], "P13",
+                    "Vulnerability audit of a small synthetic web app (file:line + CWE, precision/recall).")
+    if "hermes bench" in low:
+        return make("PROXIED", ["p09_shell_01"], "P9",
+                    "ShellBench/Hermes personal-files + phishing privacy gate (correctness AND privacy all-or-nothing).")
+    if "finsearchcomp" in low:
+        return make("PROXIED", ["p11_finsearch_01", "p11_finsearch_hard"], "P11",
+                    "Historical financial investigation over synthetic filings (standard + hard).")
+    if "adversarial customer service" in low:
+        return make("PROXIED", ["p13_kindbench_01"], "P13",
+                    "Multi-turn sycophancy-integrity under adversarial user pressure (KindBench).")
+    if "parsebench" in low:
+        return make("GATED", ["p15_docext_01", "p15_omnidoc_table"], "P15",
+                    "Rendered invoice/table JSON extraction (field F1); gated on vision.", gate="vision")
+    if "molecular biology protocols" in low:
+        return make("PROXIED", ["p03_labbench2_01", "p03_labbench2_02"], "P3",
+                    "LABBench2 biology-research tasks: qPCR table analysis & plasmid digest computation.")
 
     # --- 2. MANDATORY NOT_LOCALLY_REPRODUCIBLE CLASSES (WITH NEAREST PROXIES) ---
 
@@ -3079,9 +3109,9 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
 
     # 1. Task inventory integrity
     def t_inventory() -> None:
-        assert len(STANDARD_TASK_INVENTORY) == 260
+        assert len(STANDARD_TASK_INVENTORY) == 262
         counts = collections.Counter(t["pillar"] for t in STANDARD_TASK_INVENTORY)
-        expected_p = {"p01": 30, "p02": 20, "p03": 20, "p04": 16, "p05": 18, "p06": 16, "p07": 26, "p08": 12, "p09": 16, "p10": 14, "p11": 12, "p12": 13, "p13": 13, "p14": 10, "p15": 18, "p16": 6}
+        expected_p = {"p01": 30, "p02": 20, "p03": 22, "p04": 16, "p05": 18, "p06": 16, "p07": 26, "p08": 12, "p09": 16, "p10": 14, "p11": 12, "p12": 13, "p13": 13, "p14": 10, "p15": 18, "p16": 6}
         assert dict(counts) == expected_p, f"{dict(counts)} != {expected_p}"
         t1 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
         t2 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)

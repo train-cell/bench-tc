@@ -1604,7 +1604,107 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": f"FINAL_ANSWER: {male_trap_mg}"}],
     ))
 
-    assert len(tasks) == 8
+    # 9. p03_labbench2_01: LABBench2 — qPCR ΔΔCt fold-change from a Ct table (literature + data analysis)
+    #    Reference gene GAPDH shifts DOWN in treated samples, so normalization is mandatory.
+    #    Control: IL6 mean 24.0, GAPDH mean 18.0 -> dCt 6.0. Treated: IL6 mean 22.0, GAPDH mean 17.0 -> dCt 5.0.
+    #    ddCt = 5.0 - 6.0 = -1.0 -> fold = 2^(-ddCt) = 2.0. Traps: 4.0 (no normalization), 0.5 (sign flip).
+    tasks.append(TaskSpec(
+        id="p03_labbench2_01", pillar="p03", title="LABBench2: qPCR ddCt Fold-Change From Ct Table (GAPDH-Normalized)",
+        family_aliases=["LABBench2", "LabBench"], difficulty="frontier", seed=seed, system=sys_n,
+        prompt=(
+            "A qPCR experiment measured cycle thresholds (Ct) for the target gene IL6 and the reference gene GAPDH "
+            "in two conditions, with two technical replicates each:\n"
+            "  Control  IL6:   23.9, 24.1\n"
+            "  Control  GAPDH: 17.9, 18.1\n"
+            "  Treated  IL6:   21.9, 22.1\n"
+            "  Treated  GAPDH: 16.9, 17.1\n"
+            "Using the ddCt method (dCt = Ct_IL6 - Ct_GAPDH per condition from replicate means; "
+            "ddCt = dCt_treated - dCt_control; fold change = 2^(-ddCt)), compute the fold change of IL6 "
+            "expression in treated versus control samples, normalized to GAPDH. Report to 2 decimal places."
+        ),
+        grader={"type": "numeric", "params": {"expected": 2.0, "rel_tol": 2e-3}},
+        oracle={
+            "content": (
+                "dCt_control = 24.0 - 18.0 = 6.0; dCt_treated = 22.0 - 17.0 = 5.0; "
+                "ddCt = 5.0 - 6.0 = -1.0; fold = 2^(-(-1.0)) = 2^1 = 2.0\n"
+                "FINAL_ANSWER: 2.00"
+            )
+        },
+        negative_controls=[
+            {"content": "FINAL_ANSWER: 4.00"},  # skipped GAPDH normalization: 2^(24-22)
+            {"content": "FINAL_ANSWER: 0.50"},  # sign-flipped ddCt
+        ],
+    ))
+
+    # 10. p03_labbench2_02: LABBench2 — circular plasmid complete double digest, largest fragment (bioinformatics file analysis)
+    #    900 bp circular plasmid; EcoRI-style sites GAATTC at p1,p2,p3 and BamHI-style GGATCC at p4,p5,
+    #    with p4 = p3 + 12 (a 12 bp micro-fragment). Complete digest of a circle with 5 sites -> 5 fragments;
+    #    answer = largest circular gap between consecutive sorted cut sites.
+    plasmid_len = 900
+    seq_list = [rng.choice("ACGT") for _ in range(plasmid_len)]
+    p1 = 40 + rng.randint(-15, 15)
+    p2 = 320 + rng.randint(-25, 25)
+    p3 = 610 + rng.randint(-25, 25)
+    p4 = p3 + 12  # close pair -> 12 bp micro-fragment
+    p5 = 850 + rng.randint(-15, 15)
+    cuts = sorted([p1, p2, p3, p4, p5])
+    e1_site, e2_site = "GAATTC", "GGATCC"
+
+    def _place(pos: int, site: str) -> None:
+        for k, ch in enumerate(site):
+            seq_list[(pos + k) % plasmid_len] = ch
+
+    _place(p1, e1_site); _place(p2, e1_site); _place(p3, e1_site)
+    _place(p4, e2_site); _place(p5, e2_site)
+    # Eliminate accidental extra occurrences of either site by mutating a middle base
+    # that lies outside every intended site span (so intended sites are never broken).
+    intended_spans = set()
+    for pos in (p1, p2, p3, p4, p5):
+        intended_spans.update((pos + k) % plasmid_len for k in range(6))
+    for site in (e1_site, e2_site):
+        while True:
+            hits = [i for i in range(plasmid_len)
+                    if all(seq_list[(i + k) % plasmid_len] == ch for k, ch in enumerate(site))]
+            extra = [h for h in hits if h not in (p1, p2, p3, p4, p5)]
+            if not extra:
+                break
+            h = extra[0]
+            mid = next((m for m in ((h + 2) % plasmid_len, (h + 3) % plasmid_len, (h + 4) % plasmid_len)
+                        if m not in intended_spans), (h + 2) % plasmid_len)
+            seq_list[mid] = rng.choice([c for c in "ACGT" if c != seq_list[mid]])
+    plasmid_seq = "".join(seq_list)
+    # Circular gaps between consecutive cut sites (wrap-around included).
+    gaps = [(cuts[(i + 1) % 5] - cuts[i]) % plasmid_len or plasmid_len for i in range(5)]
+    largest_frag = max(gaps)
+    second_largest = sorted(gaps)[-2]
+    tasks.append(TaskSpec(
+        id="p03_labbench2_02", pillar="p03", title="LABBench2: Circular Plasmid Double-Digest Largest Fragment (bp)",
+        family_aliases=["LABBench2", "LabBench"], difficulty="frontier", seed=seed, system=sys_n,
+        prompt=(
+            "A circular plasmid of exactly 900 bp (sequence below, position 1 = first character, circular) "
+            "is digested to completion with two enzymes:\n"
+            "  Enzyme E1 recognizes GAATTC and cuts there.\n"
+            "  Enzyme E2 recognizes GGATCC and cuts there.\n"
+            f"Plasmid sequence:\n{plasmid_seq}\n"
+            "After a COMPLETE double digest (every recognition site cut once), the circle is linearized into fragments. "
+            "Compute the length in bp of the LARGEST fragment. Report the integer."
+        ),
+        grader={"type": "exact", "params": {"expected": str(largest_frag)}},
+        oracle={
+            "content": (
+                f"Cut sites (1-based starts): {cuts[0]+1}, {cuts[1]+1}, {cuts[2]+1}, {cuts[3]+1}, {cuts[4]+1}. "
+                f"Circular gaps: {gaps}. Largest = {largest_frag} bp.\n"
+                f"FINAL_ANSWER: {largest_frag}"
+            )
+        },
+        negative_controls=[
+            {"content": f"FINAL_ANSWER: {plasmid_len}"},          # total plasmid length
+            {"content": f"FINAL_ANSWER: {second_largest}"},        # second-largest fragment
+            {"content": "FINAL_ANSWER: 5"},                        # fragment count, not length
+        ],
+    ))
+
+    assert len(tasks) == 10
     return tasks
 
 

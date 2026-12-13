@@ -756,7 +756,7 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         f"# AFMBS / TCBS v{AFMBS_VERSION} — Absolute Frontier Model Benchmark Leaderboard",
         "",
         f"- **Run ID:** `{run_id}` · **Generated:** `{datetime.datetime.now().isoformat(timespec='seconds')}`",
-        f"- **Suite:** `260 deterministic tasks` across `16 pillars` (`873/873` benchmark catalog coverage)",
+        f"- **Suite:** `262 deterministic tasks` across `16 pillars` (`873/873` benchmark catalog coverage)",
         f"- **Host:** `{hw.get('chip')}` · `{hw.get('cpu_cores')} CPU / {hw.get('gpu_cores')} GPU` · `{hw.get('ram_gb')} GB RAM` · `macOS {hw.get('macos_version')}` · `iogpu.wired_limit_mb={hw.get('iogpu_wired_limit_mb')}`",
         "",
         "## 1. Composite & Domain Indices (0–100)",
@@ -832,7 +832,7 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 .meta{{color:#94a3b8;font-size:13px;}}
 </style></head><body>
 <h1>AFMBS / TCBS v{html_lib.escape(AFMBS_VERSION)} — Absolute Frontier Model Benchmark Leaderboard</h1>
-<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 260 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, macOS {html_lib.escape(str(hw.get('macos_version')))})</p>
+<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 262 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, macOS {html_lib.escape(str(hw.get('macos_version')))})</p>
 <h2>Overall &amp; Domain Indices</h2>
 <table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Trunc%</th></tr></thead>
 <tbody>{"".join(rows_html)}</tbody></table>
@@ -846,12 +846,12 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 
 
 # =============================================================================
-# M11: MASTER VERIFICATION (260/260 + 873/873) & SEQUENTIAL 7-MODEL RUNNER
+# M11: MASTER VERIFICATION (262/262 + 873/873) & SEQUENTIAL 7-MODEL RUNNER
 # =============================================================================
 
 
 def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
-    print(f"================ AFMBS v{AFMBS_VERSION} MASTER VERIFICATION (260 TASKS + 873 COVERAGE, seed={seed}) ================")
+    print(f"================ AFMBS v{AFMBS_VERSION} MASTER VERIFICATION (262 TASKS + 873 COVERAGE, seed={seed}) ================")
     rc = 0
     if source_md and source_md.exists():
         cov = generate_coverage_artifacts(source_md, source_md.parent)
@@ -860,7 +860,7 @@ def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
     rc |= w3.verify_pillars(w3.TIER_A_PILLARS, seed=seed, label="Tier A (P1–P8, 158 Tasks)")
     rc |= w5.verify_agentic_builders(w5.TIER_B_BUILDERS, seed=seed, label="Tier B (P9–P14 + P16, 84 Envs)")
     rc |= w3.verify_pillars(["p15"], seed=seed, label="Tier C (P15 Multimodal, 18 Tasks)")
-    print(f"\n================ MASTER VERIFICATION {'100% PASS (260/260)' if rc == 0 else 'FAILED'} ================")
+    print(f"\n================ MASTER VERIFICATION {'100% PASS (262/262)' if rc == 0 else 'FAILED'} ================")
     return rc
 
 
@@ -1176,13 +1176,13 @@ def run_master_suite(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{AFMBS_VERSION} Master Suite (All 16 Pillars · 260 Tasks · HTML Radar Leaderboard)")
+    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{AFMBS_VERSION} Master Suite (All 16 Pillars · 262 Tasks · HTML Radar Leaderboard)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     vp = sub.add_parser("verify-p15", help="Verify all 18 P15 multimodal tasks")
     vp.add_argument("--seed", type=int, default=42)
 
-    va = sub.add_parser("verify-all", help="Verify ALL 260 tasks across all 16 pillars + 873 coverage matrix")
+    va = sub.add_parser("verify-all", help="Verify ALL 262 tasks across all 16 pillars + 873 coverage matrix")
     va.add_argument("--source", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "benchmarks_source.md")
     va.add_argument("--seed", type=int, default=42)
 
