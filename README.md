@@ -41,7 +41,7 @@ uv sync --python 3.11 --extra full
 # One-word launcher: install `bench-tc` on your PATH (symlink into a bin dir), then just run `bench-tc`
 chmod +x bench-tc && ln -sf "$PWD/bench-tc" /opt/homebrew/bin/bench-tc   # or ~/.local/bin, /usr/local/bin
 bench-tc           # opens the interactive UI (no args = UI)
-bench-tc verify    # or any subcommand: run, calibrate, trend, judge-run, coverage, list, ...
+bench-tc verify    # or any subcommand: run, calibrate, trend, graph, judge-run, coverage, list, ...
 
 # 1. Regenerate 873-entry coverage matrix & run full verification (267/267)
 .venv/bin/python tcbs_cli.py coverage
@@ -95,6 +95,9 @@ nohup .venv/bin/python tcbs_cli.py run \
 
 # Leaderboard history: per-model index time series across every saved run (ASCII sparklines)
 .venv/bin/python tcbs_cli.py trend --runs-dir runs
+
+# Per-model performance graph: colored index bars in-terminal + self-contained HTML chart
+.venv/bin/python tcbs_cli.py graph --runs-dir runs
 
 # Interactive benchmark UI: pick a model from the roster, run, view full scoring live
 .venv/bin/python tcbs_cli.py ui

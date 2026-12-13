@@ -36,6 +36,13 @@ import tcbs_wave3 as w3  # noqa: E402
 import tcbs_wave4 as w4  # noqa: E402
 import tcbs_wave5 as w5  # noqa: E402
 import tcbs_wave6 as w6  # noqa: E402
+import tcbs_ui as _ui  # noqa: E402  (color helpers for graph bars)
+
+_c = _ui._c
+bold = _ui.bold
+dim = _ui.dim
+green = _ui.green
+yellow = _ui.yellow
 from tcbs_wave1 import (  # noqa: E402
     DEFAULT_MODELS_ORDERED,
     DEFAULT_OMLX_BASE_URL,
@@ -449,6 +456,68 @@ def _fmt_index(v: Optional[float]) -> str:
     return f"{v:.2f}" if isinstance(v, (int, float)) else "—"
 
 
+def _bar(v: Optional[float], width: int = 28, color: str = "96") -> str:
+    if v is None:
+        return dim("·" * width)
+    n = int(round(max(0.0, min(100.0, float(v))) / 100.0 * width))
+    return _c(color, "█" * n) + dim("░" * (width - n))
+
+
+INDEX_COLORS = {"composite": "93", "intelligence": "96", "agentic": "92", "coding": "94", "multimodal": "95"}
+
+
+def cmd_graph(runs_dir: pathlib.Path, out: Optional[pathlib.Path]) -> int:
+    """
+    Per-model performance graph: colored ASCII bars for the 5 indices (latest run per
+    model) plus a per-pillar breakdown, and a self-contained HTML/SVG graph file.
+    """
+    import tcbs_ui as _u
+    bold, dim, green, yellow, _c = _u.bold, _u.dim, _u.green, _u.yellow, _u._c
+    latest: Dict[str, Dict[str, Any]] = {}
+    for f in sorted(runs_dir.rglob("results.json"), key=lambda p: p.stat().st_mtime):
+        try:
+            obj = json.loads(f.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        for mr in obj.get("models", []):
+            summ = mr.get("summary") or {}
+            if summ.get("indices"):
+                latest[mr["model"]] = {"indices": summ["indices"], "pillar_scores": summ.get("pillar_scores") or {},
+                                       "run_id": obj.get("run_id", f.parent.name), "src": str(f)}
+    if not latest:
+        print(yellow("[GRAPH] no results.json with summaries found under " + str(runs_dir)))
+        return 1
+    print(bold("\n  MODEL PERFORMANCE — latest run per model\n"))
+    for m in sorted(latest, key=lambda x: -(latest[x]["indices"].get("composite") or 0)):
+        idx = latest[m]["indices"]
+        print(bold(f"  {m}") + dim(f"  ({latest[m]['run_id']})"))
+        for k in ("composite", "intelligence", "agentic", "coding", "multimodal"):
+            print(f"    {k:<13}{_bar(idx.get(k), 28, INDEX_COLORS[k])} {_fmt_index(idx.get(k))}")
+        print()
+    # HTML/SVG graph
+    out = out or (runs_dir / "graph.html")
+    bars_html = []
+    for m in sorted(latest, key=lambda x: -(latest[x]["indices"].get("composite") or 0)):
+        idx = latest[m]["indices"]
+        rows = []
+        for k in ("composite", "intelligence", "agentic", "coding", "multimodal"):
+            v = idx.get(k) or 0
+            col = "#" + INDEX_COLORS[k]
+            rows.append(f'<div class="row"><span class="lbl">{k}</span>'
+                        f'<span class="bar" style="width:{max(0,min(100,v))}%;background:{col}"></span>'
+                        f'<span class="val">{v:.1f}</span></div>')
+        bars_html.append(f'<div class="card"><h3>{m}</h3>{"".join(rows)}</div>')
+    html = ("<!doctype html><meta charset='utf-8'><title>AFMBS/TCBS Model Graph</title>"
+            "<style>body{background:#0b1220;color:#e2e8f0;font-family:ui-monospace,monospace;padding:24px}"
+            ".card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin:12px 0;max-width:760px}"
+            "h3{margin:0 0 10px;color:#93c5fd}.row{display:flex;align-items:center;gap:8px;margin:4px 0}"
+            ".lbl{width:110px;color:#94a3b8}.bar{height:14px;border-radius:3px}.val{width:48px;text-align:right;color:#cbd5e1}</style>"
+            f"<h1>AFMBS/TCBS — Model Performance Graph</h1>{''.join(bars_html)}")
+    out.write_text(html, encoding="utf-8")
+    print(green(f"  [GRAPH] wrote {out}"))
+    return 0
+
+
 def cmd_ui(base_url: str, out_dir: pathlib.Path) -> int:
     """
     Full interactive benchmark UI (stdlib only, no extra deps): pick a model from the
@@ -617,6 +686,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_tr.add_argument("--runs-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
     p_tr.add_argument("--out", type=pathlib.Path, default=None)
 
+    p_gr = sub.add_parser("graph", help="Per-model performance graph: colored index bars + HTML chart")
+    p_gr.add_argument("--runs-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
+    p_gr.add_argument("--out", type=pathlib.Path, default=None)
+
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
@@ -700,6 +773,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
     if args.cmd == "trend":
         return cmd_trend(args.runs_dir, args.out)
+    if args.cmd == "graph":
+        return cmd_graph(args.runs_dir, args.out)
     if args.cmd == "ui":
         import tcbs_ui
         vd = args.vault_dir

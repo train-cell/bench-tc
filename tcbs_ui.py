@@ -58,20 +58,24 @@ def pillar_col(pid: str, s: str) -> str:
 
 
 LOGO = r"""
-████████╗██████╗ ██████╗ ███████╗     ████████╗ ██████╗
-╚══██╔══╝██╔══██╗██╔══██╗██╔════╝     ╚══██╔══╝██╔════╝
-   ██║   ██████╔╝██████╔╝███████╗█████╗  ██║   ██║
-   ██║   ██╔══██╗██╔══██╗╚════██║╚════╝  ██║   ██║
-   ██║   ██║  ██║██████╔╝███████║        ██║   ╚██████╗
-   ╚═╝   ╚═╝  ╚═╝╚═════╝ ╚══════╝        ╚═╝    ╚═════╝
-       T R A I N I N G   C E L L   ·   B E N C H M A R K
+██████╗ ███████╗███╗   ██╗ ██████╗██╗  ██║   ████████╗ ██████╗
+██╔══██╗██╔════╝████╗  ██║██╔════╝██║  ██║   ╚══██╔══╝██╔════╝
+██████╔╝█████╗  ██╔██╗ ██║██║     ███████║█████╗██║   ██║
+██╔══██╗██╔══╝  ██║╚██╗██║██║     ██╔══██║╚════╝██║   ██║
+██████╔╝███████╗██║ ╚████║╚██████╗██║  ██║      ██║   ╚██████╗
+╚═════╝ ╚══════╝╚═╝  ╚═══╝╚═════╝╚═╝  ╚═╝      ╚═╝    ╚═════╝
 """
+LOGO_SUB = "T R A I N I N G   C E L L   ·   B E N C H - T C   ·   A F M B S"
+# Hermes-style gold -> amber -> bronze row gradient (ANSI 256).
+LOGO_ROW_COLORS = ["38;5;220", "38;5;220", "38;5;214", "38;5;214", "38;5;172", "38;5;172"]
 TAGLINE = "Absolute Frontier Model Benchmark System · deterministic · contamination-resistant · local"
 
 
 def _gradient_logo() -> str:
-    return "\n".join(_c(GRADIENT[i % len(GRADIENT)], ln) if ln.strip() else ln
-                     for i, ln in enumerate(LOGO.splitlines()))
+    rows = [l for l in LOGO.splitlines() if l.strip()]
+    out = [_c(LOGO_ROW_COLORS[i % len(LOGO_ROW_COLORS)], l) for i, l in enumerate(rows)]
+    out.append(_c("38;5;172", LOGO_SUB))
+    return "\n".join(out)
 
 
 def _strip(s: str) -> str:
@@ -109,6 +113,8 @@ HELP_TEXT = """\
   @G@calibrate@/G@  Difficulty calibration: per-task pass rate vs 20-70% window.
 
   @G@trend@/G@      Leaderboard history: per-model index time series + sparklines.
+
+  @G@graph@/G@      Per-model performance graph: colored index bars + HTML chart.
 
   @G@docs@/G@       Browse every benchmark Markdown document (colored pager).
 
@@ -372,6 +378,9 @@ def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]
             _act_calibrate(base_url, out_dir)
         elif low.startswith("trend"):
             _act_trend(out_dir)
+        elif low.startswith("graph"):
+            import tcbs_cli
+            tcbs_cli.cmd_graph(out_dir, None)
         elif low.startswith("doc"):
             _act_docs()
         elif low.startswith("vault save"):
