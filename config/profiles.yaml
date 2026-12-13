@@ -1,4 +1,4 @@
-# AFMBS v3 / Train Cell Benchmark Suit — Run Profiles
+# bench-tc v3 — Run Profiles
 profiles:
   quick:
     description: "Fast 16-pillar smoke & regression run (~60 tasks across all 3 tiers)"
@@ -8,7 +8,7 @@ profiles:
     tier_c_per_pillar: 4
     target_tasks: 57
   standard:
-    description: "Default full 16-pillar frontier evaluation (267 tasks: 162 Tier A, 88 Tier B, 18 Tier C)"
+    description: "Default full 16-pillar frontier evaluation (267 tasks: 162 Tier A, 87 Tier B, 18 Tier C)"
     seeds_offset: [0]
     target_tasks: 267
     pillar_counts:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-AFMBS / TCBS v3.0.0 — Tier B Agentic Frontier Expansion (+30 Environments)
-==========================================================================
+bench-tc v3.0.0 — Tier B Agentic Frontier Expansion (+33 Environments)
+======================================================================
 Adds 30 non-saturated, stateful, oracle-verified agentic environments across
 Pillars P09–P14 and P16:
   - P09 Terminal & Autonomous Coding:       +6 (10 -> 16)

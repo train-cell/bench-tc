@@ -1,7 +1,7 @@
 # bench-tc — Getting Started
 
-`bench-tc` is the one-word entry point to the **Train Cell Benchmark Suit (AFMBS / TCBS)**:
-a local, reproducible, contamination-resistant frontier benchmark for LLMs. It runs the full
+`bench-tc` is the one-word entry point to the **bench-tc** frontier LLM benchmark suite:
+a local, reproducible, contamination-resistant benchmark harness for LLMs. It runs the full
 16-pillar / 267-task suite against any local (oMLX / Splash) **or** frontier (remote
 OpenAI-compatible) model, scores it deterministically, and shows everything in a colorful
 terminal UI.
@@ -11,8 +11,8 @@ terminal UI.
 ## 1. Install
 
 ```zsh
-git clone <repo> train-cell-benchmark-suit
-cd train-cell-benchmark-suit
+git clone <repo> bench-tc
+cd bench-tc
 uv sync --python 3.11 --extra full          # creates .venv with all deps
 
 # One-word launcher on your PATH:
@@ -38,6 +38,7 @@ for the full command list, `quit` to exit. Inside the UI:
 | `calibrate` | Difficulty calibration: per-task pass rate vs the 20–70% frontier window. |
 | `trend`   | Leaderboard history: per-model index time series + sparklines. |
 | `graph`   | Per-model performance graph: colored index bars + `runs/graph.html`. |
+| `models`  | List all configured local + frontier models with their backend and endpoint. |
 | `docs`    | Browse every benchmark Markdown document. |
 | `vault save` / `vault find` | Save latest results into the Vault / search Vault notes. |
 | `help` / `clear` / `quit` | Help / redraw / exit. |
@@ -48,7 +49,7 @@ for the full command list, `quit` to exit. Inside the UI:
 bench-tc verify                 # verify all 267 tasks (oracles 100%, negative controls 0%) + 873 coverage
 bench-tc list                   # list the task inventory
 bench-tc coverage               # regenerate COVERAGE.md / coverage.json / task_inventory.json
-bench-tc run --models all --profile standard --samples 3 --resume tcbs-v3-std
+bench-tc run --models all --profile standard --samples 3 --resume bench-tc-v3-std
 bench-tc calibrate --model Inkling-2-Mini-pi-adapted-MLX-4-8bit --profile quick
 bench-tc trend --runs-dir runs
 bench-tc graph --runs-dir runs
@@ -92,11 +93,11 @@ Then `bench-tc models` shows it and `bench-tc run --models all` includes it.
 Results can be saved into and searched from your Obsidian Vault:
 
 ```zsh
-export TCBS_VAULT_DIR=~/AI-Lab/vault    # or pass --vault-dir
-bench-tc ui                              # then: vault save / vault find <query>
+export BENCH_TC_VAULT_DIR=~/AI-Lab/vault    # or pass --vault-dir (TCBS_VAULT_DIR also supported)
+bench-tc                                    # then: vault save / vault find <query>
 ```
 
-Notes land in `<vault>/benchmarks/tcbs/<run>.md`.
+Notes land in `<vault>/benchmarks/bench-tc/<run>.md`.
 
 ## 6. Profiles
 
@@ -124,4 +125,4 @@ Notes land in `<vault>/benchmarks/tcbs/<run>.md`.
   `.venv/bin/python tcbs_cli.py`.
 - A frontier model errors → its `api_key_env` is unset; `export` the key (see §4).
 - No color → the terminal is piped or `NO_COLOR=1`; run interactively.
-- Vault features say "unset" → set `TCBS_VAULT_DIR` or pass `--vault-dir`.
+- Vault features say "unset" → set `BENCH_TC_VAULT_DIR` or pass `--vault-dir`.

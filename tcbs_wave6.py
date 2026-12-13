@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Wave 6: Tier C Multimodal, Master Scoring, HTML Radar Report & CLI (M9 + M10 + M11)
-==============================================================================================
-Completes 100% of the Absolute Frontier Model Benchmark System v2 (160/160 standard
+bench-tc v3 — Wave 6: Tier C Multimodal, Master Scoring, HTML Radar Report & Runner
+===================================================================================
+Completes 100% of bench-tc v3 (267/267 standard tasks across 16 pillars):
 tasks across all 16 pillars + 873/873 coverage verification):
   - M9  (P15 Multimodal & Grounded, 12 capability-gated tasks):
         OCR (CER), Chart QA, Invoice Extraction (F1), Multi-Page Doc QA,
@@ -758,7 +758,7 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
 
     # --- Markdown ---
     md = [
-        f"# AFMBS / TCBS v{AFMBS_VERSION} — Absolute Frontier Model Benchmark Leaderboard",
+        f"# bench-tc v{AFMBS_VERSION} — Frontier LLM Benchmark Leaderboard",
         "",
         f"- **Run ID:** `{run_id}` · **Generated:** `{datetime.datetime.now().isoformat(timespec='seconds')}`",
         f"- **Suite:** `267 deterministic tasks` across `16 pillars` (`873/873` benchmark catalog coverage)",
@@ -826,7 +826,7 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         )
     radars = "".join(_svg_radar_chart(mr["model"], mr["summary"]["pillar_scores"]) for mr in ranked)
     html_text = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>AFMBS v{html_lib.escape(AFMBS_VERSION)} Leaderboard — {html_lib.escape(run_id)}</title>
+<html lang="en"><head><meta charset="utf-8"><title>bench-tc v{html_lib.escape(AFMBS_VERSION)} Leaderboard — {html_lib.escape(run_id)}</title>
 <style>
 body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f172a;color:#e2e8f0;margin:28px;}}
 h1,h2{{color:#38bdf8;}} table{{border-collapse:collapse;width:100%;margin:16px 0;background:#1e293b;}}
@@ -836,7 +836,7 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 .radar-card{{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px;text-align:center;}}
 .meta{{color:#94a3b8;font-size:13px;}}
 </style></head><body>
-<h1>AFMBS / TCBS v{html_lib.escape(AFMBS_VERSION)} — Absolute Frontier Model Benchmark Leaderboard</h1>
+<h1>bench-tc v{html_lib.escape(AFMBS_VERSION)} — Frontier LLM Benchmark Leaderboard</h1>
 <p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 267 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, macOS {html_lib.escape(str(hw.get('macos_version')))})</p>
 <h2>Overall &amp; Domain Indices</h2>
 <table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Trunc%</th></tr></thead>
@@ -856,7 +856,7 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 
 
 def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
-    print(f"================ AFMBS v{AFMBS_VERSION} MASTER VERIFICATION (267 TASKS + 873 COVERAGE, seed={seed}) ================")
+    print(f"================ bench-tc v{AFMBS_VERSION} MASTER VERIFICATION (267 TASKS + 873 COVERAGE, seed={seed}) ================")
     rc = 0
     if source_md and source_md.exists():
         cov = generate_coverage_artifacts(source_md, source_md.parent)
@@ -1095,7 +1095,7 @@ def run_master_suite(
                     worklist.append(("single", t))
 
     if dry_run:
-        print(f"[DRY-RUN] AFMBS v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency}")
+        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency}")
         for m in models:
             print(f"  Model: {m}")
         counts = collections.Counter(obj.pillar if k == "single" else obj["pillar"] for k, obj in worklist)
@@ -1110,13 +1110,30 @@ def run_master_suite(
     for m_idx, model in enumerate(models, 1):
         # Per-model endpoint: local backends (omlx/splash) and frontier backends both resolve
         # from models.yaml; API keys come from the environment, never hardcoded. An explicit
-        # --base-url (Engine A/B, custom backend) overrides per-model resolution.
+        # --base-url (Engine A/B, custom backend) overrides the URL while preserving env auth.
         m_base, m_auth, eff_backend = w1.resolve_model_endpoint(model)
-        if base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"):
+        explicit_override = bool(base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"))
+        if explicit_override:
+            same_as_cfg = base_url.rstrip("/") == m_base.rstrip("/")
             m_base = base_url
-            eff_backend = backend_name
-            m_auth = w1.load_omlx_api_key() if eff_backend == "omlx" else ""
+            if not same_as_cfg:
+                prev_backend = eff_backend
+                eff_backend = backend_name
+                if eff_backend == "omlx":
+                    m_auth = w1.load_omlx_api_key()
+                elif prev_backend in ("omlx", "splash"):
+                    m_auth = ""  # never leak local oMLX key to an unrelated custom/splash URL
+        else:
+            missing_env = w1.model_missing_api_key_env(model)
+            if missing_env:
+                print(f"\n  [SKIP] {model} ({eff_backend}): required env var `{missing_env}` is unset (set it to run this frontier model).", flush=True)
+                continue
         client = OpenAICompatClient(m_base, m_auth)
+        if not explicit_override and eff_backend not in ("omlx",):
+            st_chk, _ = client.list_models()
+            if st_chk != 200:
+                print(f"\n  [SKIP] {model} ({eff_backend} @ {m_base}): endpoint unreachable or unauthorized (HTTP {st_chk}).", flush=True)
+                continue
         vram = VRAMManager(omlx_root=m_base.replace("/v1", "")) if eff_backend == "omlx" else None
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", model)
         ckpt_path = run_dir / f"{slug}.jsonl"
@@ -1128,7 +1145,7 @@ def run_master_suite(
                     done_map[d["task_id"]] = d
 
         pending = [(kind, obj) for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) not in done_map]
-        print(f"\n==================== AFMBS v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({len(pending)} pending / {len(worklist)} total) ====================", flush=True)
+        print(f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({len(pending)} pending / {len(worklist)} total) ====================", flush=True)
 
         cap: Optional[CapabilityProfile] = None
         if pending:
@@ -1186,12 +1203,16 @@ def run_master_suite(
             desktop_report.write_text(md_text, encoding="utf-8")
         print(f"  [MODEL SCORE] {model}: Composite={summary['indices']['composite']} | Intel={summary['indices']['intelligence']} | Agentic={summary['indices']['agentic']} | MM={summary['indices']['multimodal']}", flush=True)
 
-    print(f"\n=== AFMBS v{AFMBS_VERSION} RUN COMPLETE ===\nHTML Report: {run_dir / 'report.html'}\nMarkdown:    {run_dir / 'leaderboard.md'}")
+    if not (run_dir / "results.json").exists():
+        (run_dir / "results.json").write_text(json.dumps({"run_id": run_dir.name, "version": AFMBS_VERSION, "hardware": hw, "models": model_reports}, indent=2, ensure_ascii=False), encoding="utf-8")
+        render_reports(run_dir.name, run_dir, model_reports, hw)
+
+    print(f"\n=== bench-tc v{AFMBS_VERSION} RUN COMPLETE ===\nHTML Report: {run_dir / 'report.html'}\nMarkdown:    {run_dir / 'leaderboard.md'}")
     return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{AFMBS_VERSION} Master Suite (All 16 Pillars · 267 Tasks · HTML Radar Leaderboard)")
+    p = argparse.ArgumentParser(description=f"bench-tc v{AFMBS_VERSION} Master Suite (All 16 Pillars · 267 Tasks · HTML Radar Leaderboard)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     vp = sub.add_parser("verify-p15", help="Verify all 18 P15 multimodal tasks")
@@ -1206,7 +1227,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sm.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     sm.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "runs/smoke")
 
-    ra = sub.add_parser("run-all", help="Run AFMBS sequentially across models with VRAM offload & HTML radar report")
+    ra = sub.add_parser("run-all", help="Run bench-tc sequentially across models with VRAM offload & HTML radar report")
     ra.add_argument("--models", default="all")
     ra.add_argument("--pillars", default=",".join(ALL_16_PILLARS))
     ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs to run")
@@ -1222,7 +1243,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     ra.add_argument("--resume", default=None)
     ra.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "runs")
-    ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/afmbs_leaderboard.md").expanduser())
+    ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/bench_tc_leaderboard.md").expanduser())
 
     args = p.parse_args(argv)
     if args.cmd == "verify-p15":
@@ -1240,7 +1261,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
     pillars = [x.strip() for x in args.pillars.split(",") if x.strip()]
     t_filter = [x.strip() for x in args.tasks.split(",") if x.strip()] if args.tasks else None
-    run_id = args.resume or f"afmbs-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+    run_id = args.resume or f"bench-tc-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     return run_master_suite(
         models=models, pillars=pillars, profile=args.profile, samples=args.samples,
         seed=args.seed, temperature=args.temperature, base_url=args.base_url,

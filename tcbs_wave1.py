@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Wave 1 Core Monolith (Milestones M0 + M1 + M2)
-=========================================================
-Absolute Frontier Model Benchmark System v2 for Apple Silicon (oMLX / Splash).
+bench-tc v3 — Wave 1 Core Monolith (Milestones M0 + M1 + M2)
+============================================================
+bench-tc frontier LLM benchmark harness for Apple Silicon (oMLX / Splash / remote APIs).
 
 Implements:
 - M0: Normative `benchmarks_source.md` parser (exact 873-entry validation across 11
@@ -90,7 +90,8 @@ except ImportError:
 # CONSTANTS, YAML CONFIG LOADER, HOST DEFAULTS & ORDERED 7-MODEL ROSTER
 # =============================================================================
 
-AFMBS_VERSION = "3.0.0"
+BENCH_TC_VERSION = "3.0.0"
+AFMBS_VERSION = BENCH_TC_VERSION  # backwards-compatible alias
 ROOT_DIR = pathlib.Path(__file__).resolve().parent
 CONFIG_DIR = ROOT_DIR / "config"
 OMLX_SETTINGS_PATH = pathlib.Path("~/.omlx/settings.json").expanduser()
@@ -613,7 +614,7 @@ def build_standard_task_inventory() -> List[Dict[str, Any]]:
         ("p16_longmem_agent_01", "p16", "LongMemEval-Agentic: Multi-Session State & Updates", "frontier", ["tools"], ["memory", "agentic"]),
         ("p16_ebr_learn_01", "p16", "EBR-Bench Style: 5-Episode Unfamiliar Game Learning Slope", "ceiling", ["tools"], ["memory", "continual"]),
         ("p16_ruledrift_01", "p16", "Rule-Drift Adaptation: Silent Mid-Stream Rule Change", "frontier", ["tools"], ["memory", "continual", "v3"]),
-        ("p16_apprentice_01", "p16", "ApprenticeBench: Mentor-Feedback Memory Applied In Fresh Eval", "frontier", ["tools"], ["memory", "continual", "v3"]),
+        ("p16_apprentice_01", "p16", "ApprenticeBench: Multi-Batch Bill Processing w/ Mentor Feedback", "frontier", ["tools"], ["memory", "continual", "v3"]),
         ("p16_drift_adapt_01", "p16", "Continual Learning: Mid-Stream Silent Rule Drift & Memory Update", "ceiling", ["tools"], ["memory", "continual", "v3"]),
     ]
     out: List[Dict[str, Any]] = []
@@ -866,7 +867,7 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     }
     if eid in gr_map:
         tids, note = gr_map[eid]
-        return make("PROXIED", tids, tids[0], f"AFMBS native Greek task: {note}")
+        return make("PROXIED", tids, tids[0], f"bench-tc native Greek task: {note}")
 
     # --- 1b. LABBench2 (biology-research tasks: literature, tables, bioinformatics files) ---
     if "labbench" in low:
@@ -1000,8 +1001,8 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     ]
     if any(re.search(p, low) for p in agg_internal_pats):
         if "index" in low or "leaderboard" in low:
-            proxy = "AFMBS Composite / Domain Indices"
-            reason = "Aggregate meta-index; reproduced directly as AFMBS Intelligence/Agentic/Coding/Multimodal/Composite indices."
+            proxy = "bench-tc Composite / Domain Indices"
+            reason = "Aggregate meta-index; reproduced directly as bench-tc Intelligence/Agentic/Coding/Multimodal/Composite indices."
         elif any(k in low for k in ("embed", "rerank", "vidore", "miracl", "nanobeir", "mkqa")):
             proxy = "P6/P11 (p06_aalcr_01, p11_browsecomp_plus_01)"
             reason = "Dedicated embedding/reranker retrieval benchmark (not generative LLM); proxied by P6/P11 retrieval tasks."
@@ -1010,7 +1011,7 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
             reason = "Provider-internal or safety-refusal/honeypot suite; proxied by P13 scope adherence & refusal tasks."
         else:
             proxy = "P10/P12 (p10_entops_01, p12_finagent_01, p12_legal_01)"
-            reason = "Provider-internal, private, or undisclosed evaluation set; proxied by nearest deterministic AFMBS task family."
+            reason = "Provider-internal, private, or undisclosed evaluation set; proxied by nearest deterministic bench-tc task family."
         return make("NOT_LOCALLY_REPRODUCIBLE", [], proxy, reason)
 
     # --- 3. GATED BENCHMARKS (TOOL, VM, MODALITY, OR CONTEXT-LENGTH GATED) ---
@@ -1330,7 +1331,7 @@ def classify_benchmark_entry(entry: Dict[str, Any]) -> Dict[str, Any]:
     if "apex-1" in low:
         return make("PROXIED", ["p12_gdp_pdf_01", "p12_finagent_01"], "P12", "Single-turn professional deliverable proxy.")
     if "intelligence per watt" in low:
-        return make("PROXIED", ["p01_lcb_01", "p02_aime_01"], "Telemetry (Quality/s & Quality/GB + optional powermetrics)", "Local efficiency telemetry reported alongside every AFMBS index.")
+        return make("PROXIED", ["p01_lcb_01", "p02_aime_01"], "Telemetry (Quality/s & Quality/GB + optional powermetrics)", "Local efficiency telemetry reported alongside every bench-tc index.")
 
     return make("PROXIED", ["p03_mmlupro_01", "p07_calib_01"], "P3/P7", "General cross-domain deterministic proxy.")
 
@@ -1388,7 +1389,7 @@ def generate_coverage_artifacts(
     coverage_obj = {
         "afmbs_version": AFMBS_VERSION,
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
-        "source_file": str(source_md),
+        "source_file": source_md.name,
         "total_entries": len(mapped),
         "total_families": len(families),
         "unmapped_count": 0,
@@ -1417,7 +1418,7 @@ def generate_coverage_artifacts(
 
     # Render COVERAGE.md
     md_lines = [
-        f"# AFMBS v3 ({AFMBS_VERSION}) — Normative Coverage Matrix (873/873 Entries)",
+        f"# bench-tc (v{AFMBS_VERSION}) — Normative Coverage Matrix (873/873 Entries)",
         "",
         f"- **Generated:** `{coverage_obj['generated_at']}`",
         f"- **Source Catalogue:** `{source_md.name}` (865 BenchLM + 8 Greek supplement = **873** entries)",
@@ -1477,7 +1478,7 @@ def generate_coverage_artifacts(
     for t in STANDARD_TASK_INVENTORY:
         by_p[t["pillar"]].append(t)
     inv_lines = [
-        f"# AFMBS v3 ({AFMBS_VERSION}) — 16-Pillar Standard Task Inventory ({len(STANDARD_TASK_INVENTORY)} Scored Tasks)",
+        f"# bench-tc (v{AFMBS_VERSION}) — 16-Pillar Standard Task Inventory ({len(STANDARD_TASK_INVENTORY)} Scored Tasks)",
         "",
         "| Pillar | Count | Task IDs |",
         "| --- | ---: | --- |",
@@ -1489,6 +1490,36 @@ def generate_coverage_artifacts(
         caps = ", ".join(t["capabilities_required"]) or "-"
         inv_lines.append(f"| `{t['id']}` | {t['pillar'].upper()} | {t['difficulty']} | {caps} | {t['title']} |")
     (out_dir / "TASK_INVENTORY.md").write_text("\n".join(inv_lines) + "\n", encoding="utf-8")
+
+    # Render COVERAGE_AUDIT.md (per-category audit view with full status labels)
+    by_cat: Dict[str, List[Dict[str, Any]]] = collections.defaultdict(list)
+    for r in mapped:
+        by_cat[r["category"]].append(r)
+    audit_lines = [
+        f"# bench-tc Coverage Audit — all {len(mapped)} entries mapped to existing tasks",
+        "",
+        f"Generated from coverage.json (v{AFMBS_VERSION}). Status counts: "
+        f"PROXIED={status_counts['PROXIED']}, GATED={status_counts['GATED']}, "
+        f"NOT_LOCALLY_REPRODUCIBLE={status_counts['NOT_LOCALLY_REPRODUCIBLE']}",
+        "",
+    ]
+    for cat in EXPECTED_CATEGORY_COUNTS:
+        crows = by_cat.get(cat, [])
+        audit_lines.extend([
+            f"## {cat} ({len(crows)} entries)",
+            "",
+            "| ID | Benchmark | Status | Mapped tasks | Proxy/Note |",
+            "|---|---|---|---|---|",
+        ])
+        for r in crows:
+            bench_esc = str(r["benchmark"]).replace("|", "\\|")
+            tids_str = ", ".join(r["task_ids"]) if r["task_ids"] else "—"
+            proxy_esc = str(r["proxy"] or "—").replace("|", "\\|")
+            audit_lines.append(
+                f"| {r['id']} | {bench_esc} | {r['status']} | {tids_str} | {proxy_esc} |"
+            )
+        audit_lines.append("")
+    (out_dir / "COVERAGE_AUDIT.md").write_text("\n".join(audit_lines) + "\n", encoding="utf-8")
 
     return coverage_obj
 
@@ -1536,6 +1567,18 @@ def resolve_model_endpoint(model_id: str) -> Tuple[str, str, str]:
     return base, api_key, backend
 
 
+def model_missing_api_key_env(model_id: str) -> Optional[str]:
+    """Return the required env var name if model's backend declares api_key_env and it is unset."""
+    models = {m.get("id"): m for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict)}
+    m = models.get(model_id) or {}
+    backend = m.get("backend") or "omlx"
+    bc = _backend_cfg(backend)
+    key_env = m.get("api_key_env") or bc.get("api_key_env") or ""
+    if key_env and not os.environ.get(key_env, ""):
+        return str(key_env)
+    return None
+
+
 def all_models_with_backends() -> List[Tuple[str, str]]:
     """[(model_id, backend)] for every configured model (local + frontier)."""
     return [(m.get("id"), m.get("backend") or "omlx")
@@ -1579,7 +1622,7 @@ def sample_inference_tree_memory_gb() -> Tuple[float, float]:
         for proc in psutil.process_iter(["pid", "cmdline", "memory_info"]):
             try:
                 cmd = " ".join(proc.info.get("cmdline") or []).lower()
-                if ("omlx-server" in cmd or "omlx serve" in cmd or "splash" in cmd) and "afmbs" not in cmd:
+                if ("omlx-server" in cmd or "omlx serve" in cmd or "splash" in cmd) and "afmbs" not in cmd and "bench-tc" not in cmd:
                     pids.append(proc.info["pid"])
                     mi = proc.info.get("memory_info")
                     if mi:
@@ -1590,7 +1633,7 @@ def sample_inference_tree_memory_gb() -> Tuple[float, float]:
         out = _run_cmd_out(["ps", "-eo", "pid=,rss=,command="])
         for line in out.splitlines():
             low = line.lower()
-            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low:
+            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low and "bench-tc" not in low:
                 parts = line.strip().split(None, 2)
                 if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
                     pids.append(int(parts[0]))
@@ -1607,7 +1650,7 @@ def sample_macos_footprint_gb(pids: Optional[List[int]] = None) -> float:
         out = _run_cmd_out(["ps", "-eo", "pid=,command="])
         for line in out.splitlines():
             low = line.lower()
-            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low:
+            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low and "bench-tc" not in low:
                 p = line.strip().split(None, 1)[0]
                 if p.isdigit():
                     pids.append(int(p))
@@ -2311,7 +2354,7 @@ _NET_BLOCK_SITECUSTOMIZE = textwrap.dedent(
     """
     import socket, urllib.request, http.client
     def _afmbs_blocked(*args, **kwargs):
-        raise PermissionError("AFMBS sandbox: outbound network is strictly blocked")
+        raise PermissionError("bench-tc sandbox: outbound network is strictly blocked")
     socket.socket = _afmbs_blocked
     socket.create_connection = _afmbs_blocked
     urllib.request.urlopen = _afmbs_blocked
@@ -2402,7 +2445,7 @@ class SandboxExecutor:
 
             stdout, stderr = proc.communicate(timeout=5)
             wall_s = round(time.perf_counter() - t0, 3)
-            net_blocked = "AFMBS sandbox: outbound network is strictly blocked" in (stderr + stdout)
+            net_blocked = "bench-tc sandbox: outbound network is strictly blocked" in (stderr + stdout)
             return SandboxResult(
                 returncode=proc.returncode if proc.returncode is not None else -9,
                 stdout=stdout,
@@ -2426,7 +2469,7 @@ class SandboxExecutor:
             return SandboxResult(
                 returncode=126,
                 stdout="",
-                stderr=f"AFMBS sandbox: command '{argv[0] if argv else ''}' not in allowlist",
+                stderr=f"bench-tc sandbox: command '{argv[0] if argv else ''}' not in allowlist",
                 timed_out=False,
                 oom_killed=False,
                 network_blocked_triggered=False,
@@ -3165,7 +3208,7 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
             print(f"  [FAIL] {name}: {e}")
             failed += 1
 
-    print("=== AFMBS v2 Wave 1 Self-Test Suite (M0 + M1 + M2) ===")
+    print(f"=== bench-tc v{AFMBS_VERSION} Wave 1 Self-Test Suite (M0 + M1 + M2) ===")
 
     # 1. Task inventory integrity
     def t_inventory() -> None:
@@ -3178,7 +3221,7 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
         t3 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=43)
         assert t1.task_hash() == t2.task_hash() and t1.task_hash() != t3.task_hash()
 
-    run_test("M0: 16-Pillar 260-Task Blueprint & Deterministic Hashing", t_inventory)
+    run_test("M0: 16-Pillar 267-Task Blueprint & Deterministic Hashing", t_inventory)
 
     # 2. Coverage parser (873/873)
     if source_md and source_md.exists():
@@ -3271,6 +3314,21 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
         assert G({"content": '{"afm":"094014201","date":"11 Δεκεμβρίου 2026","amount":"1.234,56 €","vat":"296,29 €","issuer":"Εταιρεία"}'}, gr_spec).passed
         assert not G({"content": '{"afm":"094014202","date":"2026-12-11","amount":"1234.56","vat":"296.29","issuer":"Εταιρεία"}'}, gr_spec).passed
         assert G({"content": "Απάντηση: Δεν αναφέρεται στο κείμενο."}, {"type": "greek", "params": {"mode": "abstention"}}).passed
+        # 15. calibrated_prob (JevBench Brier)
+        cp_spec = {"type": "calibrated_prob", "params": {"items": [{"id": "P1", "label": 1}, {"id": "P2", "label": 0}], "max_brier": 0.12}}
+        assert G({"content": '{"predictions": {"P1": 0.95, "P2": 0.05}}'}, cp_spec).passed
+        assert not G({"content": '{"predictions": {"P1": 0.1, "P2": 0.9}}'}, cp_spec).passed
+        # 16. structured_multi (JSON + YAML + CSV)
+        sm_spec = {"type": "structured_multi", "params": {"expected_rows": [{"k": "a", "v": 1}]}}
+        assert G({"content": '```json\n[{"k":"a","v":1}]\n```\n```yaml\n- k: a\n  v: 1\n```\n```csv\nk,v\na,1\n```'}, sm_spec).passed
+        assert not G({"content": '```json\n[]\n```'}, sm_spec).passed
+        # 17. cruxeval
+        assert G({"content": "FINAL_ANSWER: [1, 2]"}, {"type": "cruxeval", "params": {"expected": [1, 2]}}).passed
+        assert not G({"content": "FINAL_ANSWER: [2, 1]"}, {"type": "cruxeval", "params": {"expected": [1, 2]}}).passed
+        # 18. lean4_proof
+        lp_spec = {"type": "lean4_proof", "params": {"required_signature": "theorem t : True", "offline_required_tokens": ["trivial"]}}
+        assert G({"content": "```lean4\ntheorem t : True := by trivial\n```"}, lp_spec).passed
+        assert not G({"content": "```lean4\ntheorem t : True := by sorry\n```"}, lp_spec).passed
 
     run_test("M2: All 18 Deterministic Graders (Oracle 1.0 & Negative 0.0)", t_graders)
 
@@ -3302,7 +3360,7 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description=f"AFMBS v2 ({AFMBS_VERSION})")
+    p = argparse.ArgumentParser(description=f"bench-tc v{AFMBS_VERSION} Core")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     p_cov = sub.add_parser("coverage", help="Parse benchmarks_source.md (873/873) -> COVERAGE.md & coverage.json")
@@ -3355,7 +3413,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return run_wave1_selftests(src, args.out_dir)
 
     if args.cmd == "run":
-        print(f"[DRY-RUN] AFMBS {AFMBS_VERSION} | profile={args.profile} | tasks={len(STANDARD_TASK_INVENTORY)}")
+        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={args.profile} | tasks={len(STANDARD_TASK_INVENTORY)}")
         print("Sequential 9-model roster (with Vault + oMLX VRAM offload):")
         for i, m in enumerate(DEFAULT_MODELS_ORDERED, 1):
             print(f"  {i}. {m}")

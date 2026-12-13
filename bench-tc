@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# AFMBS / TCBS — one-word launcher: `bench` (or `bench <subcommand>`).
+# bench-tc — one-word launcher: `bench-tc` (or `bench-tc <subcommand>`).
 # Resolves the repo root from its own (possibly symlinked) location, so it is
 # portable and leaks no absolute home path. Prefers the repo venv, falls back to python3.
 set -euo pipefail
 src="${BASH_SOURCE[0]}"
-while [ -L "$src" ]; do src="$(readlink "$src")"; done
-ROOT="$(cd "$(dirname "$src")" && pwd)"
-PY="$ROOT/.venv/bin/python"
-[ -x "$PY" ] || PY="$(command -v python3)"
+while [ -L "$src" ]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  target="$(readlink "$src")"
+  [[ "$target" = /* ]] && src="$target" || src="$dir/$target"
+done
+ROOT="$(cd -P "$(dirname "$src")" && pwd)"
+PY="${BENCH_TC_PYTHON:-${AFMBS_PYTHON:-$ROOT/.venv/bin/python}}"
+[ -x "$PY" ] || PY="$(command -v python3.11 || command -v python3)"
 if [ "$#" -eq 0 ]; then
   exec "$PY" "$ROOT/tcbs_cli.py" ui
 fi

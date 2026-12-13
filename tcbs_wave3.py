@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Wave 3: Tier A Coding, Strict IF & Tool Calling (Milestone M4)
+bench-tc v3 — Wave 3: Tier A Coding, Strict IF & Tool Calling (Milestone M4)
 =========================================================================
 Implements 40 complete, original, self-verified tasks completing 100% of Tier A
 (94/94 tasks across P1–P8 -> Full AFMBS Intelligence Index):
@@ -1709,7 +1709,7 @@ TIER_A_PILLARS = ["p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08"]
 
 
 def verify_pillars(pillar_list: List[str], seed: int = 42, label: str = "Wave 3") -> int:
-    print(f"=== AFMBS v2 {label} Self-Verification (seed={seed}) ===")
+    print(f"=== bench-tc {label} Self-Verification (seed={seed}) ===")
     total = 0
     failed = 0
     for pid in pillar_list:
@@ -1852,14 +1852,14 @@ def run_tier_a_live(
 
     leaderboard.sort(key=lambda x: -x["intelligence_index"])
     (out_dir / "tier_a_leaderboard.json").write_text(json.dumps(leaderboard, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("\n=== AFMBS INTELLIGENCE INDEX (TIER A: P1–P8) ===")
+    print("\n=== bench-tc INTELLIGENCE INDEX (TIER A: P1–P8) ===")
     for rank, r in enumerate(leaderboard, 1):
         print(f"  #{rank} {r['model']}: {r['intelligence_index']:.1f}/100 | {r['pillar_scores']}")
     return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="AFMBS v2 Wave 3 (P1, P4, P5 — 40 Tasks) + Full Tier A (94 Tasks)")
+    p = argparse.ArgumentParser(description="bench-tc Wave 3 (P1, P4, P5 + Full Tier A)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pv = sub.add_parser("verify", help="Verify all 40 Wave 3 tasks (P1, P4, P5)")

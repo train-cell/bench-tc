@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Wave 2: Tier A Reasoning, Math, STEM, Long-Context & Greek (M3 + M5)
+bench-tc v3 — Wave 2: Tier A Reasoning, Math, STEM, Long-Context & Greek (M3 + M5)
 ===============================================================================
 Implements 54 complete, original, self-verified tasks matching the normative
 TASK_INVENTORY blueprint from Wave 1:
@@ -1688,7 +1688,7 @@ WAVE2_PILLARS = ["p02", "p03", "p06", "p07", "p08"]
 
 
 def verify_wave2(seed: int = 42) -> int:
-    print(f"=== AFMBS v2 Wave 2 Self-Verification (seed={seed}) ===")
+    print(f"=== bench-tc Wave 2 Self-Verification (seed={seed}) ===")
     total = 0
     failed = 0
     hashes_s1: Dict[str, str] = {}
@@ -1825,7 +1825,7 @@ def run_wave2_live(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="AFMBS v2 Wave 2 (P2, P3, P6, P7, P8 — 54 Tasks)")
+    p = argparse.ArgumentParser(description="bench-tc Wave 2 (P2, P3, P6, P7, P8)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     pv = sub.add_parser("verify", help="Verify all 54 oracles (100%), negative controls (0%), uniqueness & hashes")

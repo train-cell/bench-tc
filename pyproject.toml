@@ -1,12 +1,12 @@
 [project]
-name = "train-cell-benchmark-suit"
+name = "bench-tc"
 version = "3.0.0"
-description = "Train Cell Benchmark Suit — local, reproducible, contamination-resistant LLM benchmark harness for Apple Silicon (oMLX / Splash); implements AFMBS v3 (260 tasks, 16 pillars, 873 coverage)."
+description = "bench-tc — local, reproducible, contamination-resistant frontier LLM benchmark harness for Apple Silicon (oMLX / Splash / remote OpenAI-compatible APIs): 267 tasks, 16 pillars, 873-entry coverage matrix."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-authors = [{ name = "Train Cell Benchmark Suit contributors" }]
-keywords = ["benchmark", "llm", "apple-silicon", "mlx", "evaluation", "omlx"]
+authors = [{ name = "bench-tc contributors" }]
+keywords = ["bench-tc", "benchmark", "llm", "apple-silicon", "mlx", "evaluation", "omlx"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",

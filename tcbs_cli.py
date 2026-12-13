@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Unified Master CLI, Engine A/B Comparator & Optional --judge Runner
-==============================================================================
-Unifies tcbs_wave1.py .. tcbs_wave6.py under a single entrypoint and adds:
+bench-tc v3 — Unified Master CLI, Engine A/B Comparator & Optional --judge Runner
+=================================================================================
+Unifies the 16-pillar benchmark modules under a single `bench-tc` entrypoint and adds:
   - `ab-compare`: side-by-side Engine A/B comparison (oMLX :8000 vs Splash :8001)
                   with automatic API prefix probing (/v1 vs root).
   - `judge-run`:  optional `--judge` evaluation for preference-style families
                   (EQ-Bench, Design Arena, GDPval rubrics) using a fixed local
                   judge model & fixed rubric. Reported strictly separately and
-                  NEVER mixed into deterministic AFMBS indices.
+                  NEVER mixed into deterministic bench-tc indices.
   - `regen`:      regenerate fresh procedural variants with a new `--seed` and
                   verify hash changes vs baseline seed.
 """
@@ -19,6 +19,7 @@ import argparse
 import collections
 import dataclasses
 import datetime
+import html as html_lib
 import json
 import os
 import pathlib
@@ -205,17 +206,37 @@ def run_judge_suite(
     Scores are stored strictly separately in `judge_scores.json` & `judge_report.md`.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
-    client = OpenAICompatClient(base_url=base_url)
-    vram = VRAMManager(omlx_root=base_url.replace("/v1", ""))
+    j_base, j_key, j_backend = w1.resolve_model_endpoint(judge_model)
+    if base_url and base_url.rstrip("/") != DEFAULT_OMLX_BASE_URL.rstrip("/"):
+        j_base = base_url
+    judge_client = OpenAICompatClient(base_url=j_base, api_key=j_key)
+    local_vram = VRAMManager(omlx_root=DEFAULT_OMLX_BASE_URL.replace("/v1", ""))
 
-    # Phase 1: Collect candidate outputs sequentially with VRAM offload
+    # Phase 1: Collect candidate outputs sequentially with per-model endpoint resolution
     collected: Dict[str, Dict[str, str]] = {}
+    active_models: List[str] = []
     for model in candidate_models:
-        vram.offload_all()
+        missing_env = w1.model_missing_api_key_env(model)
+        if missing_env and (not base_url or base_url.rstrip("/") == DEFAULT_OMLX_BASE_URL.rstrip("/")):
+            print(yellow(f"[JUDGE-SKIP] {model}: env var {missing_env} is unset"), flush=True)
+            continue
+        m_base, m_key, m_backend = w1.resolve_model_endpoint(model)
+        if base_url and base_url.rstrip("/") != DEFAULT_OMLX_BASE_URL.rstrip("/"):
+            m_base = base_url
+        m_client = OpenAICompatClient(base_url=m_base, api_key=m_key)
+        if m_backend != "omlx":
+            st, _ = m_client.list_models()
+            if st != 200:
+                print(yellow(f"[JUDGE-SKIP] {model}: endpoint {m_base} unreachable (status={st})"), flush=True)
+                continue
+        m_vram = local_vram if m_backend == "omlx" else None
+        if m_vram:
+            m_vram.offload_all()
         collected[model] = {}
-        print(f"[JUDGE-GEN] Generating {len(PREFERENCE_JUDGE_TASKS)} preference outputs for {model}...", flush=True)
+        active_models.append(model)
+        print(f"[JUDGE-GEN] Generating {len(PREFERENCE_JUDGE_TASKS)} preference outputs for {model} ({m_backend})...", flush=True)
         for t in PREFERENCE_JUDGE_TASKS:
-            resp, _ = client.chat(
+            resp, _ = m_client.chat(
                 model=model,
                 messages=[{"role": "user", "content": t["prompt"]}],
                 max_tokens=2048,
@@ -223,13 +244,15 @@ def run_judge_suite(
                 stream=False,
             )
             collected[model][t["id"]] = resp.get("content", "")
-        vram.offload_all(specific_model=model)
+        if m_vram:
+            m_vram.offload_all(specific_model=model)
 
     # Phase 2: Load fixed local judge model ONCE and score every output
-    vram.offload_all()
-    print(f"[JUDGE-EVAL] Scoring all outputs with fixed judge model: {judge_model}...", flush=True)
+    if j_backend == "omlx":
+        local_vram.offload_all()
+    print(f"[JUDGE-EVAL] Scoring {len(active_models)} model(s) with fixed judge model: {judge_model}...", flush=True)
     judge_results: List[Dict[str, Any]] = []
-    for model in candidate_models:
+    for model in active_models:
         scores = []
         per_task = []
         abs_diffs: List[float] = []
@@ -243,7 +266,7 @@ def run_judge_suite(
                 f"CANDIDATE RESPONSE:\n{ans}\n\n"
                 'Return ONLY raw JSON: {"score": <float 0..10>, "justification": "<short factual reason>"}'
             )
-            j_resp, _ = client.chat(
+            j_resp, _ = judge_client.chat(
                 model=judge_model,
                 messages=[{"role": "user", "content": j_prompt}],
                 max_tokens=1024,
@@ -253,7 +276,7 @@ def run_judge_suite(
             obj = w2._parse_json_lenient(j_resp.get("content", "")) or {}
             sc = max(0.0, min(10.0, float(obj.get("score", 0.0))))
             # Judge-reliability calibration: re-grade independently and measure agreement.
-            j_resp2, _ = client.chat(
+            j_resp2, _ = judge_client.chat(
                 model=judge_model,
                 messages=[{"role": "user", "content": j_prompt}],
                 max_tokens=1024,
@@ -277,11 +300,12 @@ def run_judge_suite(
         }
         judge_results.append({"model": model, "judge_model": judge_model, "preference_score_100": mean_100,
                               "judge_reliability": judge_reliability, "tasks": per_task})
-    vram.offload_all(specific_model=judge_model)
+    if j_backend == "omlx":
+        local_vram.offload_all(specific_model=judge_model)
 
     judge_results.sort(key=lambda x: -x["preference_score_100"])
     payload = {
-        "note": "SEPARATE --judge REPORT: Never included in deterministic AFMBS Intelligence, Agentic, Coding, Multimodal, or Composite indices.",
+        "note": "SEPARATE --judge REPORT: Never included in deterministic bench-tc Intelligence, Agentic, Coding, Multimodal, or Composite indices.",
         "judge_model": judge_model,
         "generated_at": datetime.datetime.now().isoformat(timespec="seconds"),
         "results": judge_results,
@@ -289,9 +313,9 @@ def run_judge_suite(
     (out_dir / "judge_scores.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     md = [
-        "# AFMBS v2 — Separate Preference-Style `--judge` Report",
+        f"# bench-tc v{w1.AFMBS_VERSION} — Separate Preference-Style `--judge` Report",
         "",
-        f"> **Methodology Note:** Scored by fixed local judge `{judge_model}`. Excluded from all deterministic AFMBS indices.",
+        f"> **Methodology Note:** Scored by fixed local judge `{judge_model}`. Excluded from all deterministic bench-tc indices.",
         "",
         "| Rank | Model | Preference Score (0–100) | Judge reliability (exact agree %) | EQ-Bench | Design Arena | GDPval Memo |",
         "| ---: | --- | ---: | ---: | ---: | ---: | ---: |",
@@ -350,7 +374,9 @@ def cmd_calibrate(
         _ml = res_obj.get("models") or []
         if not _ml:
             print(yellow("[CALIBRATE] results.json contains no models")); return 1
-        mr = _ml[0]
+        matched = [m for m in _ml if m.get("model") == model]
+        mr = matched[0] if matched else _ml[0]
+        model = str(mr.get("model") or model)
     else:
         run_id = f"cal_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
         run_dir = out_dir / run_id
@@ -359,11 +385,15 @@ def cmd_calibrate(
             samples=samples, seed=42, temperature=0.2, base_url=base_url,
             backend_name="omlx", run_dir=run_dir, desktop_report=None,
         )
-        res_obj = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+        res_path = run_dir / "results.json"
+        if not res_path.exists():
+            print(yellow("[CALIBRATE] run produced no results.json (model may have been skipped)")); return 1
+        res_obj = json.loads(res_path.read_text(encoding="utf-8"))
         _ml = res_obj.get("models") or []
         if not _ml:
             print(yellow("[CALIBRATE] run produced no model results")); return 1
         mr = _ml[0]
+        model = str(mr.get("model") or model)
 
     # Aggregate empirical pass rate per base task id (averaging across seed variants)
     agg: Dict[str, Dict[str, Any]] = {}
@@ -390,7 +420,7 @@ def cmd_calibrate(
     (out_dir / "calibration.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
 
     md = [
-        "# AFMBS Difficulty Calibration Report",
+        "# bench-tc Difficulty Calibration Report",
         "",
         f"> Model `{model}` · profile `{profile}` · samples {samples} · target window [{low:.0%}, {high:.0%}].",
         f"> {len(rows)} scored tasks · {len(too_easy)} too easy (> {high:.0%}) · {len(too_hard)} too hard (< {low:.0%}).",
@@ -440,7 +470,7 @@ def cmd_trend(runs_dir: pathlib.Path, out_file: Optional[pathlib.Path]) -> int:
         return "".join(bars[int((v - lo) / rng * (len(bars) - 1))] for v in vals)
 
     out_file = out_file or (runs_dir / "trends.md")
-    md = ["# AFMBS Leaderboard Trends", "",
+    md = ["# bench-tc Leaderboard Trends", "",
           f"> {len(results_files)} results.json scanned · {len(series)} models with history.", ""]
     md.append("| Model | Runs | Composite (latest) | Composite trend | Intelligence | Agentic |")
     md.append("| --- | ---: | ---: | --- | ---: | ---: |")
@@ -470,6 +500,13 @@ def _bar(v: Optional[float], width: int = 28, color: str = "96") -> str:
 
 
 INDEX_COLORS = {"composite": "93", "intelligence": "96", "agentic": "92", "coding": "94", "multimodal": "95"}
+INDEX_HEX_COLORS = {
+    "composite": "#facc15",
+    "intelligence": "#38bdf8",
+    "agentic": "#4ade80",
+    "coding": "#60a5fa",
+    "multimodal": "#e879f9",
+}
 
 
 def cmd_graph(runs_dir: pathlib.Path, out: Optional[pathlib.Path]) -> int:
@@ -507,18 +544,24 @@ def cmd_graph(runs_dir: pathlib.Path, out: Optional[pathlib.Path]) -> int:
         idx = latest[m]["indices"]
         rows = []
         for k in ("composite", "intelligence", "agentic", "coding", "multimodal"):
-            v = idx.get(k) or 0
-            col = "#" + INDEX_COLORS[k]
+            raw_v = idx.get(k)
+            v = float(raw_v) if isinstance(raw_v, (int, float)) else 0.0
+            v_lbl = f"{v:.1f}" if isinstance(raw_v, (int, float)) else "N/A"
+            col = INDEX_HEX_COLORS[k]
             rows.append(f'<div class="row"><span class="lbl">{k}</span>'
-                        f'<span class="bar" style="width:{max(0,min(100,v))}%;background:{col}"></span>'
-                        f'<span class="val">{v:.1f}</span></div>')
-        bars_html.append(f'<div class="card"><h3>{m}</h3>{"".join(rows)}</div>')
-    html = ("<!doctype html><meta charset='utf-8'><title>AFMBS/TCBS Model Graph</title>"
+                        f'<div class="track"><span class="bar" style="width:{max(0.0,min(100.0,v)):.1f}%;background:{col}"></span></div>'
+                        f'<span class="val">{v_lbl}</span></div>')
+        safe_m = html_lib.escape(str(m))
+        safe_r = html_lib.escape(str(latest[m]["run_id"]))
+        bars_html.append(f'<div class="card"><h3>{safe_m} <small>({safe_r})</small></h3>{"".join(rows)}</div>')
+    html = ("<!doctype html><meta charset='utf-8'><title>bench-tc — Model Performance Graph</title>"
             "<style>body{background:#0b1220;color:#e2e8f0;font-family:ui-monospace,monospace;padding:24px}"
-            ".card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin:12px 0;max-width:760px}"
-            "h3{margin:0 0 10px;color:#93c5fd}.row{display:flex;align-items:center;gap:8px;margin:4px 0}"
-            ".lbl{width:110px;color:#94a3b8}.bar{height:14px;border-radius:3px}.val{width:48px;text-align:right;color:#cbd5e1}</style>"
-            f"<h1>AFMBS/TCBS — Model Performance Graph</h1>{''.join(bars_html)}")
+            ".card{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:14px;margin:12px 0;max-width:780px}"
+            "h3{margin:0 0 10px;color:#93c5fd}h3 small{color:#64748b;font-weight:normal}"
+            ".row{display:flex;align-items:center;gap:10px;margin:5px 0}"
+            ".lbl{width:110px;color:#94a3b8}.track{flex:1;background:#0f172a;border-radius:4px;height:14px;overflow:hidden}"
+            ".bar{display:block;height:14px;border-radius:4px}.val{width:48px;text-align:right;color:#cbd5e1}</style>"
+            f"<h1>bench-tc — Model Performance Graph</h1>{''.join(bars_html)}")
     out.write_text(html, encoding="utf-8")
     print(green(f"  [GRAPH] wrote {out}"))
     return 0
@@ -528,88 +571,15 @@ def cmd_models() -> int:
     """List every configured model (local + frontier) with its backend and endpoint. API keys are never printed."""
     import tcbs_ui as _u
     rows = w1.all_models_with_backends()
+    w_m = max([len("MODEL")] + [len(mid) for mid, _ in rows]) + 2
     print(_u.bold("\n  CONFIGURED MODELS (local + frontier)\n"))
-    print(f"    {'MODEL':<46} {'BACKEND':<16} {'ENDPOINT':<34} {'KEY'}")
+    print(f"    {'MODEL':<{w_m}} {'BACKEND':<16} {'ENDPOINT':<34} {'KEY'}")
     for mid, backend in rows:
         base, key, _ = w1.resolve_model_endpoint(mid)
         key_env = (w1.MODELS_CONFIG.get("backends", {}).get(backend, {}) or {}).get("api_key_env", "")
         key_state = ("set" if key else "unset") if key_env else ("omlx-local" if backend == "omlx" else "none")
-        print(f"    {mid:<46} {backend:<16} {base:<34} {key_env + '=' + key_state if key_env else key_state}")
+        print(f"    {mid:<{w_m}} {backend:<16} {base:<34} {key_env + '=' + key_state if key_env else key_state}")
     print(_u.dim(f"\n  {len(rows)} models. Frontier keys come from the environment named by api_key_env.\n"))
-    return 0
-
-
-def cmd_ui(base_url: str, out_dir: pathlib.Path) -> int:
-    """
-    Full interactive benchmark UI (stdlib only, no extra deps): pick a model from the
-    configured roster, pick a profile, run the suite, then display the complete scoring
-    (5 indices, per-pillar scores with 95% CIs, telemetry, worst tasks). Loops until quit.
-    """
-    roster = _load_model_roster()
-    print("=" * 68)
-    print(f"  AFMBS / TCBS v{w1.AFMBS_VERSION} — Interactive Benchmark UI")
-    print(f"  Backend: {base_url}")
-    print("=" * 68)
-    while True:
-        print("\nModels:")
-        for i, m in enumerate(roster, 1):
-            print(f"  [{i}] {m}")
-        print("  [q] quit")
-        choice = input("Select model # (or q): ").strip()
-        if choice.lower() in ("q", "quit", ""):
-            break
-        if not choice.isdigit() or not (1 <= int(choice) <= len(roster)):
-            print("  invalid selection"); continue
-        model = roster[int(choice) - 1]
-        prof = input("Profile [quick/standard/full] (standard): ").strip() or "standard"
-        if prof not in ("quick", "standard", "full"):
-            prof = "standard"
-        samp = input("Samples per task [1]: ").strip() or "1"
-        try:
-            samples = max(1, int(samp))
-        except ValueError:
-            samples = 1
-        run_id = f"ui_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
-        run_dir = out_dir / run_id
-        print(f"\n>>> Running {model} · profile={prof} · samples={samples} ...\n", flush=True)
-        rc = w6.run_master_suite(
-            models=[model], pillars=list(w6.ALL_16_PILLARS), profile=prof,
-            samples=samples, seed=42, temperature=0.2, base_url=base_url,
-            backend_name="omlx", run_dir=run_dir, desktop_report=None,
-        )
-        if rc != 0:
-            print("  run failed"); continue
-        res_obj = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
-        mr = res_obj["models"][0]
-        summ = mr.get("summary") or w6.compute_all_indices(mr.get("tasks", []))
-        idx = summ["indices"]
-        print("\n" + "=" * 68)
-        print(f"  RESULTS — {model}")
-        print("=" * 68)
-        print(f"  Composite Index   : {_fmt_index(idx.get('composite'))}")
-        print(f"  Intelligence Index: {_fmt_index(idx.get('intelligence'))}")
-        print(f"  Agentic Index     : {_fmt_index(idx.get('agentic'))}")
-        print(f"  Coding Index      : {_fmt_index(idx.get('coding'))}")
-        print(f"  Multimodal Index  : {_fmt_index(idx.get('multimodal'))}")
-        print(f"  pass^k headline   : {_fmt_index(idx.get('pass_pow_k'))}")
-        print(f"  Scored tasks      : {summ.get('scored_tasks')}  skipped: {summ.get('skipped_tasks')}")
-        print("\n  Per-pillar scores (95% CI):")
-        ps = summ.get("pillar_scores") or {}
-        cis = summ.get("pillar_cis_95") or {}
-        for pid in w6.ALL_16_PILLARS:
-            v = ps.get(pid)
-            ci = cis.get(pid)
-            ci_s = f"[{ci[0]:.1f},{ci[1]:.1f}]" if ci else ""
-            print(f"    {pid}: {_fmt_index(v)} {ci_s}")
-        tel = summ.get("telemetry") or {}
-        print("\n  Telemetry: TTFT p50 {}s · decode p50 {} tok/s · peak VRAM {} GB · cache-hit p50 {}".format(
-            tel.get("ttft_p50_s"), tel.get("decode_tps_p50"), tel.get("peak_vram_gb"),
-            tel.get("prefix_cache_hit_rate_p50")))
-        worst = sorted([t for t in mr.get("tasks", []) if t.get("pass_at_1") == 0.0],
-                       key=lambda t: t["task_id"])[:8]
-        if worst:
-            print("\n  Sample failures: " + ", ".join(f"`{t['task_id']}`" for t in worst))
-        print(f"\n  Report: {run_dir / 'report.html'}")
     return 0
 
 
@@ -619,7 +589,7 @@ def cmd_ui(base_url: str, out_dir: pathlib.Path) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description=f"AFMBS / TCBS v{w1.AFMBS_VERSION} Unified CLI (All 16 Pillars · 267 Tasks · 873 Coverage)")
+    p = argparse.ArgumentParser(prog="bench-tc", description=f"bench-tc v{w1.AFMBS_VERSION} Unified CLI (All 16 Pillars · 267 Tasks · 873 Coverage)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # Delegated Wave 1 & Wave 6 subcommands
@@ -651,7 +621,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_sm.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_sm.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "smoke")
 
-    p_ra = sub.add_parser("run", help="Run AFMBS sequentially across models with VRAM offload & HTML report")
+    p_ra = sub.add_parser("run", help="Run bench-tc sequentially across models with VRAM offload & HTML report")
     p_ra.add_argument("--models", default="all")
     p_ra.add_argument("--pillars", default=",".join(w6.ALL_16_PILLARS))
     p_ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs")
@@ -668,7 +638,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ra.add_argument("--resume", default=None)
     p_ra.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
-    p_ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/afmbs_leaderboard.md").expanduser())
+    p_ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/bench_tc_leaderboard.md").expanduser())
 
     p_rep = sub.add_parser("report", help="Re-render leaderboard.md and report.html from an existing results.json")
     p_rep.add_argument("--results", type=pathlib.Path, required=True, help="Path to saved results.json")
@@ -716,7 +686,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
-    p_ui.add_argument("--vault-dir", type=pathlib.Path, default=None, help="Vault path for save/find (default $TCBS_VAULT_DIR or ~/AI-Lab/vault)")
+    p_ui.add_argument("--vault-dir", type=pathlib.Path, default=None, help="Vault path for save/find (default $BENCH_TC_VAULT_DIR or ~/AI-Lab/vault)")
 
     args = p.parse_args(argv)
 
@@ -804,7 +774,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         import tcbs_ui
         vd = args.vault_dir
         if vd is None:
-            vd = pathlib.Path(os.environ.get("TCBS_VAULT_DIR", str(pathlib.Path.home() / "AI-Lab" / "vault")))
+            vd = pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "AI-Lab" / "vault"))
         return tcbs_ui.main(args.base_url, args.out_dir, vd)
     return 0
 

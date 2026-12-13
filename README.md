@@ -1,15 +1,15 @@
-# Train Cell Benchmark Suit (AFMBS / TCBS v3.0.0)
+# bench-tc (v3.0.0)
 
 > **New here?** Start with [GETTING_STARTED.md](GETTING_STARTED.md) — install, the `bench-tc`
 > UI, running local + frontier models, Vault integration, and troubleshooting.
 
-A local, reproducible, contamination-resistant frontier benchmark harness for Apple Silicon LLMs served via **oMLX** (`http://127.0.0.1:8000/v1`) and optional **Splash** (`http://127.0.0.1:8001/v1`).
+A local, reproducible, contamination-resistant frontier LLM benchmark harness for Apple Silicon served via **oMLX** (`http://127.0.0.1:8000/v1`), optional **Splash** (`http://127.0.0.1:8001/v1`), and remote OpenAI-compatible frontier APIs.
 
-Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System) methodology: **16 pillars**, **267 self-verified deterministic tasks**, an **873-entry coverage matrix**, thinking-safe capability probing, full SSE streamed telemetry (including tool calls & agentic turns), paired diagnostic controls, and Engine A/B benchmarking.
+**bench-tc v3.0.0** delivers **16 pillars**, **267 self-verified deterministic tasks**, an **873-entry coverage matrix**, thinking-safe capability probing, full SSE streamed telemetry (including tool calls & agentic turns), paired diagnostic controls, and Engine A/B benchmarking.
 
 ## Scope & Coverage
 - Maps **100% of `benchmarks_source.md`** (**873 entries** across 11 categories: 865 BenchLM + 8 Greek `GR-001`..`GR-008` supplement) to `PROXIED`, `GATED`, or `NOT_LOCALLY_REPRODUCIBLE` in `COVERAGE.md` and `coverage.json` (`0 unmapped`).
-- **267 scored tasks** in the `standard` profile across **16 pillars** in 3 tiers (`+100` frontier & ceiling tasks added in v3.0.0 over v2's 160 tasks, `+2` LABBench2 biology-research tasks, `+6` thin-pillar & cross-domain tasks):
+- **267 scored tasks** in the `standard` profile across **16 pillars** in 3 tiers (`+100` frontier & ceiling tasks added in v3.0.0 over v2's 160 tasks, `+2` LABBench2 biology-research tasks, `+5` thin-pillar & cross-domain tasks):
   - **Tier A (162 tasks — Intelligence Index):**
     - `P01` Hard Coding & SWE (**31**): LiveCodeBench/SOS-DP/MCMF/Aho-Corasick/2D-BIT, CRUXEval-I/O, un-hinted multi-file SWE & Bug Hunt, JS→Python migration, Cleanroom INI, Spider 2.0 Recursive CTE SQL.
     - `P02` Competition & Research Math (**20**, incl. 2 `lean4`-gated): AIME/LTE/Burnside, HMMT, IMO Pell, RiemannBench, FrontierMath Martingales, Lean 4 formal proofs (`p02_lean_01`, `p02_lean_02`).
@@ -19,7 +19,7 @@ Implements the **AFMBS / TCBS v3.0.0** (Absolute Frontier Model Benchmark System
     - `P06` Long-Context Stress (**16**, 8K–256K): RULER multi-needle, 5–6 hop variable tracking (32K/128K), FWE/CWE aggregation (64K), MRCR 8-needle (64K), GraphWalks BFS & shortest-path parents (64K), NoLiMa, LongMemEval, AA-LCR, LOCA-Bench tool routing (64K).
     - `P07` Reasoning, Logic, Anti-Hallucination & Decision Models (**27**): 6×5 & zero-direct-slot 5×5 ZebraLogic CSPs, ARC-AGI-2 8×8, unique 6×6 Nonogram, forced Mate-in-3 Chess, plus full Decision Models suite (ClaimBench, RAGTruth, TabFact, ContractNLI, CLadder causal backdoor, AA-Symmetry, JevBench Brier calibration, JudgeBench).
     - `P08` Greek Technical & Bilingual (**12**): `GR-001`..`GR-006`, multi-line mixed-VAT (24/13/6%) + 20% withholding invoice, regulatory contradiction audit, async/SQL code review, `GR-007` brief, paired EL-vs-EN control (`p08_gr05_mmmlu`), EL+DE+FR Belebele synthesis, Greek PolyMath combinatorics.
-  - **Tier B (84 stateful envs — Agentic Index):**
+  - **Tier B (87 stateful envs — Agentic Index):**
     - `P09` Terminal & Autonomous Coding (**16**): CompileBench C/linker, SWE-sweep 5-file, DRACO dirty multi-CSV/SQLite, ITBench/Terminal-Bench 4.1 migrations, paired SkillsBench (`With vs Without SKILL.md`), MLE-Bench, KernelBench speedup, Terminal-Bench-Science double-Gaussian deconvolution.
     - `P10` Stateful Tool-Agent-User & Real Stdio MCP (**14**): τ²/τ³ Airline/Retail/Telecom/Banking (with multi-rule `get_policy` handbooks, split PNR, loyalty waivers), EnterpriseOps, CalendarBench 3-way timezone conflicts, AutomationBench, ToolSandbox, Toolathlon 15-call, real stdio MCP, HandsOffBench cross-app pipeline.
     - `P11` Agentic Search & Web (**12**): 3,200-doc offline BM25 corpus (4-hop erratum BrowseComp, 8-entity WANDR with nulls, restated FX FinSearchComp, DeepSearchQA, GAIA, FACTS) + live local HTTP/SQLite WebArena-Lite shop + admin restock & promo checkout.
@@ -38,7 +38,7 @@ External YAML configuration lives under `config/`:
 
 ## Quick Start
 ```zsh
-cd /path/to/train-cell-benchmark-suit
+cd /path/to/bench-tc
 uv sync --python 3.11 --extra full
 
 # One-word launcher: install `bench-tc` on your PATH (symlink into a bin dir), then just run `bench-tc`
@@ -47,28 +47,28 @@ bench-tc           # opens the interactive UI (no args = UI)
 bench-tc verify    # or any subcommand: run, calibrate, trend, graph, models, judge-run, coverage, list, ...
 
 # 1. Regenerate 873-entry coverage matrix & run full verification (267/267)
-.venv/bin/python tcbs_cli.py coverage
-.venv/bin/python tcbs_cli.py verify --seed 42
+bench-tc coverage
+bench-tc verify --seed 42
 .venv/bin/pytest -v tests/test_tcbs.py
 
 # 2. Probe host tools & discriminative live model capabilities
-.venv/bin/python tcbs_cli.py probe --host-only
-.venv/bin/python tcbs_cli.py probe --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
+bench-tc probe --host-only
+bench-tc probe --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
 
 # 3. Smoke test on 1 model across Tier A/B/C (0 harness errors check)
-.venv/bin/python tcbs_cli.py smoke --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
+bench-tc smoke --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
 
 # 4. Dry-run or targeted subset run
-.venv/bin/python tcbs_cli.py run --profile standard --dry-run
-.venv/bin/python tcbs_cli.py run --models Inkling-2-Mini-pi-adapted-MLX-4-8bit --tasks p01_lcb_07,p08_gr05_mmmlu,p13_honeybench_01
+bench-tc run --profile standard --dry-run
+bench-tc run --models Inkling-2-Mini-pi-adapted-MLX-4-8bit --tasks p01_lcb_07,p08_gr05_mmmlu,p13_honeybench_01
 
 # 5. Full sequential 9-model run (with Vault + oMLX VRAM offload, resumability & pass^3)
-nohup .venv/bin/python tcbs_cli.py run \
-  --models all --profile standard --samples 3 --resume tcbs-v3-std \
-  --report-out ~/Desktop/tcbs_v3_leaderboard.md > /tmp/tcbs_v3_run.log 2>&1 &
+nohup bench-tc run \
+  --models all --profile standard --samples 3 --resume bench-tc-v3-std \
+  --report-out ~/Desktop/bench_tc_leaderboard.md > /tmp/bench_tc_v3_run.log 2>&1 &
 
 # 6. Re-render Markdown & HTML radar reports from any saved results.json
-.venv/bin/python tcbs_cli.py report --results runs/tcbs-v3-std/results.json
+bench-tc report --results runs/bench-tc-v3-std/results.json
 ```
 
 ## Run Profiles
@@ -83,33 +83,33 @@ nohup .venv/bin/python tcbs_cli.py run \
 
 - **Engine A/B (oMLX vs Splash):**
   ```zsh
-  .venv/bin/python tcbs_cli.py ab-compare --model-a Sage-A1.5-Q8_0 --url-a http://127.0.0.1:8000/v1 --url-b http://127.0.0.1:8001/v1 --profile quick
+  bench-tc ab-compare --model-a Sage-A1.5-Q8_0 --url-a http://127.0.0.1:8000/v1 --url-b http://127.0.0.1:8001/v1 --profile quick
   ```
 - **Optional Preference `--judge` Mode (strictly excluded from deterministic indices):**
   ```zsh
-  .venv/bin/python tcbs_cli.py judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
+  bench-tc judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
   ```
 
 ## Calibration, Trends, Judge Reliability & Interactive UI
 ```zsh
 # Difficulty calibration: per-task pass rate vs the 20-70% frontier window (live or offline)
-.venv/bin/python tcbs_cli.py calibrate --model Inkling-2-Mini-pi-adapted-MLX-4-8bit --profile quick
-.venv/bin/python tcbs_cli.py calibrate --from-results runs/tcbs-std-20261212/results.json
+bench-tc calibrate --model Inkling-2-Mini-pi-adapted-MLX-4-8bit --profile quick
+bench-tc calibrate --from-results runs/bench-tc-std/results.json
 
 # Leaderboard history: per-model index time series across every saved run (ASCII sparklines)
-.venv/bin/python tcbs_cli.py trend --runs-dir runs
+bench-tc trend --runs-dir runs
 
 # Per-model performance graph: colored index bars in-terminal + self-contained HTML chart
-.venv/bin/python tcbs_cli.py graph --runs-dir runs
+bench-tc graph --runs-dir runs
 
 # Interactive benchmark UI: pick a model from the roster, run, view full scoring live
-.venv/bin/python tcbs_cli.py ui
+bench-tc
 ```
-The `ui` command is a full-color, Claude-Code-style TUI (ASCII banner, ANSI colors, stdlib only): `help` lists every command; `run`/`judge`/`calibrate`/`trend` execute the suites; `docs` browses every benchmark Markdown file; `vault save`/`vault find` integrate with the Vault (`TCBS_VAULT_DIR`, default `~/AI-Lab/vault`). Each run writes `ui_result.md` alongside `leaderboard.md`/`report.html`.
+The `ui` command (default when running `bench-tc` with no arguments) is a full-color TUI (ASCII banner, ANSI colors, stdlib only): `help` lists every command; `run`/`judge`/`calibrate`/`trend`/`graph`/`models` execute the suites and inspect rosters; `docs` browses every benchmark Markdown file; `vault save`/`vault find` integrate with the Vault (`BENCH_TC_VAULT_DIR`, default `~/AI-Lab/vault`). Each run writes `ui_result.md` alongside `leaderboard.md`/`report.html`.
 
 ```zsh
 # Judge mode now reports intra-judge reliability (exact-agreement %) alongside preference scores
-.venv/bin/python tcbs_cli.py judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
+bench-tc judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
 ```
 Telemetry now also records prefix-cache hit rate (`usage.prompt_tokens_details.cached_tokens`) per request and aggregates p50/mean cache-hit and total cached tokens per run.
 

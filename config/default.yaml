@@ -1,6 +1,6 @@
-# AFMBS v3 / Train Cell Benchmark Suit — Default Configuration
+# bench-tc v3 — Default Configuration
 version: "3.0.0"
-suite_name: "Train Cell Benchmark Suit (AFMBS v3)"
+suite_name: "bench-tc v3"
 
 execution:
   default_profile: "standard"

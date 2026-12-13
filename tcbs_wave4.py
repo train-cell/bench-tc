@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Wave 4: Agent Harness + Tier B Part 1 (Milestones M6 + M7a)
+bench-tc v3 — Wave 4: Agent Harness + Tier B Part 1 (Milestones M6 + M7a)
 ======================================================================
 Implements:
   - Shared Multi-Turn ReAct Agent Harness (native tool calling, turn/token/wall
@@ -1862,7 +1862,7 @@ WAVE4_SPECS_BUILDERS: Dict[str, Callable[[int], List[Dict[str, Any]]]] = {
 
 
 def verify_wave4(seed: int = 42) -> int:
-    print(f"=== AFMBS v2 Wave 4 Agentic Self-Verification (seed={seed}) ===")
+    print(f"=== bench-tc Wave 4 Agentic Self-Verification (seed={seed}) ===")
     total = 0
     failed = 0
     for pid, builder in WAVE4_SPECS_BUILDERS.items():
@@ -1970,7 +1970,7 @@ def run_wave4_live(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="AFMBS v2 Wave 4 (Agent Harness + P9, P10, P11 — 28 Envs)")
+    p = argparse.ArgumentParser(description="bench-tc Wave 4 (Agent Harness + P9, P10, P11)")
     sub = p.add_subparsers(dest="cmd", required=True)
     pv = sub.add_parser("verify", help="Verify all 28 agentic environments (oracle=100%, neg=0%)")
     pv.add_argument("--seed", type=int, default=42)

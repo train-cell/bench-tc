@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-AFMBS / TCBS v3.0.0 — Tier C Multimodal Frontier Expansion (+6 Tasks -> 18 Total)
-=================================================================================
+bench-tc v3.0.0 — Tier C Multimodal Frontier Expansion (+6 Tasks -> 18 Total)
+=============================================================================
 Adds 6 high-resolution, real Pillow/Matplotlib/Unicode multimodal tasks to P15:
   1. p15_ocr_greek_rot  : Rotated noisy Greek+English Unicode scan (CER/WER)
   2. p15_chart_dual     : Real matplotlib dual-axis bar+line+error-bar synthesis

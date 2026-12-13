@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """
-AFMBS / TCBS — `bench-tc` Interactive Benchmark TUI
-===================================================
-A polished, full-color terminal UI in the spirit of Claude Code / Hermes / Antigravity:
+bench-tc — Interactive Benchmark TUI
+====================================
+A polished, full-color terminal UI:
 hero welcome panel, gradient ASCII logo, styled prompt glyph, animated spinner,
 color-coded indices & pillars, and boxed help. Stdlib only (ANSI + box-drawing).
 
-Commands: run · judge · calibrate · trend · docs · vault save · vault find · help · clear · quit
-Env: TCBS_VAULT_DIR (or --vault-dir) sets the Vault; default ~/AI-Lab/vault. NO_COLOR=1 disables color.
+Commands: run · judge · calibrate · trend · graph · models · docs · vault save · vault find · help · clear · quit
+Env: BENCH_TC_VAULT_DIR (or --vault-dir; legacy TCBS_VAULT_DIR also supported) sets the Vault; default ~/AI-Lab/vault. NO_COLOR=1 disables color.
 """
 from __future__ import annotations
 
@@ -65,12 +65,12 @@ LOGO = r"""
 ██████╔╝███████╗██║ ╚████║╚██████╗██║  ██║      ██║   ╚██████╗
 ╚═════╝ ╚══════╝╚═╝  ╚═══╝╚═════╝╚═╝  ╚═╝      ╚═╝    ╚═════╝
 """
-LOGO_SUB = "T R A I N I N G   C E L L   ·   B E N C H - T C   ·   A F M B S"
+LOGO_SUB = "B E N C H - T C   ·   F R O N T I E R   L L M   B E N C H M A R K"
 # Sea / pool palette: deep ocean blue -> azure -> cyan -> foam white (ANSI 256).
 LOGO_ROW_COLORS = ["38;5;25", "38;5;26", "38;5;32", "38;5;38", "38;5;117", "38;5;255"]
 SEA_SUB = "38;5;73"   # muted sea-grey/teal for the subtitle
 SEA_PANEL = "38;5;45"  # cyan panel border
-TAGLINE = "Absolute Frontier Model Benchmark System · deterministic · contamination-resistant · local"
+TAGLINE = "bench-tc · deterministic · contamination-resistant · local & frontier"
 
 
 def _gradient_logo() -> str:
@@ -92,18 +92,18 @@ def _box(lines: List[str], color: str = "96") -> str:
     return "\n".join([top, *mid, bot])
 
 
-def _hero(vault: Optional[pathlib.Path]) -> str:
+def _hero(base_url: str, vault: Optional[pathlib.Path]) -> str:
     meta = [
-        _c("96", "version") + "  " + bold(f"AFMBS v{w1.AFMBS_VERSION}"),
-        _c("96", "backend") + "  " + w1.DEFAULT_OMLX_BASE_URL,
-        _c("96", "vault") + "   " + (str(vault) if vault else dim("(unset — TCBS_VAULT_DIR)")),
-        _c("96", "tasks") + "   " + str(len(w1.STANDARD_TASK_INVENTORY)) + " scored · 16 pillars · 873-entry coverage",
+        _c("96", "version") + "  " + bold(f"bench-tc v{w1.AFMBS_VERSION}"),
+        _c("96", "backend") + "  " + base_url,
+        _c("96", "vault") + "    " + (str(vault) if vault else dim("(unset — BENCH_TC_VAULT_DIR)")),
+        _c("96", "tasks") + "    " + str(len(w1.STANDARD_TASK_INVENTORY)) + " scored · 16 pillars · 873-entry coverage",
     ]
     return _gradient_logo() + "\n" + _box([dim(TAGLINE), *meta], SEA_PANEL)
 
 
 HELP_TEXT = """\
-@H@bench-tc — Interactive Benchmark UI@/H@  (Training Cell)
+@H@bench-tc — Interactive Benchmark UI@/H@
 
   @G@run@/G@        Run the benchmark for a model/profile/samples; live scoring:
              5 indices, per-pillar scores + 95% CIs, telemetry, failures.
@@ -122,7 +122,7 @@ HELP_TEXT = """\
 
   @G@docs@/G@       Browse every benchmark Markdown document (colored pager).
 
-  @G@vault save@/G@ Save latest run results into the Vault (benchmarks/tcbs/).
+  @G@vault save@/G@ Save latest run results into the Vault (benchmarks/bench-tc/).
   @G@vault find@/G@ Search the Vault's Markdown notes.
 
   @G@help@/G@ this help · @G@clear@/G@ redraw · @G@quit@/G@ exit.
@@ -130,8 +130,9 @@ HELP_TEXT = """\
 
 
 def _help_colored() -> str:
-    return (HELP_TEXT.replace("@H@", bmagenta("")).replace("@/H@", _c("0", ""))
-            .replace("@G@", green("")).replace("@/G@", _c("0", "")))
+    s = re.sub(r"@H@(.*?)@/H@", lambda m: bmagenta(m.group(1)), HELP_TEXT, flags=re.DOTALL)
+    s = re.sub(r"@G@(.*?)@/G@", lambda m: green(m.group(1)), s, flags=re.DOTALL)
+    return s
 
 
 class Spinner:
@@ -187,7 +188,7 @@ def _print_scoring(mr: Dict[str, Any], summ: Dict[str, Any]) -> None:
     idx = summ["indices"]
     print()
     print(_box([
-        bold(mr["model"]) + "  " + dim("· AFMBS v" + w1.AFMBS_VERSION),
+        bold(mr["model"]) + "  " + dim("· bench-tc v" + w1.AFMBS_VERSION),
         "",
         f"  Composite   {_c('93', _fmt(idx.get('composite')))}   Intelligence  {_c('96', _fmt(idx.get('intelligence')))}",
         f"  Agentic     {_c('92', _fmt(idx.get('agentic')))}   Coding        {_c('94', _fmt(idx.get('coding')))}",
@@ -201,8 +202,9 @@ def _print_scoring(mr: Dict[str, Any], summ: Dict[str, Any]) -> None:
         v = ps.get(pid)
         ci = cis.get(pid)
         ci_s = dim(f"[{ci[0]:.1f},{ci[1]:.1f}]") if ci else ""
+        val_txt = f"{v:6.2f}" if isinstance(v, (int, float)) else dim(f"{'—':>6}")
         bar = _c(PILLAR_COLOR.get(pid, "37"), "█" * int(round((v or 0) / 5))) if v is not None else ""
-        print(f"    {pillar_col(pid, pid + ':'):<7}{_fmt(v):>7}  {bar} {ci_s}")
+        print(f"    {pillar_col(pid, pid + ':')}  {val_txt}  {bar} {ci_s}")
     tel = summ.get("telemetry") or {}
     print(bold("\n  Telemetry:"))
     print(f"    TTFT p50 {tel.get('ttft_p50_s')}s · decode p50 {tel.get('decode_tps_p50')} tok/s · VRAM {tel.get('peak_vram_gb')} GB")
@@ -214,8 +216,8 @@ def _print_scoring(mr: Dict[str, Any], summ: Dict[str, Any]) -> None:
 
 def _write_ui_result_md(run_dir: pathlib.Path, mr: Dict[str, Any], summ: Dict[str, Any]) -> pathlib.Path:
     idx = summ["indices"]
-    lines = [f"# AFMBS/TCBS UI Run — {mr['model']}", "",
-             f"> {datetime.datetime.now().isoformat(timespec='seconds')} · AFMBS v{w1.AFMBS_VERSION}", "",
+    lines = [f"# bench-tc UI Run — {mr['model']}", "",
+             f"> {datetime.datetime.now().isoformat(timespec='seconds')} · bench-tc v{w1.AFMBS_VERSION}", "",
              "## Indices", f"- Composite: {idx.get('composite')}", f"- Intelligence: {idx.get('intelligence')}",
              f"- Agentic: {idx.get('agentic')}", f"- Coding: {idx.get('coding')}", f"- Multimodal: {idx.get('multimodal')}",
              f"- pass^k: {idx.get('pass_pow_k')}", f"- Scored: {summ.get('scored_tasks')} · skipped: {summ.get('skipped_tasks')}",
@@ -250,13 +252,17 @@ def _act_run(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.P
     run_id = f"ui_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
     run_dir = out_dir / run_id
     print(yellow(f"\n  ▶ {model} · {prof} · samples={samples}\n"))
-    with Spinner(f"running {model} ({prof})…"):
-        rc = w6.run_master_suite(models=[model], pillars=list(w6.ALL_16_PILLARS), profile=prof,
-                                 samples=samples, seed=42, temperature=0.2, base_url=base_url,
-                                 backend_name="omlx", run_dir=run_dir, desktop_report=None)
+    rc = w6.run_master_suite(models=[model], pillars=list(w6.ALL_16_PILLARS), profile=prof,
+                             samples=samples, seed=42, temperature=0.2, base_url=base_url,
+                             backend_name="omlx", run_dir=run_dir, desktop_report=None)
     if rc != 0:
         print(red("  run failed")); return
-    res = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    res_path = run_dir / "results.json"
+    if not res_path.exists():
+        print(yellow("  no results.json produced (model may have been skipped)")); return
+    res = json.loads(res_path.read_text(encoding="utf-8"))
+    if not (res.get("models") or []):
+        print(yellow("  run produced no scored model results")); return
     mr = res["models"][0]
     summ = mr.get("summary") or w6.compute_all_indices(mr.get("tasks", []))
     _print_scoring(mr, summ)
@@ -271,8 +277,7 @@ def _act_judge(base_url: str, out_dir: pathlib.Path) -> None:
     jm = _prompt("judge model (DaisyRose-27B-MLX-6bit): ") or "DaisyRose-27B-MLX-6bit"
     out = out_dir / "judge_pref"
     print(yellow("\n  ▶ judge suite…\n"))
-    with Spinner("judging preference outputs…"):
-        tcbs_cli.run_judge_suite(list(w1.DEFAULT_MODELS_ORDERED), jm, base_url, out)
+    tcbs_cli.run_judge_suite(list(w1.DEFAULT_MODELS_ORDERED), jm, base_url, out)
     jr = out / "judge_report.md"
     if jr.exists():
         print(green(f"\n  ✓ judge report: {jr}"))
@@ -287,10 +292,10 @@ def _act_calibrate(base_url: str, out_dir: pathlib.Path) -> None:
     ch = _prompt("model # (1): ")
     model = roster[int(ch) - 1] if ch.isdigit() and 1 <= int(ch) <= len(roster) else roster[0]
     prof = _prompt("profile [quick/standard] (quick): ") or "quick"
-    with Spinner(f"calibrating {model}…"):
-        tcbs_cli.cmd_calibrate(model=model, profile=prof if prof in ("quick", "standard", "full") else "quick",
-                               samples=1, base_url=base_url, out_dir=out_dir / "calibration",
-                               low=0.20, high=0.70, from_results=None)
+    print(yellow(f"\n  ▶ calibrating {model} ({prof})…\n"))
+    tcbs_cli.cmd_calibrate(model=model, profile=prof if prof in ("quick", "standard", "full") else "quick",
+                           samples=1, base_url=base_url, out_dir=out_dir / "calibration",
+                           low=0.20, high=0.70, from_results=None)
 
 
 def _act_trend(out_dir: pathlib.Path) -> None:
@@ -303,7 +308,7 @@ def _act_trend(out_dir: pathlib.Path) -> None:
 
 
 def _md_docs() -> List[pathlib.Path]:
-    pats = ["README.md", "COVERAGE.md", "TASK_INVENTORY.md", "COVERAGE_AUDIT.md", "ATTRIBUTION.md"]
+    pats = ["README.md", "GETTING_STARTED.md", "COVERAGE.md", "TASK_INVENTORY.md", "COVERAGE_AUDIT.md", "ATTRIBUTION.md"]
     files = [ROOT / p for p in pats if (ROOT / p).exists()]
     for pat in ("leaderboard.md", "calibration.md", "trends.md", "judge_report.md", "ui_result.md"):
         files += sorted((ROOT / "runs").rglob(pat))
@@ -330,11 +335,11 @@ def _act_docs() -> None:
 
 
 def _vault_save(vault_dir: pathlib.Path, run_id: str, mr: Dict[str, Any], summ: Dict[str, Any]) -> None:
-    d = vault_dir / "benchmarks" / "tcbs"
+    d = vault_dir / "benchmarks" / "bench-tc"
     d.mkdir(parents=True, exist_ok=True)
     idx = summ["indices"]
-    note = [f"# TCBS Run — {mr['model']} ({run_id})", "",
-            f"AFMBS v{w1.AFMBS_VERSION} · {datetime.datetime.now().isoformat(timespec='seconds')}", "",
+    note = [f"# bench-tc Run — {mr['model']} ({run_id})", "",
+            f"bench-tc v{w1.AFMBS_VERSION} · {datetime.datetime.now().isoformat(timespec='seconds')}", "",
             f"Composite {idx.get('composite')} · Intelligence {idx.get('intelligence')} · Agentic {idx.get('agentic')}",
             f"Coding {idx.get('coding')} · Multimodal {idx.get('multimodal')} · pass^k {idx.get('pass_pow_k')}",
             f"Scored {summ.get('scored_tasks')} / skipped {summ.get('skipped_tasks')}"]
@@ -344,6 +349,8 @@ def _vault_save(vault_dir: pathlib.Path, run_id: str, mr: Dict[str, Any], summ: 
 
 
 def _vault_find(vault_dir: pathlib.Path) -> None:
+    if not vault_dir.exists():
+        print(yellow(f"  vault directory does not exist: {vault_dir}")); return
     q = _prompt("vault search: ").lower()
     if not q:
         return
@@ -357,13 +364,13 @@ def _vault_find(vault_dir: pathlib.Path) -> None:
             hits += 1
             for ln in txt.splitlines():
                 if q in ln.lower():
-                    print(f"  {green(f.relative_to(vault_dir))}: {ln.strip()[:100]}")
+                    print(f"  {green(str(f.relative_to(vault_dir)))}: {ln.strip()[:100]}")
                     break
     print(dim(f"  {hits} files match '{q}'"))
 
 
 def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]) -> int:
-    print(_hero(vault_dir))
+    print(_hero(base_url, vault_dir))
     print(dim("  type 'help' for commands · 'quit' to exit\n"))
     while True:
         cmd = _prompt("")
@@ -371,9 +378,9 @@ def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]
         if low in ("q", "quit", "exit"):
             print(cyan("  bye.")); return 0
         if low in ("clear", "cls"):
-            os.system("clear" if os.name != "nt" else "cls"); print(_hero(vault_dir)); continue
+            os.system("clear" if os.name != "nt" else "cls"); print(_hero(base_url, vault_dir)); continue
         if low in ("help", "/help", "?", "h"):
-            print(_box([_help_colored()], SEA_PANEL)); continue
+            print(_box(_help_colored().splitlines(), SEA_PANEL)); continue
         if low.startswith("run"):
             _act_run(base_url, out_dir, vault_dir)
         elif low.startswith("judge"):
@@ -416,6 +423,6 @@ if __name__ == "__main__":
     ap.add_argument("--base-url", default=w1.DEFAULT_OMLX_BASE_URL)
     ap.add_argument("--out-dir", type=pathlib.Path, default=ROOT / "runs")
     ap.add_argument("--vault-dir", type=pathlib.Path,
-                    default=pathlib.Path(os.environ.get("TCBS_VAULT_DIR", str(pathlib.Path.home() / "AI-Lab" / "vault"))))
+                    default=pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "AI-Lab" / "vault")))
     a = ap.parse_args()
     sys.exit(main(a.base_url, a.out_dir, a.vault_dir))

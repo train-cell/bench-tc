@@ -1,4 +1,4 @@
-# AFMBS v3 / Train Cell Benchmark Suit — Backends & Model Roster (Apple Silicon local + frontier)
+# bench-tc v3 — Backends & Model Roster (Apple Silicon local + frontier)
 backends:
   omlx:
     base_url: "http://127.0.0.1:8000/v1"

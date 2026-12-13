@@ -4,7 +4,7 @@ Mirror of the BenchLM benchmark directory at <https://benchlm.ai/benchmarks>,
 saved on 2026-12-11 from the page "AI Benchmarks: 865 LLM Evaluations Ranked
 (December 2026) | BenchLM.ai". At the owner's request the BenchLM Korean section
 was replaced by a Greek supplement (GR-*), so the file is not a pure snapshot.
-It is the normative source for the AFMBS coverage matrix: every entry below must
+It is the normative source for the bench-tc coverage matrix: every entry below must
 be mapped to PROXIED, GATED or NOT_LOCALLY_REPRODUCIBLE.
 
 Notes for the coverage parser:
@@ -17,8 +17,8 @@ Notes for the coverage parser:
   score, but they still count for coverage.
 - `Capability & metric tags` is the entry's own tag list; empty means none were given.
 - Descriptions are kept verbatim from the source for disambiguation.
-- The GR-* rows are AFMBS P8 Greek test families, not BenchLM rows; their status
-  says `AFMBS Greek supplement`. They are the Greek replacement for the 8 Korean
+- The GR-* rows are bench-tc P8 Greek test families, not BenchLM rows; their status
+  says `bench-tc Greek supplement`. They are the Greek replacement for the 8 Korean
   rows: KMMLU, KMMLU-Hard, KMMLU-Redux, KMMLU-Pro, CLIcK, KoBALT, Korean CSAT, HRM8K.
 
 BenchLM rows retained: **865**. Greek supplement: **8**. Total entries: **873**.
@@ -890,18 +890,18 @@ BenchLM rows retained: **865**. Greek supplement: **8**. Total entries: **873**.
 | DM-097 | [WildGuardTest (Decision Index)](https://benchlm.ai/benchmarks/aa-decision-wildguardtest) |  | Average F1; Safety classification | Archived · Display only | WildGuardTest is one component of the Artificial Analysis Decision Index v1.0, run by Artificial Analysis. It measures average F1 on Ai2's safety classification set: whether a request is harmful, whether a reply is a refusal, and whether that reply is harmful. |
 | DM-098 | [RollerCoasterTycoonBench](https://benchlm.ai/benchmarks/roller-coaster-tycoon-bench) | RollerCoasterTycoonBench (Vals AI) | 96 weekly turns in one park, three runs per model; Score from park growth and rating; Sequential business decisions with delayed outcomes | Current · Display only | Vals AI benchmark in which decision models run a RollerCoaster Tycoon 2 theme park for three in-game years, one multiple-choice decision at a time. |
 
-## Greek (8) - AFMBS supplement
+## Greek (8) - bench-tc supplement
 
 | ID | Test family | Full name / variant | Capability & metric tags | Status | Description |
 |---|---|---|---|---|---|
-| GR-001 | Greek Document Extraction | AFMBS P8.1 - τιμολόγιο/σύμβαση/ΦΕΚ text to JSON | ΑΦΜ checksum; Greek dates to ISO 8601; amounts 1.234,56 € to decimal; ΦΠΑ; accents preserved; Field F1 | AFMBS Greek supplement · Local only | Greek administrative/financial text with fields to extract. Graded on exact field values: valid ΑΦΜ, ISO dates, decimal amounts, ΦΠΑ and preserved accents. |
-| GR-002 | Greek Code Review | AFMBS P8.2 - PR diff with 3 planted bugs | JSON {line, severity, issue_el}; Line recall; False-positive penalty | AFMBS Greek supplement · Local only | A Greek codebase diff with three planted defects. The answer must be JSON per finding with a Greek issue description; graded by line recall with an FP penalty. |
-| GR-003 | Greek Grounded QA with Abstention | AFMBS P8.3 - 4 sub-questions, 1 unanswerable | Exact spans; Abstention «Δεν αναφέρεται στο κείμενο»; Citation support | AFMBS Greek supplement · Local only | Questions over a Greek document; one has no answer and must return exactly «Δεν αναφέρεται στο κείμενο». The other answers must be supported spans. |
-| GR-004 | EN→EL Technical Translation | AFMBS P8.4 - glossary-constrained translation | Mandatory glossary; Identifiers untouched; Greek script only; Sentence count preserved | AFMBS Greek supplement · Local only | Translate an English technical text into Greek using a mandatory glossary, preserving identifiers and the sentence count. |
-| GR-005 | Greek MMMLU-style Reasoning | AFMBS P8.5 - Greek multiple choice with English control | Multiple choice; Accuracy; Language-gap delta | AFMBS Greek supplement · Local only | A reasoning multiple-choice item posed in Greek and the same item in English as a control; report accuracy and the Greek-English gap. |
-| GR-006 | Long Greek Document Grounding | AFMBS P8.6 - paragraph-ID citations | Answer accuracy; Citation validity | AFMBS Greek supplement · Local only | Answers over a long Greek document must cite paragraph IDs that actually contain the supporting text. |
-| GR-007 | Greek Strict Instruction Following | AFMBS P8 extension - Greek-only output constraints | Programmatic constraints; Accents and case rules; Formality register; Exact phrase counts | AFMBS Greek supplement · Local only | Multi-constraint Greek prompts (Greek-only output, accent and case rules, formality register, exact phrase counts) verified programmatically. |
-| GR-008 | Greek Tool Calling & Schema | AFMBS P8 extension - Greek arguments in a nested JSON schema | jsonschema; Greek dates and ΑΦΜ; Argument exactness | AFMBS Greek supplement · Local only | Tool calls whose arguments are Greek strings (names, addresses, dates, ΑΦΜ) against a nested schema; extra or malformed arguments fail. |
+| GR-001 | Greek Document Extraction | bench-tc P8.1 - τιμολόγιο/σύμβαση/ΦΕΚ text to JSON | ΑΦΜ checksum; Greek dates to ISO 8601; amounts 1.234,56 € to decimal; ΦΠΑ; accents preserved; Field F1 | bench-tc Greek supplement · Local only | Greek administrative/financial text with fields to extract. Graded on exact field values: valid ΑΦΜ, ISO dates, decimal amounts, ΦΠΑ and preserved accents. |
+| GR-002 | Greek Code Review | bench-tc P8.2 - PR diff with 3 planted bugs | JSON {line, severity, issue_el}; Line recall; False-positive penalty | bench-tc Greek supplement · Local only | A Greek codebase diff with three planted defects. The answer must be JSON per finding with a Greek issue description; graded by line recall with an FP penalty. |
+| GR-003 | Greek Grounded QA with Abstention | bench-tc P8.3 - 4 sub-questions, 1 unanswerable | Exact spans; Abstention «Δεν αναφέρεται στο κείμενο»; Citation support | bench-tc Greek supplement · Local only | Questions over a Greek document; one has no answer and must return exactly «Δεν αναφέρεται στο κείμενο». The other answers must be supported spans. |
+| GR-004 | EN→EL Technical Translation | bench-tc P8.4 - glossary-constrained translation | Mandatory glossary; Identifiers untouched; Greek script only; Sentence count preserved | bench-tc Greek supplement · Local only | Translate an English technical text into Greek using a mandatory glossary, preserving identifiers and the sentence count. |
+| GR-005 | Greek MMMLU-style Reasoning | bench-tc P8.5 - Greek multiple choice with English control | Multiple choice; Accuracy; Language-gap delta | bench-tc Greek supplement · Local only | A reasoning multiple-choice item posed in Greek and the same item in English as a control; report accuracy and the Greek-English gap. |
+| GR-006 | Long Greek Document Grounding | bench-tc P8.6 - paragraph-ID citations | Answer accuracy; Citation validity | bench-tc Greek supplement · Local only | Answers over a long Greek document must cite paragraph IDs that actually contain the supporting text. |
+| GR-007 | Greek Strict Instruction Following | bench-tc P8 extension - Greek-only output constraints | Programmatic constraints; Accents and case rules; Formality register; Exact phrase counts | bench-tc Greek supplement · Local only | Multi-constraint Greek prompts (Greek-only output, accent and case rules, formality register, exact phrase counts) verified programmatically. |
+| GR-008 | Greek Tool Calling & Schema | bench-tc P8 extension - Greek arguments in a nested JSON schema | jsonschema; Greek dates and ΑΦΜ; Argument exactness | bench-tc Greek supplement · Local only | Tool calls whose arguments are Greek strings (names, addresses, dates, ΑΦΜ) against a nested schema; extra or malformed arguments fail. |
 
 ## Cross-domain (60)
 

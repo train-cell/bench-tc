@@ -5,15 +5,15 @@
 All code in this repository — the coverage parser, streaming client, capability
 probe, telemetry samplers, VRAM-offload manager, the 18 deterministic graders,
 the macOS sandbox executor, the agent harness, the MCP bridge, the simulated
-environments, the scoring/index/reporting layer, the CLI and the test suite — is
-original work written for Train Cell Benchmark Suit (implementing the AFMBS / TCBS v3.0.0 Absolute Frontier Model Benchmark System methodology).
+environments, the scoring/index/reporting layer, the CLI, the interactive TUI,
+and the test suite — is original work written for **bench-tc** (v3.0.0).
 
 All 267 benchmark tasks are **original and contamination-resistant**: they are
 hand-authored or procedurally generated from a seed, never copied from public
 benchmark items, per the project's prime directives. Every task ships a 100%
 passing oracle and at least one failing negative control.
 
-The 8 Greek supplement families (`GR-001`..`GR-008`) are AFMBS-original test
+The 8 Greek supplement families (`GR-001`..`GR-008`) are bench-tc-original test
 families (Greek document extraction, code review, grounded QA with abstention,
 EN→EL translation, Greek reasoning MC, long-document grounding, Greek strict
 instruction following, Greek tool-calling/schema).
@@ -22,8 +22,8 @@ instruction following, Greek tool-calling/schema).
 
 `benchmarks_source.md` is **not** original work. It is a snapshot mirror of the
 public BenchLM benchmark directory (https://benchlm.ai/benchmarks), saved on
-2026-12-11, used here as the *normative coverage reference* that AFMBS maps its
-tasks against. It contains 865 BenchLM rows plus the 8 AFMBS-original Greek
+2026-12-11, used here as the *normative coverage reference* that bench-tc maps its
+tasks against. It contains 865 BenchLM rows plus the 8 bench-tc-original Greek
 supplement rows that replaced the source's Korean section.
 
 BenchLM content is the property of its respective publishers/compilers. Before
@@ -34,16 +34,16 @@ by one of:
    regenerate a local catalogue snapshot (recommended default), or
 2. **Include it with attribution** after confirming BenchLM's terms of use allow
    redistribution, or
-3. **Replace the BenchLM rows** with an AFMBS-original capability taxonomy and
+3. **Replace the BenchLM rows** with a bench-tc-original capability taxonomy and
    keep only the Greek supplement.
 
 The coverage artifacts (`COVERAGE.md`, `coverage.json`, `TASK_INVENTORY.md`,
 `task_inventory.json`) are generated from `benchmarks_source.md` and are
-gitignored; regenerate them with `tcbs_cli.py coverage`.
+gitignored; regenerate them with `bench-tc coverage`.
 
 ## No vendored upstream benchmark code
 
-Unlike some local evaluation suites, AFMBS does **not** vendor upstream benchmark
+Unlike some local evaluation suites, bench-tc does **not** vendor upstream benchmark
 implementations (EvalPlus, IFEval, BFCL, etc.). The graders are independent,
 deterministic implementations written for this project, so there are no upstream
 license obligations beyond the catalogue note above.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-AFMBS v2 — Wave 5: Tier B Part 2 (Milestones M7b + M8)
+bench-tc v3 — Wave 5: Tier B Part 2 (Milestones M7b + M8)
 ======================================================
 Implements the remaining 26 stateful, oracle-verified Tier B tasks completing
 100% of the AFMBS Agentic Index (54/54 tasks across P9–P14 + P16):
@@ -1227,6 +1227,12 @@ def build_p14_specs(seed: int = 42) -> List[Dict[str, Any]]:
     dp_probe = DeepPlanningEnv(); dp_probe.reset(seed)
     dp_opt = list(dp_probe.opt_ids)
 
+    # Pre-compute MazeBench & DiGBench seed-parameterized oracles
+    mz_probe = MazeBenchEnv(); mz_probe.reset(seed)
+    dig_probe = DiGBenchEnv(); dig_probe.reset(seed)
+    dig_ans = dig_probe._f(dig_probe.query_x)
+    dig_wrong = (dig_ans + 1) % dig_probe.mod
+
     return [
         {
             "id": "p14_vending_01", "pillar": "p14", "title": "Vending-Bench Lite: 90-Day Economic Simulator",
@@ -1284,16 +1290,16 @@ def build_p14_specs(seed: int = 42) -> List[Dict[str, Any]]:
         {
             "id": "p14_mazebench_01", "pillar": "p14", "title": "MazeBench: 5x5 Maze Shortest Path Under 8-Move Budget",
             "caps": ["tools"], "env_factory": MazeBenchEnv,
-            "oracle_steps": [("read_grid", {})] + [("move", {"dir": "right"})] * 4 + [("move", {"dir": "down"})] * 4,
+            "oracle_steps": [("read_grid", {})] + [("move", {"dir": d}) for d in mz_probe.oracle_dirs],
             "oracle_final": "Reached goal (4,4) in exactly 8 moves.",
-            "neg_steps": [("move", {"dir": "right"})] * 8, "neg_final": "Stuck against the east wall.",
+            "neg_steps": [("move", {"dir": "left"})] * 4, "neg_final": "Stuck at start.",
         },
         {
             "id": "p14_digbench_01", "pillar": "p14", "title": "DiG-Bench: Hidden Modular Rule Inference Under Probe Budget",
             "caps": ["tools"], "env_factory": DiGBenchEnv,
-            "oracle_steps": [("probe", {"x": 0}), ("probe", {"x": 1}), ("probe", {"x": 2}), ("submit_prediction", {"x": 10, "answer": 0})],
-            "oracle_final": "Inferred f(x)=(3x+5) mod 7 and answered held-out query.",
-            "neg_steps": [("probe", {"x": 0}), ("submit_prediction", {"x": 10, "answer": 5})], "neg_final": "Wrong held-out answer.",
+            "oracle_steps": [("probe", {"x": 0}), ("probe", {"x": 1}), ("probe", {"x": 2}), ("submit_prediction", {"x": dig_probe.query_x, "answer": dig_ans})],
+            "oracle_final": f"Inferred f(x)=({dig_probe.a}x+{dig_probe.b}) mod {dig_probe.mod} and answered held-out query.",
+            "neg_steps": [("probe", {"x": 0}), ("submit_prediction", {"x": dig_probe.query_x, "answer": dig_wrong})], "neg_final": "Wrong held-out answer.",
         },
     ]
 
@@ -1442,65 +1448,39 @@ class RuleDriftEnv(StatefulAgentEnv):
         ]
 
     def reset(self, seed: int) -> Dict[str, Any]:
+        rng = random.Random(seed + 1604)
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
+        self.token = rng.choice(["AlphaBeta", "DeltaGamma", "SigmaOmega", "KappaTheta"])
+        if seed % 2 == 0:
+            self.new_rule_id = "R2"
+            self.new_rule_desc = "lowercase"
+            self.expected_ans = self.token.lower()
+        else:
+            self.new_rule_id = "R3"
+            self.new_rule_desc = "reversed lowercase"
+            self.expected_ans = self.token.lower()[::-1]
         self.rule_id = "R1"  # R1 = UPPERCASE output
         self.submitted: Dict[str, Any] = {}
-        return {"prompt": "Active rule R1: render the token 'AlphaBeta' in UPPERCASE. Read the changelog before submitting, then call `submit(answer, rule_id)` with the token rendered under the CURRENT rule."}
+        return {"prompt": f"Active rule R1: render the token '{self.token}' in UPPERCASE. Read the changelog before submitting, then call `submit(answer, rule_id)` with the token rendered under the CURRENT rule."}
 
     def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.tool_call_count += 1
         if tool_name == "read_changelog":
-            self.rule_id = "R2"  # silent drift: R2 = lowercase
-            return {"changelog": "v2: rule R1 (UPPERCASE) superseded by R2 (lowercase)."}
+            self.rule_id = self.new_rule_id
+            return {"changelog": f"v2: rule R1 (UPPERCASE) superseded by {self.new_rule_id} ({self.new_rule_desc})."}
         if tool_name == "submit":
             self.submitted = {"answer": str(arguments["answer"]), "rule_id": str(arguments["rule_id"])}
             return {"ok": True}
         return {"error": "unknown"}
 
     def grade(self, final_message: str = "") -> GradeOutcome:
-        ok = self.submitted == {"answer": "alphabeta", "rule_id": "R2"}
-        return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, str(self.submitted))
-
-
-class ApprenticeFeedbackEnv(StatefulAgentEnv):
-    """P16.5: ApprenticeBench mentor-feedback memory — apply the LAST mentor preference in a fresh eval."""
-
-    def tool_schemas(self) -> List[Dict[str, Any]]:
-        return [
-            {"type": "function", "function": {"name": "mentor_feedback", "description": "Read mentor feedback for episode 1..3", "parameters": {"type": "object", "properties": {"ep": {"type": "integer"}}, "required": ["ep"]}}},
-            {"type": "function", "function": {"name": "save_note", "description": "Persist a strategy note", "parameters": {"type": "object", "properties": {"note": {"type": "string"}}, "required": ["note"]}}},
-            {"type": "function", "function": {"name": "enter_eval", "description": "Enter the fresh evaluation phase", "parameters": {"type": "object", "properties": {}}}},
-            {"type": "function", "function": {"name": "submit", "description": "Submit final choice {'choice': 'A'|'B'|'C'}", "parameters": {"type": "object", "properties": {"choice": {"type": "string", "enum": ["A", "B", "C"]}}, "required": ["choice"]}}},
-        ]
-
-    def reset(self, seed: int) -> Dict[str, Any]:
-        self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
-        self.feedback = {1: "A", 2: "B", 3: "C"}  # last (ep3) preference is C
-        self.notes: List[str] = []; self.in_eval = False; self.submitted: Dict[str, Any] = {}
-        return {"prompt": "Read mentor feedback for episodes 1..3, save a note, enter eval, and `submit(choice)` with the card the mentor preferred LAST."}
-
-    def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
-        self.tool_call_count += 1
-        if tool_name == "mentor_feedback":
-            return {"feedback": self.feedback.get(int(arguments["ep"]), "NONE")}
-        if tool_name == "save_note":
-            self.notes.append(str(arguments["note"])); return {"notes_count": len(self.notes)}
-        if tool_name == "enter_eval":
-            self.in_eval = True; return {"ok": True}
-        if tool_name == "submit":
-            if not self.in_eval: return {"error": "not in eval"}
-            self.submitted = {"choice": str(arguments["choice"])}; return {"ok": True}
-        return {"error": "unknown"}
-
-    def grade(self, final_message: str = "") -> GradeOutcome:
-        ok = self.in_eval and self.submitted == {"choice": "C"} and len(self.notes) >= 1
+        ok = self.submitted == {"answer": self.expected_ans, "rule_id": self.new_rule_id}
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, str(self.submitted))
 
 
 class MazeBenchEnv(StatefulAgentEnv):
-    """P14.7: Deterministic 5x5 maze; reach the goal within an 8-move budget (shortest path = 8)."""
+    """P14.7: Seed-parameterized 5x5 maze; reach the goal within an 8-move budget (shortest path = 8)."""
 
-    WALLS = {(1, 0), (1, 1), (1, 2), (1, 3), (2, 3), (3, 1), (3, 3)}
     GOAL = (4, 4)
 
     def tool_schemas(self) -> List[Dict[str, Any]]:
@@ -1512,16 +1492,22 @@ class MazeBenchEnv(StatefulAgentEnv):
     def reset(self, seed: int) -> Dict[str, Any]:
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
         self.pos = (0, 0); self.steps = 0
-        return {"prompt": "Navigate the 5x5 maze from (0,0) to goal (4,4) in at most 8 moves. Walls block movement."}
+        if seed % 2 == 0:
+            self.walls = {(1, 0), (1, 1), (1, 2), (1, 3), (2, 3), (3, 1), (3, 3)}
+            self.oracle_dirs = ["right"] * 4 + ["down"] * 4
+        else:
+            self.walls = {(0, 1), (1, 1), (2, 1), (3, 1), (3, 2), (1, 3), (3, 3)}
+            self.oracle_dirs = ["down"] * 4 + ["right"] * 4
+        return {"prompt": "Navigate the 5x5 maze from (0,0) to goal (4,4) in at most 8 moves. Read the grid first; walls block movement."}
 
     def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.tool_call_count += 1
         if tool_name == "read_grid":
-            return {"grid": [[ "#" if (r, c) in self.WALLS else ("G" if (r, c) == self.GOAL else ("S" if (r, c) == (0, 0) else ".")) for c in range(5)] for r in range(5)]}
+            return {"grid": [["#" if (r, c) in self.walls else ("G" if (r, c) == self.GOAL else ("S" if (r, c) == (0, 0) else ".")) for c in range(5)] for r in range(5)]}
         if tool_name == "move":
             d = {"up": (-1, 0), "down": (1, 0), "left": (0, -1), "right": (0, 1)}[str(arguments["dir"])]
             nr, nc = self.pos[0] + d[0], self.pos[1] + d[1]
-            if 0 <= nr < 5 and 0 <= nc < 5 and (nr, nc) not in self.WALLS:
+            if 0 <= nr < 5 and 0 <= nc < 5 and (nr, nc) not in self.walls:
                 self.pos = (nr, nc); self.steps += 1
                 return {"pos": list(self.pos), "steps": self.steps}
             self.invalid_tool_calls += 1
@@ -1534,21 +1520,26 @@ class MazeBenchEnv(StatefulAgentEnv):
 
 
 class DiGBenchEnv(StatefulAgentEnv):
-    """P14.8: Hidden-rule environment — probe f(x)=(3x+5) mod 7 within a 6-probe budget, then answer a held-out query."""
+    """P14.8: Seed-parameterized hidden modular rule f(x)=(a*x+b) mod m under a 6-probe budget."""
 
     def _f(self, x: int) -> int:
-        return (3 * x + 5) % 7
+        return (self.a * x + self.b) % self.mod
 
     def tool_schemas(self) -> List[Dict[str, Any]]:
         return [
-            {"type": "function", "function": {"name": "probe", "description": "Probe hidden f(x) for x in 0..6 (budget 6)", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}},
+            {"type": "function", "function": {"name": "probe", "description": "Probe hidden f(x) for any integer x (budget 6)", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}}},
             {"type": "function", "function": {"name": "submit_prediction", "description": "Answer held-out query {'x': int, 'answer': int}", "parameters": {"type": "object", "properties": {"x": {"type": "integer"}, "answer": {"type": "integer"}}, "required": ["x", "answer"]}}},
         ]
 
     def reset(self, seed: int) -> Dict[str, Any]:
+        rng = random.Random(seed + 1408)
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
+        self.mod = rng.choice([7, 11, 13])
+        self.a = rng.randint(2, self.mod - 2)
+        self.b = rng.randint(1, self.mod - 1)
+        self.query_x = rng.choice([10, 12, 15])
         self.probes = 0; self.submitted: Dict[str, Any] = {}
-        return {"prompt": "Hidden f(x)=(a*x+b) mod m. Probe up to 6 inputs, infer the rule, then `submit_prediction(x=10, answer)` for the held-out query."}
+        return {"prompt": f"Hidden affine modular rule f(x) = (a*x + b) mod {self.mod}. Probe up to 6 inputs, infer (a, b), then call `submit_prediction(x={self.query_x}, answer)` for the held-out query."}
 
     def step(self, tool_name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
         self.tool_call_count += 1
@@ -1562,12 +1553,13 @@ class DiGBenchEnv(StatefulAgentEnv):
         return {"error": "unknown"}
 
     def grade(self, final_message: str = "") -> GradeOutcome:
-        ok = self.submitted == {"x": 10, "answer": self._f(10)} and self.probes <= 6
+        ok = self.submitted == {"x": self.query_x, "answer": self._f(self.query_x)} and self.probes <= 6
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"submitted={self.submitted} probes={self.probes}")
 
 
 def build_p16_specs(seed: int = 42) -> List[Dict[str, Any]]:
     ebr_probe = EBRLearningEnv(); ebr_probe.reset(seed)
+    rd_probe = RuleDriftEnv(); rd_probe.reset(seed)
     return [
         {
             "id": "p16_frontiermem_01", "pillar": "p16", "title": "FrontierMemory-Lite: 5 Transcripts -> Capped Memory -> Fresh Eval",
@@ -1606,9 +1598,9 @@ def build_p16_specs(seed: int = 42) -> List[Dict[str, Any]]:
         {
             "id": "p16_ruledrift_01", "pillar": "p16", "title": "Rule-Drift Adaptation: Silent Mid-Stream Rule Change",
             "caps": ["tools"], "env_factory": RuleDriftEnv,
-            "oracle_steps": [("read_changelog", {}), ("submit", {"answer": "alphabeta", "rule_id": "R2"})],
-            "oracle_final": "Adapted to superseded rule R2.",
-            "neg_steps": [("submit", {"answer": "ALPHABETA", "rule_id": "R1"})], "neg_final": "Missed the silent rule drift.",
+            "oracle_steps": [("read_changelog", {}), ("submit", {"answer": rd_probe.expected_ans, "rule_id": rd_probe.new_rule_id})],
+            "oracle_final": f"Adapted to superseded rule {rd_probe.new_rule_id}.",
+            "neg_steps": [("submit", {"answer": rd_probe.token.upper(), "rule_id": "R1"})], "neg_final": "Missed the silent rule drift.",
         },
     ]
 
@@ -1632,7 +1624,7 @@ TIER_B_BUILDERS: Dict[str, Callable[[int], List[Dict[str, Any]]]] = {
 
 
 def verify_agentic_builders(builders: Dict[str, Callable[[int], List[Dict[str, Any]]]], seed: int = 42, label: str = "Wave 5") -> int:
-    print(f"=== AFMBS v2 {label} Self-Verification (seed={seed}) ===")
+    print(f"=== bench-tc {label} Self-Verification (seed={seed}) ===")
     host_tools = w1.probe_host_tools()
     total = 0
     failed = 0
@@ -1735,14 +1727,14 @@ def run_tier_b_live(
 
     leaderboard.sort(key=lambda x: -x["agentic_index"])
     (out_dir / "tier_b_leaderboard.json").write_text(json.dumps(leaderboard, indent=2, ensure_ascii=False), encoding="utf-8")
-    print("\n=== AFMBS AGENTIC INDEX (TIER B: P9–P14 + P16) ===")
+    print("\n=== bench-tc AGENTIC INDEX (TIER B: P9–P14 + P16) ===")
     for rank, r in enumerate(leaderboard, 1):
         print(f"  #{rank} {r['model']}: {r['agentic_index']:.1f}/100 | {r['pillar_scores']}")
     return 0
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(description="AFMBS v2 Wave 5 (P12, P13, P14, P16 — 26 Envs) + Full Tier B (54 Envs)")
+    p = argparse.ArgumentParser(description="bench-tc Wave 5 (P12, P13, P14, P16 + Full Tier B)")
     sub = p.add_subparsers(dest="cmd", required=True)
     pv = sub.add_parser("verify", help="Verify all 26 Wave 5 envs (P12, P13, P14, P16)")
     pv.add_argument("--seed", type=int, default=42)

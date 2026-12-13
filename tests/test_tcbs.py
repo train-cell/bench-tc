@@ -1,8 +1,8 @@
 """
-AFMBS / TCBS v3.0.0 — Master Pytest Acceptance Suite
+bench-tc v3.0.0 — Master Pytest Acceptance Suite
 Covers all normative v3 acceptance criteria:
   1. 873/873 benchmarks_source.md coverage, exact per-category counts, 0 unmapped, valid v3 IDs.
-  2. 260/260 tasks across all 16 pillars (oracles=100%, negative_controls=0%).
+  2. 267/267 tasks across all 16 pillars (oracles=100%, negative_controls=0%).
   3. Seed determinism & procedural variant regeneration across v2+v3 tasks.
   4. New v3 graders (calibrated_prob, structured_multi, cruxeval, lean4_proof, extended ifeval).
   5. Discriminative vision probe (catches text-only false positives) + thinking tool probe + SSE tool_calls.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import json
 import pathlib
+import re
 import sys
 from typing import Any, Dict
 
@@ -27,8 +28,9 @@ import tcbs_wave2 as w2
 import tcbs_wave3 as w3
 import tcbs_wave4 as w4
 import tcbs_wave5 as w5
-import tcbs_wave6 as w6  # registers all v3 Tier A/B/C modules (260 tasks)
+import tcbs_wave6 as w6  # registers all v3 Tier A/B/C modules (267 tasks)
 import tcbs_cli
+import tcbs_ui
 
 
 def test_coverage_matrix_873_complete(tmp_path: pathlib.Path) -> None:
@@ -42,10 +44,15 @@ def test_coverage_matrix_873_complete(tmp_path: pathlib.Path) -> None:
         assert cov["category_breakdown"][cat]["total"] == exp_n
     gr = [e for e in cov["entries"] if e["id"].startswith("GR-")]
     assert len(gr) == 8 and all(e["status"] == "PROXIED" for e in gr)
-    # Every mapped task ID must exist in the 260-task inventory
+    # Every mapped task ID must exist in the 267-task inventory
     for entry in cov["entries"]:
         for tid in entry["task_ids"]:
             assert tid in w1.VALID_TASK_IDS, f"Invalid task ID {tid} mapped by {entry['benchmark']}"
+    # COVERAGE_AUDIT.md generated cleanly with full status strings (never 4-char truncated)
+    audit_txt = (tmp_path / "COVERAGE_AUDIT.md").read_text(encoding="utf-8")
+    assert f"PROXIED={cov['status_counts']['PROXIED']}" in audit_txt
+    assert "| NOT_LOCALLY_REPRODUCIBLE |" in audit_txt
+    assert "| NOT_ |" not in audit_txt and "| PROX |" not in audit_txt and "| GATE |" not in audit_txt
     # v3 newly proxied benchmarks
     by_name = {e["benchmark"].lower(): e for e in cov["entries"]}
     for must_proxy in ("honeybench", "kindbench"):
@@ -53,7 +60,7 @@ def test_coverage_matrix_873_complete(tmp_path: pathlib.Path) -> None:
         assert matched and all(m["status"] == "PROXIED" for m in matched), f"{must_proxy} should be PROXIED in v3"
 
 
-def test_all_260_oracles_and_negative_controls() -> None:
+def test_all_267_oracles_and_negative_controls() -> None:
     assert len(w1.STANDARD_TASK_INVENTORY) == 267
     assert w6.verify_all(None, seed=42) == 0
 
@@ -207,5 +214,145 @@ def test_v3_scoring_telemetry_lc_curve_paired_deltas_and_report(tmp_path: pathli
     res_file.write_text(json.dumps({"run_id": "test-v3", "version": w1.AFMBS_VERSION, "hardware": {"chip": "Apple Silicon", "ram_gb": 128}, "models": [{"model": "demo-model", "backend": "omlx", "summary": summ, "tasks": rows}]}))
     assert tcbs_cli.main(["report", "--results", str(res_file), "--out-dir", str(tmp_path)]) == 0
     assert (tmp_path / "leaderboard.md").exists() and (tmp_path / "report.html").exists()
-    assert "Long-Context Scaling Curve" in (tmp_path / "leaderboard.md").read_text()
-    assert "Paired Diagnostic Deltas" in (tmp_path / "leaderboard.md").read_text()
+    md_out = (tmp_path / "leaderboard.md").read_text(encoding="utf-8")
+    html_out = (tmp_path / "report.html").read_text(encoding="utf-8")
+    assert "bench-tc v" in md_out and "bench-tc v" in html_out
+    assert "Long-Context Scaling Curve" in md_out
+    assert "Paired Diagnostic Deltas" in md_out
+
+
+def test_tui_help_coloring_and_box_width(monkeypatch: Any) -> None:
+    monkeypatch.setattr(tcbs_ui, "_COLOR", True)
+    colored = tcbs_ui._help_colored()
+    # Must wrap text inside ANSI sequences, never emit empty color-then-reset prefix
+    assert "\x1b[95m\x1b[0m" not in colored
+    assert "\x1b[96m\x1b[0m" not in colored
+    assert "\x1b[32m\x1b[0m" not in colored
+    assert "\x1b[95mbench-tc — Interactive Benchmark UI\x1b[0m" in colored
+    assert "\x1b[32mrun\x1b[0m" in colored
+    assert "@H@" not in colored and "@G@" not in colored
+
+    box = tcbs_ui._box(colored.splitlines(), tcbs_ui.SEA_PANEL)
+    lines = box.splitlines()
+    assert len(lines) >= 15
+    max_vis = max(len(tcbs_ui._strip(ln)) for ln in lines)
+    assert max_vis < 110, f"Help box too wide: {max_vis} visible chars"
+
+
+def test_cli_graph_valid_hex_css_and_escaping(tmp_path: pathlib.Path) -> None:
+    runs_dir = tmp_path / "runs"
+    run_dir = runs_dir / "run_demo"
+    run_dir.mkdir(parents=True)
+    res_obj = {
+        "run_id": "run_demo",
+        "version": w1.AFMBS_VERSION,
+        "models": [
+            {
+                "model": "demo<script>&model",
+                "summary": {
+                    "indices": {
+                        "composite": 75.5,
+                        "intelligence": 80.0,
+                        "agentic": 70.0,
+                        "coding": 82.0,
+                        "multimodal": None,
+                    }
+                },
+            }
+        ],
+    }
+    (run_dir / "results.json").write_text(json.dumps(res_obj), encoding="utf-8")
+    out_html = tmp_path / "graph.html"
+    assert tcbs_cli.main(["graph", "--runs-dir", str(runs_dir), "--out", str(out_html)]) == 0
+    html_txt = out_html.read_text(encoding="utf-8")
+    # Every bar background must use a valid 6-digit #rrggbb hex color (never invalid 2-digit ANSI code like #93)
+    bgs = re.findall(r"background:(#[0-9a-fA-F]+)", html_txt)
+    assert len(bgs) >= 5
+    assert all(len(c) == 7 for c in bgs), f"Invalid hex colors found: {bgs}"
+    assert "bench-tc — Model Performance Graph" in html_txt
+    assert "demo&lt;script&gt;&amp;model" in html_txt
+    assert "<script>" not in html_txt
+    assert ">N/A<" in html_txt
+
+
+def test_cli_calibrate_from_results_selects_model(tmp_path: pathlib.Path) -> None:
+    res_file = tmp_path / "results.json"
+    res_obj = {
+        "run_id": "cal-multi",
+        "version": w1.AFMBS_VERSION,
+        "models": [
+            {
+                "model": "model-alpha",
+                "tasks": [{"task_id": "p01_lcb_01", "pillar": "p01", "pass_at_1": 1.0}],
+            },
+            {
+                "model": "model-beta",
+                "tasks": [{"task_id": "p01_lcb_01", "pillar": "p01", "pass_at_1": 0.5}],
+            },
+        ],
+    }
+    res_file.write_text(json.dumps(res_obj), encoding="utf-8")
+    out_dir = tmp_path / "cal_out"
+    assert tcbs_cli.main([
+        "calibrate", "--from-results", str(res_file), "--model", "model-beta", "--out-dir", str(out_dir)
+    ]) == 0
+    cal_data = json.loads((out_dir / "calibration.json").read_text(encoding="utf-8"))
+    assert cal_data["model"] == "model-beta"
+    assert cal_data["n_tasks"] == 1
+    assert cal_data["n_too_easy"] == 0 and cal_data["n_too_hard"] == 0
+    cal_md = (out_dir / "calibration.md").read_text(encoding="utf-8")
+    assert "bench-tc Difficulty Calibration Report" in cal_md
+    assert "model-beta" in cal_md
+
+
+def test_frontier_model_skips_when_api_key_unset(tmp_path: pathlib.Path, monkeypatch: Any) -> None:
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    assert w1.model_missing_api_key_env("gpt-5.2") == "OPENAI_API_KEY"
+    # Running master suite on an unset-key frontier model must skip cleanly (no crash, no fake 0% row)
+    run_dir = tmp_path / "skip_run"
+    rc = w6.run_master_suite(
+        models=["gpt-5.2"],
+        pillars=["p01"],
+        profile="quick",
+        samples=1,
+        seed=42,
+        temperature=0.0,
+        base_url=w1.DEFAULT_OMLX_BASE_URL,
+        backend_name="omlx",
+        run_dir=run_dir,
+        desktop_report=None,
+    )
+    assert rc == 0
+    res = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
+    assert res["models"] == []
+
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-placeholder")
+    assert w1.model_missing_api_key_env("gpt-5.2") is None
+
+
+def test_newly_parameterized_seed_variants() -> None:
+    # Tier A newly parameterized tasks must vary across seeds 42 vs 99 and match on 42 vs 42
+    for pid, tid in (
+        ("p01", "p01_crossdomain_01"),
+        ("p03", "p03_labbench2_01"),
+        ("p07", "p07_crossdomain_01"),
+    ):
+        t42a = {t.id: t for t in w1.PILLAR_REGISTRY[pid](42)}[tid]
+        t42b = {t.id: t for t in w1.PILLAR_REGISTRY[pid](42)}[tid]
+        t99 = {t.id: t for t in w1.PILLAR_REGISTRY[pid](99)}[tid]
+        assert t42a.task_hash() == t42b.task_hash(), f"{tid} not deterministic"
+        assert t42a.task_hash() != t99.task_hash(), f"{tid} did not vary by seed"
+
+    # Tier B newly parameterized envs (MazeBench, DiGBench, RuleDrift) must vary by seed
+    for pid, tid in (
+        ("p14", "p14_mazebench_01"),
+        ("p14", "p14_digbench_01"),
+        ("p16", "p16_ruledrift_01"),
+    ):
+        s42a = {sp["id"]: sp for sp in w5.TIER_B_BUILDERS[pid](42)}[tid]
+        s42b = {sp["id"]: sp for sp in w5.TIER_B_BUILDERS[pid](42)}[tid]
+        s99 = {sp["id"]: sp for sp in w5.TIER_B_BUILDERS[pid](99)}[tid]
+        assert s42a["oracle_steps"] == s42b["oracle_steps"] and s42a["oracle_final"] == s42b["oracle_final"]
+        assert (s42a["oracle_steps"], s42a["oracle_final"]) != (s99["oracle_steps"], s99["oracle_final"]), (
+            f"{tid} oracle did not vary by seed"
+        )

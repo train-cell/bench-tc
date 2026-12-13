@@ -1,29 +1,29 @@
 #!/usr/bin/env bash
-# AFMBS / TCBS v3.0.0 — executable wrapper.
-# Forwards every subcommand to the master CLI (tcbs_cli.py).
+# bench-tc v3.0.0 — legacy `./tcbs` wrapper (delegates to `bench-tc`).
 #
 # Usage:
 #   ./tcbs coverage | list | probe | selftest | verify | regen | smoke | run | report | ab-compare | judge-run [args...]
 #
 # Interpreter resolution:
-#   1. $AFMBS_PYTHON if set
+#   1. $BENCH_TC_PYTHON (or legacy $AFMBS_PYTHON) if set
 #   2. ./.venv/bin/python if present (uv venv / python -m venv)
 #   3. python3.11 on PATH, else python3
 set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-if [[ -z "${AFMBS_PYTHON:-}" ]]; then
+PY="${BENCH_TC_PYTHON:-${AFMBS_PYTHON:-}}"
+if [[ -z "$PY" ]]; then
   if [[ -x "$DIR/.venv/bin/python" ]]; then
-    AFMBS_PYTHON="$DIR/.venv/bin/python"
+    PY="$DIR/.venv/bin/python"
   else
-    AFMBS_PYTHON="$(command -v python3.11 || command -v python3)"
+    PY="$(command -v python3.11 || command -v python3)"
   fi
 fi
 
-if [[ -z "$AFMBS_PYTHON" ]]; then
-  echo "afmbs: no Python 3.11+ interpreter found (set \$AFMBS_PYTHON or create .venv)" >&2
+if [[ -z "$PY" ]]; then
+  echo "bench-tc: no Python 3.11+ interpreter found (set \$BENCH_TC_PYTHON or create .venv)" >&2
   exit 127
 fi
 
-exec "$AFMBS_PYTHON" "$DIR/tcbs_cli.py" "$@"
+exec "$PY" "$DIR/tcbs_cli.py" "$@"

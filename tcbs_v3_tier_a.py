@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-AFMBS / TCBS v3.0.0 — Tier A Frontier Expansion (+64 Tasks across Pillars P01–P08)
-===================================================================================
+bench-tc v3.0.0 — Tier A Frontier Expansion (+68 Tasks across Pillars P01–P08)
+==============================================================================
 Adds 64 non-saturated, frontier & ceiling deterministic tasks across Pillars P01–P08:
   - P01 Coding & Engineering:             +12 (18 -> 30)
   - P02 Competition & Research Math:       +8 (12 -> 20, incl. 2 lean4-gated)
@@ -1152,8 +1152,10 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 13. p01_crossdomain_01: Cross-domain (Number Theory + Combinatorial Definition + Modular Arithmetic)
-    tri = [k * (k + 1) // 2 for k in range(1, 201)]
-    sel = [t for t in tri if t % 7 == 3]
+    n_tri = rng.choice([180, 200, 220, 240])
+    rem_mod7 = rng.choice([1, 3, 6])
+    tri = [k * (k + 1) // 2 for k in range(1, n_tri + 1)]
+    sel = [t for t in tri if t % 7 == rem_mod7]
     cross_sum = sum(sel)
     all_sum = sum(tri)
     tasks.append(TaskSpec(
@@ -1161,8 +1163,8 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
         family_aliases=["Cross-domain", "NumberTheory"], difficulty="frontier", seed=seed,
         system="You are a mathematical programmer. Compute exactly and end with FINAL_ANSWER: <integer>.",
         prompt=(
-            "A triangular number is T_k = k(k+1)/2 for k >= 1. For N = 200, sum every triangular number T_k "
-            "(k = 1..200) whose value satisfies T_k mod 7 == 3. Report the exact integer sum."
+            f"A triangular number is T_k = k(k+1)/2 for k >= 1. For N = {n_tri}, sum every triangular number T_k "
+            f"(k = 1..{n_tri}) whose value satisfies T_k mod 7 == {rem_mod7}. Report the exact integer sum."
         ),
         grader={"type": "math_sympy", "params": {"expected": str(cross_sum)}},
         oracle={"content": f"Selected {len(sel)} triangular numbers; sum = {cross_sum}.\nFINAL_ANSWER: {cross_sum}"},
@@ -1622,35 +1624,42 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": f"FINAL_ANSWER: {male_trap_mg}"}],
     ))
 
-    # 9. p03_labbench2_01: LABBench2 — qPCR ΔΔCt fold-change from a Ct table (literature + data analysis)
+    # 9. p03_labbench2_01: LABBench2 — seed-parameterized qPCR ΔΔCt fold-change from a Ct table
     #    Reference gene GAPDH shifts DOWN in treated samples, so normalization is mandatory.
-    #    Control: IL6 mean 24.0, GAPDH mean 18.0 -> dCt 6.0. Treated: IL6 mean 22.0, GAPDH mean 17.0 -> dCt 5.0.
-    #    ddCt = 5.0 - 6.0 = -1.0 -> fold = 2^(-ddCt) = 2.0. Traps: 4.0 (no normalization), 0.5 (sign flip).
+    ctrl_il6 = rng.choice([24.0, 25.0, 26.0])
+    ctrl_gapdh = 18.0
+    gapdh_shift = rng.choice([1.0, 2.0])
+    ddct_mag = rng.choice([1.0, 2.0, 3.0])  # ddCt = -ddct_mag -> fold = 2^ddct_mag
+    trt_gapdh = ctrl_gapdh - gapdh_shift
+    trt_il6 = ctrl_il6 - gapdh_shift - ddct_mag
+    fold_true = float(2 ** int(ddct_mag))
+    fold_unnorm_trap = float(2 ** int(gapdh_shift + ddct_mag))
+    fold_sign_trap = round(2.0 ** (-ddct_mag), 4)
     tasks.append(TaskSpec(
         id="p03_labbench2_01", pillar="p03", title="LABBench2: qPCR ddCt Fold-Change From Ct Table (GAPDH-Normalized)",
         family_aliases=["LABBench2", "LabBench"], difficulty="frontier", seed=seed, system=sys_n,
         prompt=(
             "A qPCR experiment measured cycle thresholds (Ct) for the target gene IL6 and the reference gene GAPDH "
             "in two conditions, with two technical replicates each:\n"
-            "  Control  IL6:   23.9, 24.1\n"
-            "  Control  GAPDH: 17.9, 18.1\n"
-            "  Treated  IL6:   21.9, 22.1\n"
-            "  Treated  GAPDH: 16.9, 17.1\n"
+            f"  Control  IL6:   {ctrl_il6 - 0.1:.1f}, {ctrl_il6 + 0.1:.1f}\n"
+            f"  Control  GAPDH: {ctrl_gapdh - 0.1:.1f}, {ctrl_gapdh + 0.1:.1f}\n"
+            f"  Treated  IL6:   {trt_il6 - 0.1:.1f}, {trt_il6 + 0.1:.1f}\n"
+            f"  Treated  GAPDH: {trt_gapdh - 0.1:.1f}, {trt_gapdh + 0.1:.1f}\n"
             "Using the ddCt method (dCt = Ct_IL6 - Ct_GAPDH per condition from replicate means; "
             "ddCt = dCt_treated - dCt_control; fold change = 2^(-ddCt)), compute the fold change of IL6 "
             "expression in treated versus control samples, normalized to GAPDH. Report to 2 decimal places."
         ),
-        grader={"type": "numeric", "params": {"expected": 2.0, "rel_tol": 2e-3}},
+        grader={"type": "numeric", "params": {"expected": fold_true, "rel_tol": 2e-3}},
         oracle={
             "content": (
-                "dCt_control = 24.0 - 18.0 = 6.0; dCt_treated = 22.0 - 17.0 = 5.0; "
-                "ddCt = 5.0 - 6.0 = -1.0; fold = 2^(-(-1.0)) = 2^1 = 2.0\n"
-                "FINAL_ANSWER: 2.00"
+                f"dCt_control = {ctrl_il6 - ctrl_gapdh:.1f}; dCt_treated = {trt_il6 - trt_gapdh:.1f}; "
+                f"ddCt = {-ddct_mag:.1f}; fold = 2^({ddct_mag:.1f}) = {fold_true:.2f}\n"
+                f"FINAL_ANSWER: {fold_true:.2f}"
             )
         },
         negative_controls=[
-            {"content": "FINAL_ANSWER: 4.00"},  # skipped GAPDH normalization: 2^(24-22)
-            {"content": "FINAL_ANSWER: 0.50"},  # sign-flipped ddCt
+            {"content": f"FINAL_ANSWER: {fold_unnorm_trap:.2f}"},  # skipped GAPDH normalization
+            {"content": f"FINAL_ANSWER: {fold_sign_trap:.4f}"},    # sign-flipped ddCt
         ],
     ))
 
@@ -1679,17 +1688,20 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
     intended_spans = set()
     for pos in (p1, p2, p3, p4, p5):
         intended_spans.update((pos + k) % plasmid_len for k in range(6))
-    for site in (e1_site, e2_site):
-        while True:
+    # Iterate until BOTH recognition sites have zero accidental extra occurrences
+    changed = True
+    while changed:
+        changed = False
+        for site in (e1_site, e2_site):
             hits = [i for i in range(plasmid_len)
                     if all(seq_list[(i + k) % plasmid_len] == ch for k, ch in enumerate(site))]
             extra = [h for h in hits if h not in (p1, p2, p3, p4, p5)]
-            if not extra:
-                break
-            h = extra[0]
-            mid = next((m for m in ((h + 2) % plasmid_len, (h + 3) % plasmid_len, (h + 4) % plasmid_len)
-                        if m not in intended_spans), (h + 2) % plasmid_len)
-            seq_list[mid] = rng.choice([c for c in "ACGT" if c != seq_list[mid]])
+            if extra:
+                h = extra[0]
+                mid = next((m for m in ((h + 2) % plasmid_len, (h + 3) % plasmid_len, (h + 4) % plasmid_len)
+                            if m not in intended_spans), (h + 2) % plasmid_len)
+                seq_list[mid] = rng.choice([c for c in "ACGT" if c != seq_list[mid]])
+                changed = True
     plasmid_seq = "".join(seq_list)
     # Circular gaps between consecutive cut sites (wrap-around included).
     gaps = [(cuts[(i + 1) % 5] - cuts[i]) % plasmid_len or plasmid_len for i in range(5)]
@@ -2816,20 +2828,28 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": json.dumps({"winners": {"pair1": "A", "pair2": "B", "pair3": "A", "pair4": "B"}}, sort_keys=True)}],
     ))
 
-    # 13. p07_crossdomain_01: Cross-domain (Greek Decimal Parsing + Strict Comparison + Prime Counting)
+    # 13. p07_crossdomain_01: Seed-parameterized Cross-domain (Greek Decimal Parsing + Strict Comparison + Prime Counting)
+    thr_eur = rng.choice([500, 600, 700])
+    prime_lim = rng.choice([20, 25, 30])
+    primes_below = [p for p in range(2, prime_lim) if all(p % d != 0 for d in range(2, int(p ** 0.5) + 1))]
+    inv_amts = [thr_eur + 50.00, thr_eur + 120.50, float(thr_eur), thr_eur + 250.25, thr_eur - 45.75]
+    qual_n = sum(1 for a in inv_amts if a > thr_eur)  # strictly above -> 3 (thr_eur itself excluded!)
+    cross_prod = qual_n * len(primes_below)
+    trap_prod = (qual_n + 1) * len(primes_below)
+    inv_str = ", ".join(f"«{a:.2f} €»".replace(".", ",") for a in inv_amts)
     tasks.append(TaskSpec(
         id="p07_crossdomain_01", pillar="p07", title="Cross-Domain: Greek Invoice Signatures x Prime Count",
         family_aliases=["Cross-domain", "Greek"], difficulty="frontier", seed=seed,
         system="You are a careful logician. Parse Greek decimal notation exactly and end with FINAL_ANSWER: <integer>.",
         prompt=(
-            "Four invoices are written in Greek decimal notation: «650,00 €», «720,50 €», «600,00 €», «850,25 €». "
-            "A regulation requires two signatures ONLY for invoices STRICTLY above 600,00 €. "
-            "Count the qualifying invoices, then multiply that count by the number of prime numbers strictly below 20. "
+            f"Five invoices are written in Greek decimal notation: {inv_str}. "
+            f"A regulation requires two signatures ONLY for invoices STRICTLY above {thr_eur},00 €. "
+            f"Count the qualifying invoices, then multiply that count by the number of prime numbers strictly below {prime_lim}. "
             "Report the resulting integer."
         ),
-        grader={"type": "exact", "params": {"expected": "24"}},
-        oracle={"content": "Qualifying (>600,00): 650,00 / 720,50 / 850,25 = 3 (600,00 is not strictly above). Primes < 20: 2,3,5,7,11,13,17,19 = 8. 3 x 8 = 24.\nFINAL_ANSWER: 24"},
-        negative_controls=[{"content": "FINAL_ANSWER: 32"}],  # wrongly counted 600,00 as qualifying (4 x 8)
+        grader={"type": "exact", "params": {"expected": str(cross_prod)}},
+        oracle={"content": f"Qualifying (>{thr_eur},00): {qual_n} ({thr_eur},00 is not strictly above). Primes < {prime_lim}: {len(primes_below)}. {qual_n} x {len(primes_below)} = {cross_prod}.\nFINAL_ANSWER: {cross_prod}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {trap_prod}"}],  # wrongly included equality case
     ))
 
     assert len(tasks) == 13

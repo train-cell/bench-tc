@@ -6,7 +6,7 @@ __pycache__/
 .venv/
 uv.lock
 
-# Generated benchmark artifacts (regenerate with: afmbs_cli.py coverage / verify)
+# Generated benchmark artifacts (regenerate with: bench-tc coverage / verify)
 runs/
 COVERAGE.md
 coverage.json
