@@ -93,7 +93,10 @@ nohup .venv/bin/python tcbs_cli.py run \
 
 # Interactive benchmark UI: pick a model from the roster, run, view full scoring live
 .venv/bin/python tcbs_cli.py ui
+```
+The `ui` command is a full-color, Claude-Code-style TUI (ASCII banner, ANSI colors, stdlib only): `help` lists every command; `run`/`judge`/`calibrate`/`trend` execute the suites; `docs` browses every benchmark Markdown file; `vault save`/`vault find` integrate with the Vault (`TCBS_VAULT_DIR`, default `~/AI-Lab/vault`). Each run writes `ui_result.md` alongside `leaderboard.md`/`report.html`.
 
+```zsh
 # Judge mode now reports intra-judge reliability (exact-agreement %) alongside preference scores
 .venv/bin/python tcbs_cli.py judge-run --models all --judge-model DaisyRose-27B-MLX-6bit
 ```
