@@ -347,7 +347,10 @@ def cmd_calibrate(
     if from_results:
         res_obj = json.loads(from_results.read_text(encoding="utf-8"))
         run_id = res_obj.get("run_id", from_results.parent.name)
-        mr = res_obj["models"][0]
+        _ml = res_obj.get("models") or []
+        if not _ml:
+            print(yellow("[CALIBRATE] results.json contains no models")); return 1
+        mr = _ml[0]
     else:
         run_id = f"cal_{re.sub(r'[^A-Za-z0-9._-]+', '_', model)}_{datetime.datetime.now().strftime('%Y%m%d%H%M%S')}"
         run_dir = out_dir / run_id
@@ -357,7 +360,10 @@ def cmd_calibrate(
             backend_name="omlx", run_dir=run_dir, desktop_report=None,
         )
         res_obj = json.loads((run_dir / "results.json").read_text(encoding="utf-8"))
-        mr = res_obj["models"][0]
+        _ml = res_obj.get("models") or []
+        if not _ml:
+            print(yellow("[CALIBRATE] run produced no model results")); return 1
+        mr = _ml[0]
 
     # Aggregate empirical pass rate per base task id (averaging across seed variants)
     agg: Dict[str, Dict[str, Any]] = {}

@@ -14,7 +14,7 @@ Implements:
       thinking stripper (`reasoning_content` + `<think>`), 10 Hz process-tree memory
       telemetry (oMLX + Splash child), sequential Vault + oMLX VRAM offload manager,
       host/model capability probe, and local threaded MockOpenAIServer.
-- M2: All 14 deterministic graders (exact, math_sympy, numeric, mc, ifeval, tool_ast,
+- M2: All 18 deterministic graders (exact, math_sympy, numeric, mc, ifeval, tool_ast,
       jsonschema, unit_tests, state_hash, f1/set_f1, cer_wer, bbox_iou, ssim, greek)
       + dual-mode SandboxExecutor (Docker if active, first-class native macOS arm64
       isolated workspace with socket network block, rlimits, 50 ms RSS watchdog, and
@@ -2641,7 +2641,7 @@ def _validate_simple_jsonschema(obj: Any, schema: Dict[str, Any]) -> Tuple[bool,
 
 
 class GraderRegistry:
-    """All 14 deterministic graders for AFMBS v2."""
+    """All 18 deterministic graders for AFMBS v2."""
 
     @staticmethod
     def grade(response: Dict[str, Any], grader_spec: Dict[str, Any], telemetry: Optional[TelemetryRecord] = None) -> GradeOutcome:
@@ -3210,7 +3210,7 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
 
     run_test("M1: Mock SSE Streaming, Telemetry & Thinking Stripping", t_client)
 
-    # 4. All 14 Graders Positive (1.0) & Negative (0.0)
+    # 4. All 18 Graders Positive (1.0) & Negative (0.0)
     def t_graders() -> None:
         G = GraderRegistry.grade
         # 1. exact
@@ -3272,7 +3272,7 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
         assert not G({"content": '{"afm":"094014202","date":"2026-12-11","amount":"1234.56","vat":"296.29","issuer":"Εταιρεία"}'}, gr_spec).passed
         assert G({"content": "Απάντηση: Δεν αναφέρεται στο κείμενο."}, {"type": "greek", "params": {"mode": "abstention"}}).passed
 
-    run_test("M2: All 14 Deterministic Graders (Oracle 1.0 & Negative 0.0)", t_graders)
+    run_test("M2: All 18 Deterministic Graders (Oracle 1.0 & Negative 0.0)", t_graders)
 
     # 5. Sandbox security proofs: network block, infinite loop kill, memory bomb kill, allowlist
     def t_sandbox() -> None:
@@ -3320,7 +3320,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_st.add_argument("--source", type=pathlib.Path, default=pathlib.Path("benchmarks_source.md"))
     p_st.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("."))
 
-    p_run = sub.add_parser("run", help="Dry-run config & 7-model sequential roster check")
+    p_run = sub.add_parser("run", help="Dry-run config & 9-model sequential roster check")
     p_run.add_argument("--dry-run", action="store_true", default=True)
     p_run.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
 
@@ -3356,7 +3356,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     if args.cmd == "run":
         print(f"[DRY-RUN] AFMBS {AFMBS_VERSION} | profile={args.profile} | tasks={len(STANDARD_TASK_INVENTORY)}")
-        print("Sequential 7-model roster (with Vault + oMLX VRAM offload):")
+        print("Sequential 9-model roster (with Vault + oMLX VRAM offload):")
         for i, m in enumerate(DEFAULT_MODELS_ORDERED, 1):
             print(f"  {i}. {m}")
         return 0

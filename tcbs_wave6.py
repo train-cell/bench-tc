@@ -1109,8 +1109,13 @@ def run_master_suite(
 
     for m_idx, model in enumerate(models, 1):
         # Per-model endpoint: local backends (omlx/splash) and frontier backends both resolve
-        # from models.yaml; API keys come from the environment, never hardcoded.
+        # from models.yaml; API keys come from the environment, never hardcoded. An explicit
+        # --base-url (Engine A/B, custom backend) overrides per-model resolution.
         m_base, m_auth, eff_backend = w1.resolve_model_endpoint(model)
+        if base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"):
+            m_base = base_url
+            eff_backend = backend_name
+            m_auth = w1.load_omlx_api_key() if eff_backend == "omlx" else ""
         client = OpenAICompatClient(m_base, m_auth)
         vram = VRAMManager(omlx_root=m_base.replace("/v1", "")) if eff_backend == "omlx" else None
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", model)

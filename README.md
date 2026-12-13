@@ -62,7 +62,7 @@ bench-tc verify    # or any subcommand: run, calibrate, trend, graph, models, ju
 .venv/bin/python tcbs_cli.py run --profile standard --dry-run
 .venv/bin/python tcbs_cli.py run --models Inkling-2-Mini-pi-adapted-MLX-4-8bit --tasks p01_lcb_07,p08_gr05_mmmlu,p13_honeybench_01
 
-# 5. Full sequential 7-model run (with Vault + oMLX VRAM offload, resumability & pass^3)
+# 5. Full sequential 9-model run (with Vault + oMLX VRAM offload, resumability & pass^3)
 nohup .venv/bin/python tcbs_cli.py run \
   --models all --profile standard --samples 3 --resume tcbs-v3-std \
   --report-out ~/Desktop/tcbs_v3_leaderboard.md > /tmp/tcbs_v3_run.log 2>&1 &
