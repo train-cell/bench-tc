@@ -1358,7 +1358,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     sm = sub.add_parser("smoke", help="M11 live smoke test on 1 model (quick profile, 1 sample) to check 0 harness errors")
     sm.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
     sm.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
-    sm.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / "runs/smoke")
+    sm.add_argument("--out-dir", type=pathlib.Path, default=w1.ROOT_DIR / "runs/smoke")
 
     ra = sub.add_parser("run-all", help="Run bench-tc sequentially across models with VRAM offload & HTML radar report")
     ra.add_argument("--models", default="all")
@@ -1378,7 +1378,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra.add_argument("--backend", default="omlx")
     ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     ra.add_argument("--resume", default=None)
-    ra.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / "runs")
+    ra.add_argument("--out-dir", type=pathlib.Path, default=w1.ROOT_DIR / "runs")
     ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/bench_tc_leaderboard.md").expanduser())
 
     args = p.parse_args(argv)

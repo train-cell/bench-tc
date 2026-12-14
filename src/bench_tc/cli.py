@@ -28,10 +28,8 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-ROOT_DIR = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT_DIR))
-
 from bench_tc.core import engine as w1  # noqa: E402
+ROOT_DIR = w1.ROOT_DIR
 from bench_tc.core.stats import item_discrimination_analysis  # noqa: E402
 from bench_tc.inspector import cmd_inspect  # noqa: E402
 from bench_tc.pillars import tier_a_reasoning as w2  # noqa: E402
@@ -604,8 +602,9 @@ def cmd_models(discover: bool = False, base_url: Optional[str] = None) -> int:
     print(_u.dim(f"\n  {len(rows)} configured models. Frontier keys come from api_key_env; use `--discover` to probe live local servers.\n"))
 
     if discover:
-        extra = [("custom", base_url, "")] if base_url else None
-        live = w1.discover_live_models(extra_endpoints=extra, omlx_api_key=w1.load_omlx_api_key())
+        omlx_key = w1.load_omlx_api_key()
+        extra = [("custom", base_url, omlx_key if ":8000" in base_url else "")] if base_url else None
+        live = w1.discover_live_models(extra_endpoints=extra, omlx_api_key=omlx_key)
         if live:
             wl = max([len("LIVE MODEL")] + [len(x["id"]) for x in live]) + 2
             print(_u.bold("  DISCOVERED LIVE LOCAL MODELS\n"))

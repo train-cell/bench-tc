@@ -22,10 +22,9 @@ import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT))
 from bench_tc.core import engine as w1  # noqa: E402
 from bench_tc import runner as w6  # noqa: E402
+ROOT = w1.ROOT_DIR
 
 # ---------------------------------------------------------------------------
 # Color layer

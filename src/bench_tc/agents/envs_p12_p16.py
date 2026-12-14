@@ -2096,7 +2096,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     pr.add_argument("--samples", type=int, default=1)
     pr.add_argument("--seed", type=int, default=42)
     pr.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
-    pr.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / "runs/tier_b")
+    pr.add_argument("--out-dir", type=pathlib.Path, default=w1.ROOT_DIR / "runs/tier_b")
 
     args = p.parse_args(argv)
     if args.cmd == "verify":

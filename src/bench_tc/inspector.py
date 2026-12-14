@@ -88,10 +88,13 @@ def cmd_inspect(
         tid = str(t["task_id"])
         passed = (t.get("pass_at_1") or 0.0) >= 1.0
         status_s = _u.green("PASS") if passed else (_u.yellow("SKIP") if t.get("pass_at_1") is None else _u.red("FAIL"))
+        wall_s = f"{t['wall_s']}s" if t.get("wall_s") is not None else "—"
+        ttft_s = f"{t['ttft_s']}s" if t.get("ttft_s") is not None else "—"
+        dec_s = f"{t['decode_tps']} tok/s" if t.get("decode_tps") is not None else "—"
         lines = [
             f"{_u.bold(tid)}  ({t.get('pillar', '?').upper()})  [{status_s}]  model={_u.cyan(m_name)}",
             f"pass@1={t.get('pass_at_1')}  partial={t.get('partial_score', t.get('pass_at_1'))}  reason={t.get('failure_reason', t.get('status', 'NONE'))}",
-            f"wall={t.get('wall_s')}s  ttft={t.get('ttft_s')}s  decode={t.get('decode_tps')} tok/s  cost=${t.get('estimated_cost_usd', 0.0):.5f}",
+            f"wall={wall_s}  ttft={ttft_s}  decode={dec_s}  cost=${t.get('estimated_cost_usd', 0.0):.5f}",
         ]
         if t.get("details"):
             lines.append(f"grader: {str(t['details'])[:160]}")

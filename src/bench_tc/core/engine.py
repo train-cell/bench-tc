@@ -113,7 +113,17 @@ from bench_tc.core.taxonomy import generate_taxonomy_coverage
 
 BENCH_TC_VERSION = "4.0.0"
 AFMBS_VERSION = BENCH_TC_VERSION  # backwards-compatible alias
-ROOT_DIR = pathlib.Path(__file__).resolve().parents[3]
+def _resolve_workspace_root() -> pathlib.Path:
+    """Return repo root when running from a source checkout, else cwd for wheel/tool installs."""
+    here = pathlib.Path(__file__).resolve()
+    if len(here.parents) > 3:
+        cand = here.parents[3]
+        if (cand / "pyproject.toml").exists() and (cand / "config").is_dir():
+            return cand
+    return pathlib.Path.cwd()
+
+
+ROOT_DIR = _resolve_workspace_root()
 
 
 def _find_config_dir() -> pathlib.Path:

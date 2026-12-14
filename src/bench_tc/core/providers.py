@@ -345,18 +345,17 @@ def discover_live_models(
     Probe local OpenAI-compatible inference servers (`GET /models`) so any user
     running oMLX, Splash, Ollama, LM Studio, or vLLM sees their live models immediately.
     """
-    targets: List[Tuple[str, str, str]] = []
-    seen_urls = set()
-    for name, url, key in (extra_endpoints or []):
-        u = url.rstrip("/")
-        if u not in seen_urls:
-            seen_urls.add(u)
-            targets.append((name, u, key))
+    targets_by_url: Dict[str, Tuple[str, str, str]] = {}
     for name, url in DEFAULT_DISCOVERY_ENDPOINTS:
         u = url.rstrip("/")
-        if u not in seen_urls:
-            seen_urls.add(u)
-            targets.append((name, u, omlx_api_key if name == "omlx" else ""))
+        targets_by_url[u] = (name, u, omlx_api_key if name == "omlx" else "")
+    for name, url, key in (extra_endpoints or []):
+        u = url.rstrip("/")
+        if u not in targets_by_url:
+            targets_by_url[u] = (name, u, key or (omlx_api_key if ":8000" in u else ""))
+        elif key and not targets_by_url[u][2]:
+            targets_by_url[u] = (targets_by_url[u][0], u, key)
+    targets = list(targets_by_url.values())
 
     discovered: List[Dict[str, Any]] = []
     for backend, base_url, key in targets:
