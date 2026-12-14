@@ -1,0 +1,36 @@
+name: New Benchmark Task
+description: Propose a deterministic, contamination-resistant task for P01–P16
+title: "[Task]: "
+labels: ["new-benchmark-task", "enhancement"]
+body:
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        - "Tier A — Intelligence Index (P01–P08)"
+        - "Tier B — Agentic Index (P09–P14, P16)"
+        - "Tier C — Multimodal Index (P15)"
+    validations:
+      required: true
+  - type: input
+    id: pillar
+    attributes:
+      label: Target Pillar
+      placeholder: "e.g., P01 Hard Coding, P07 Reasoning, P10 Stateful Tool-Agent-User"
+    validations:
+      required: true
+  - type: textarea
+    id: task_idea
+    attributes:
+      label: Task specification & seed parameterization
+      description: Describe the prompt/environment and how procedural variants change across seeds.
+    validations:
+      required: true
+  - type: textarea
+    id: grader
+    attributes:
+      label: Deterministic grader & oracle / negative control
+      description: How is the task graded deterministically without LLM-as-a-judge?
+    validations:
+      required: true

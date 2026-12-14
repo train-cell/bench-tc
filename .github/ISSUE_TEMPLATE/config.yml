@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions (Q&A, benchmarks & ideas)
+    url: https://github.com/train-cell/bench-tc/discussions
+    about: Ask questions, share benchmark results, or discuss new pillars and graders.
+  - name: Security Advisory
+    url: https://github.com/train-cell/bench-tc/security/advisories/new
+    about: Report a sandbox escape or security vulnerability privately.

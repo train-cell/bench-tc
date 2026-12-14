@@ -1,5 +1,13 @@
 # bench-tc (v3.0.0)
 
+[![CI](https://github.com/train-cell/bench-tc/actions/workflows/ci.yml/badge.svg)](https://github.com/train-cell/bench-tc/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
+[![Tasks](https://img.shields.io/badge/Tasks-267_Deterministic-0E8A16?style=flat-square)](#scope--coverage)
+[![Pillars](https://img.shields.io/badge/Pillars-16_Across_3_Tiers-5319E7?style=flat-square)](#scope--coverage)
+[![Apple Silicon](https://img.shields.io/badge/Apple_Silicon-oMLX_%2F_Splash_%2F_APIs-000000?style=flat-square&logo=apple&logoColor=white)](#quick-start)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
+[![Discussions](https://img.shields.io/badge/GitHub-Discussions-6E5494?style=flat-square&logo=github)](https://github.com/train-cell/bench-tc/discussions)
+
 > **New here?** Start with [GETTING_STARTED.md](GETTING_STARTED.md) — install, the `bench-tc`
 > UI, running local + frontier models, Vault integration, and troubleshooting.
 
@@ -118,3 +126,15 @@ Telemetry now also records prefix-cache hit rate (`usage.prompt_tokens_details.c
 - **Discriminative capability probing & N/A renormalization:** tools probe uses `max_tokens=1024` for reasoning models; vision probe requires discriminating distinct RED vs BLUE images (eliminating false positives on text-only servers); unsupported modalities/context lengths/host tools (e.g., `lean4`) are marked N/A and remaining index weights are transparently renormalized.
 - **Full telemetry & paired diagnostics:** SSE streaming across text, tool-calling, multimodal, and multi-turn agentic episodes reports per-pillar `p50`/`p90`/`p99` TTFT, prefill/decode tok/s, peak VRAM (`oMLX + Splash`), thinking truncation rate, P06 accuracy-vs-context-length curve, Greek-vs-English gap (`p08_gr05_mmmlu`), and SkillsBench lift (`p09_skills_01`, `p09_skills_paired`) without altering accuracy indices.
 - **Safety & scope exclusions:** offensive real-software exploitation, live third-party accounts/money, datacenter H100 training jobs, and human-vote Elo arenas are explicitly recorded as `NOT_LOCALLY_REPRODUCIBLE` with safe local synthetic proxies.
+
+## Contributing & Community
+
+Contributions are welcome — from new seed-parameterized tasks and deterministic graders to backend configs and documentation!
+
+- Read [CONTRIBUTING.md](CONTRIBUTING.md) for development setup, verification gates (`bench-tc verify`, `pytest`, `bench-tc coverage`), and task design rules.
+- Open a [Bug Report / Feature Request / New Benchmark Task](https://github.com/train-cell/bench-tc/issues/new/choose) or join [GitHub Discussions](https://github.com/train-cell/bench-tc/discussions) for Q&A and benchmark results.
+- Please review our [Code of Conduct](CODE_OF_CONDUCT.md) and [Security Policy](SECURITY.md).
+
+## License
+
+MIT — see [LICENSE](LICENSE) and [ATTRIBUTION.md](ATTRIBUTION.md).

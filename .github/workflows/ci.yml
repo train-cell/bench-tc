@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: uv sync --python 3.11 --extra full
+
+      - name: Verify all 267 task oracles & negative controls
+        run: uv run python tcbs_cli.py verify --seed 42
+
+      - name: Run master acceptance test suite
+        run: uv run pytest -v tests/test_tcbs.py
