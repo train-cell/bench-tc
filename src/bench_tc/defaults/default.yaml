@@ -1,0 +1,42 @@
+# bench-tc v4 — Default Configuration
+version: "4.0.0"
+suite_name: "bench-tc v4"
+
+execution:
+  default_profile: "standard"
+  default_seed: 42
+  default_samples: 3          # Pass@1 + Pass^3 headline consistency (override with --samples 1 for fast sweep)
+  default_temperature: 0.2
+  default_max_tokens: 6144    # Generous floor for reasoning/thinking models on Apple Silicon
+  min_thinking_max_tokens: 4096
+  default_concurrency: 1      # Serial execution guarantees clean TTFT/VRAM telemetry
+  presence_penalty: 0.0
+
+indices:
+  intelligence_weights:
+    p01: 18.0
+    p02: 14.0
+    p03: 13.0
+    p04: 12.0
+    p05: 13.0
+    p06: 12.0
+    p07: 12.0
+    p08: 6.0
+  agentic_pillars: ["p09", "p10", "p11", "p12", "p13", "p14", "p16"]
+  multimodal_pillars: ["p15"]
+  composite_weights:
+    intelligence: 0.45
+    agentic: 0.40
+    multimodal: 0.15
+
+telemetry:
+  memory_sample_hz: 10
+  powermetrics_opt_in: false  # Only enabled when explicitly passed --powermetrics and sudo is pre-authorized
+  bootstrap_resamples: 1000
+  ci_level: 0.95
+
+sandbox:
+  prefer_docker: false        # Native macOS arm64 isolated workspace is first-class; switches to Docker if enabled & running
+  default_timeout_s: 10.0
+  default_max_mem_mb: 256
+  default_cpu_s: 10

@@ -1,6 +1,6 @@
-# bench-tc v3 — Default Configuration
-version: "3.0.0"
-suite_name: "bench-tc v3"
+# bench-tc v4 — Default Configuration
+version: "4.0.0"
+suite_name: "bench-tc v4"
 
 execution:
   default_profile: "standard"

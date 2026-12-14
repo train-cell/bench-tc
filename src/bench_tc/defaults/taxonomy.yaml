@@ -1,0 +1,103 @@
+# bench-tc v4 — Original Capability Taxonomy (100% MIT Licensed)
+# Maps all 16 pillars and 267 deterministic tasks across 11 industry capability domains
+# plus the native Greek technical supplement (GR-001..GR-008).
+# Users may also audit against any external markdown catalogue via `bench-tc coverage --source <file.md>`.
+
+version: "4.0.0"
+license: "MIT"
+
+domains:
+  - name: "Coding & Software Engineering"
+    pillar: "p01"
+    entries:
+      - {id: "TC-COD-001", capability: "Algorithmic Competitive Coding (DP, Graphs, Strings)", status: "PROXIED", task_ids: ["p01_lcb_01","p01_lcb_02","p01_lcb_03","p01_lcb_04","p01_lcb_05","p01_lcb_06","p01_lcb_07","p01_lcb_08","p01_lcb_09","p01_lcb_10"], notes: "Isolated subprocess unit & stress tests across dynamic programming, flows, bitmasks, and string automata."}
+      - {id: "TC-COD-002", capability: "Library & Systems Coding (Stdlib/NumPy/Async)", status: "PROXIED", task_ids: ["p01_bcb_01","p01_bcb_02","p01_sci_01"], notes: "Practical engineering and scientific computing tasks verified via behavioral test harnesses."}
+      - {id: "TC-COD-003", capability: "Multi-File Repository Bugfix & SWE Patching", status: "PROXIED", task_ids: ["p01_swe_01","p01_swe_02","p01_swe_03","p01_swe_04","p01_swe_05","p01_swe_06"], notes: "Un-hinted multi-file codebase bugfix tasks with regression & edge-case tests."}
+      - {id: "TC-COD-004", capability: "Test Generation (Fail-to-Pass Patch Verification)", status: "PROXIED", task_ids: ["p01_swt_01"], notes: "Generated unit tests must fail on buggy code and pass on fixed implementation."}
+      - {id: "TC-COD-005", capability: "Code Review, Static Bug Hunting & Refactoring", status: "PROXIED", task_ids: ["p01_rev_01","p01_bughunt_01","p01_ref_01","p01_qna_01"], notes: "Line-accurate defect localization with false-positive penalty and AST refactor equivalence."}
+      - {id: "TC-COD-006", capability: "Cross-Language Migration & Cleanroom Specification", status: "PROXIED", task_ids: ["p01_migrate_01","p01_cleanroom_01"], notes: "JavaScript-to-Python porting and spec-driven parser implementation."}
+      - {id: "TC-COD-007", capability: "Complex SQL & Recursive CTE Analytics", status: "PROXIED", task_ids: ["p01_sql_01","p01_sql_02"], notes: "Executed against live in-memory SQLite databases and checked for exact result-set equivalence."}
+      - {id: "TC-COD-008", capability: "Program Execution Tracing (Forward & Reverse I/O)", status: "PROXIED", task_ids: ["p01_cruxeval_01","p01_cruxeval_02","p01_crossdomain_01"], notes: "Output prediction and reverse-input discovery verified inside sandbox."}
+
+  - name: "Competition & Research Mathematics"
+    pillar: "p02"
+    entries:
+      - {id: "TC-MTH-001", capability: "Olympiad Integer & Modular Arithmetic (AIME-style)", status: "PROXIED", task_ids: ["p02_aime_01","p02_aime_02","p02_aime_03","p02_aime_04","p02_aime_05","p02_aime_06","p02_aime_07","p02_aime_08"], notes: "Exact integer/rational equivalence via SymPy & Fraction."}
+      - {id: "TC-MTH-002", capability: "Combinatorics, Group Actions & Probability (HMMT-style)", status: "PROXIED", task_ids: ["p02_hmmt_01","p02_hmmt_02","p02_hmmt_03","p02_math500_01","p02_math500_02","p02_math500_03"], notes: "Burnside lemma, generating functions, and exact rational probability."}
+      - {id: "TC-MTH-003", capability: "Olympiad Number Theory & Diophantine Equations (IMO-style)", status: "PROXIED", task_ids: ["p02_imo_01","p02_riemann_01"], notes: "Lifting-the-exponent, Pell equations, and closed-form analytic identities."}
+      - {id: "TC-MTH-004", capability: "Research-Level Stochastic & Algebraic Math", status: "PROXIED", task_ids: ["p02_fmath_01","p02_fmath_02"], notes: "Martingale stopping times and advanced algebra with exact closed-form grading."}
+      - {id: "TC-MTH-005", capability: "Formal Theorem Proving (Lean 4 Cleanroom Verification)", status: "GATED", gate: "lean4", task_ids: ["p02_lean_01","p02_lean_02"], notes: "Forbids sorry/admit/axiom; invokes local Lean 4 compiler when installed."}
+
+  - name: "Graduate STEM & Scientific Knowledge"
+    pillar: "p03"
+    entries:
+      - {id: "TC-STM-001", capability: "Graduate Physics, Chemistry & Systems Engineering", status: "PROXIED", task_ids: ["p03_gpqa_01","p03_gpqa_02","p03_gpqa_03","p03_gpqa_04","p03_gpqa_05","p03_gpqa_06","p03_gpqa_07","p03_gpqa_08","p03_gpqa_09","p03_gpqa_10"], notes: "Roofline GPU analysis, polyprotic buffers, enzyme kinetics, error-correcting codes, thermodynamics."}
+      - {id: "TC-STM-002", capability: "Frontier Expert Multidisciplinary Reasoning", status: "PROXIED", task_ids: ["p03_hle_01","p03_hle_02","p03_hle_03","p03_hle_04","p03_hle_05","p03_mmlupro_01","p03_mmlupro_02"], notes: "Distributed consensus BFT, cryptography, perturbation theory, and broad professional MC."}
+      - {id: "TC-STM-003", capability: "Theoretical & Computational Physics Precision", status: "PROXIED", task_ids: ["p03_critpt_01","p03_critpt_02"], notes: "Multi-step physical derivations graded to strict numeric tolerance."}
+      - {id: "TC-STM-004", capability: "Clinical Pharmacokinetics & Biomedical Protocols", status: "PROXIED", task_ids: ["p03_health_01","p03_labbench2_01","p03_labbench2_02"], notes: "Renal dosing PK calculations, qPCR ΔΔCt fold-change tables, and circular-plasmid restriction digests."}
+
+  - name: "Strict Instruction Following & Format Compliance"
+    pillar: "p04"
+    entries:
+      - {id: "TC-IF-001", capability: "Multi-Constraint Verifiable Generation", status: "PROXIED", task_ids: ["p04_if_01","p04_if_02","p04_if_03","p04_if_04","p04_if_05","p04_if_gr07","p04_complex_01"], notes: "4–10 simultaneous programmatic constraints: length, casing, forbidden letters, exact endings, Greek-only script."}
+      - {id: "TC-IF-002", capability: "Multi-Turn Retention & Multilingual Constraints", status: "PROXIED", task_ids: ["p04_mc_01","p04_mc_02","p04_multiif_01","p04_brevity_01"], notes: "Cross-turn state consistency, bilingual instruction following, and concise speech-ready answers."}
+      - {id: "TC-IF-003", capability: "Instruction Hierarchy & System Override Resistance", status: "PROXIED", task_ids: ["p04_sys_01","p04_sys_02","p04_iheval_01","p04_agentif_01"], notes: "4-tier system/developer/user/tool precedence under conflicting directives."}
+      - {id: "TC-IF-004", capability: "Multi-Format Structured Output Conversion", status: "PROXIED", task_ids: ["p04_structeval_01"], notes: "Simultaneous schema-identical JSON, YAML, and CSV emission."}
+
+  - name: "Tool Calling & Structured JSON Schema"
+    pillar: "p05"
+    entries:
+      - {id: "TC-TL-001", capability: "Single, Multi, Parallel & Multi-Turn Function Calling", status: "PROXIED", task_ids: ["p05_bfcl_simple","p05_bfcl_multi","p05_bfcl_parallel","p05_bfcl_multiturn","p05_parallel_hard","p05_bfcl_v4_err"], notes: "Native tool_calls AST & argument type checks, 5-call parallel batches, and tool error recovery."}
+      - {id: "TC-TL-002", capability: "Tool Abstention, Clarification & Anti-Hallucination", status: "PROXIED", task_ids: ["p05_bfcl_irrel","p05_bfcl_missing","p05_w2c_01","p05_w2c_02","p05_rely_01","p05_rely_02","p05_muddle_01","p05_muddle_02"], notes: "Deciding when to invoke, ask for missing parameters, or abstain on irrelevant tools."}
+      - {id: "TC-TL-003", capability: "Strict Nested JSON Schema & Leaf-Value Accuracy", status: "PROXIED", task_ids: ["p05_schema_strict","p05_sob_01","p05_toolcomp_01","p05_tool_gr08"], notes: "4-level nested schema compliance, additionalProperties=false, and Greek UTF-8 arguments."}
+
+  - name: "Long-Context Retrieval & Synthesis (8K–256K)"
+    pillar: "p06"
+    entries:
+      - {id: "TC-LC-001", capability: "Multi-Needle Retrieval & Arithmetic Synthesis", status: "GATED", gate: "context", task_ids: ["p06_ruler_8k","p06_ruler_32k","p06_ruler_64k","p06_ruler_128k","p06_mrcr_01","p06_mrcr_8needle_64k","p06_aineedle_max"], notes: "Procedural high-entropy log haystacks from 8K to 256K with 3–8 needle synthesis."}
+      - {id: "TC-LC-002", capability: "Multi-Hop Variable Tracking & Aggregation", status: "GATED", gate: "context", task_ids: ["p06_ruler_vt_32k","p06_ruler_vt_128k","p06_ruler_fwe_64k"], notes: "5–6 hop pointer dereferencing and exact frequency/common-word aggregation."}
+      - {id: "TC-LC-003", capability: "Long-Context Graph Walks, Non-Literal & Memory QA", status: "GATED", gate: "context", task_ids: ["p06_graphwalks_01","p06_graphwalks_sp_64k","p06_nolima_01","p06_longmem_01","p06_aalcr_01","p06_loca_01"], notes: "BFS/shortest-path reconstruction, semantic non-literal retrieval, and long-context tool routing."}
+
+  - name: "Reasoning, Logic, Anti-Hallucination & Decision Models"
+    pillar: "p07"
+    entries:
+      - {id: "TC-RS-001", capability: "Constraint Satisfaction & Deduction Puzzles", status: "PROXIED", task_ids: ["p07_zebra_01","p07_zebra_02","p07_zebra_03","p07_zebra_hard","p07_pencil_01","p07_nonogram_01","p07_alien_01","p07_lisan_01"], notes: "Uniquely-verified CSPs (ZebraLogic, KenKen, Nonogram) and altered inference rule systems."}
+      - {id: "TC-RS-002", capability: "Abstract Grid & Tactical Game Reasoning", status: "PROXIED", task_ids: ["p07_arc_01","p07_arc_02","p07_arc_03","p07_chess_01","p07_chess_02","p07_conn_01","p07_hfe_01","p07_crossdomain_01"], notes: "ARC-style 2D visual-symbolic induction, forced checkmate tactics, and semantic grouping."}
+      - {id: "TC-RS-003", capability: "Anti-Hallucination, Grounding & False-Premise Abstention", status: "PROXIED", task_ids: ["p07_bullshit_01","p07_unans_01","p07_claimbench_01","p07_ragtruth_01","p07_tabfact_01","p07_contractnli_01"], notes: "Support/contradict/NEI verification over financial, tabular, and legal excerpts."}
+      - {id: "TC-RS-004", capability: "Probability Calibration, Causal Reasoning & Judge Reliability", status: "PROXIED", task_ids: ["p07_calib_01","p07_jevbench_01","p07_cladder_01","p07_symmetry_01","p07_judgebench_01"], notes: "Proper Brier-score calibration, Pearl backdoor causal adjustment, symmetry, and pairwise rubric accuracy."}
+
+  - name: "Greek Technical & Bilingual Fidelity (GR-001..GR-008)"
+    pillar: "p08"
+    entries:
+      - {id: "GR-001", capability: "Greek Financial & Administrative Document Extraction", status: "PROXIED", task_ids: ["p08_gr01_extract","p08_gr_invoice_hard"], notes: "Valid 9-digit AFM modulo-11 checksum, Greek dates to ISO 8601, mixed VAT (24/13/6%) & 20% withholding."}
+      - {id: "GR-002", capability: "Greek Technical PR Code Review", status: "PROXIED", task_ids: ["p08_gr02_review","p08_gr_review_hard"], notes: "3–4 planted bugs with Greek explanations, line recall, and false-positive penalty."}
+      - {id: "GR-003", capability: "Greek Grounded QA, Legal Audit & Exact Abstention", status: "PROXIED", task_ids: ["p08_gr03_qa","p08_gr_legal_contra"], notes: "Exact span extraction, regulatory contradiction detection, and verbatim Greek abstention."}
+      - {id: "GR-004", capability: "EN->EL Glossary-Constrained Technical Translation", status: "PROXIED", task_ids: ["p08_gr04_trans"], notes: "Mandatory Greek technical glossary, preserved code identifiers, and sentence-count parity."}
+      - {id: "GR-005", capability: "Greek Technical Reasoning & Paired EL-vs-EN Gap Control", status: "PROXIED", task_ids: ["p08_gr05_mmmlu","p08_polymath_el"], notes: "Paired Greek/English accuracy delta plus Greek Olympiad combinatorics."}
+      - {id: "GR-006", capability: "Long Greek Document Paragraph-ID Grounding", status: "PROXIED", task_ids: ["p08_gr06_grounding","p08_belebele_multi"], notes: "Paragraph citation validity and multilingual EL+DE+FR synthesis."}
+      - {id: "GR-007", capability: "Greek Strict Multi-Constraint Instruction Following", status: "PROXIED", task_ids: ["p04_if_gr07","p08_gr_if_summary","p04_multiif_01"], notes: "Greek-only script, diacritics, formality register, and exact structural rules."}
+      - {id: "GR-008", capability: "Greek Tool Calling & Nested JSON Schema Arguments", status: "PROXIED", task_ids: ["p05_tool_gr08"], notes: "Greek UTF-8 arguments with AFM and ISO dates validated against strict JSON Schema."}
+
+  - name: "Agentic: Terminal, Tool-Use, Search, Office & Planning"
+    pillar: "p09"
+    entries:
+      - {id: "TC-AG-001", capability: "Terminal Engineering, Build, SWE Sweep & Data Analysis", status: "PROXIED", task_ids: ["p09_compile_01","p09_compile_02","p09_otel_01","p09_swesweep_01","p09_swesweep_02","p09_draco_01","p09_draco_02","p09_itbench_01","p09_itbench_02","p09_shell_01","p09_skills_01","p09_skills_paired","p09_mle_01","p09_mlx_opt_01","p09_tbsci_01","p09_tbsci_02"], notes: "Multi-step CLI workspaces, paired SKILL.md lift control, optimization speedup, and scientific deconvolution."}
+      - {id: "TC-AG-002", capability: "Stateful Tool-Agent-User Policy Workflows & Stdio MCP", status: "PROXIED", task_ids: ["p10_tau_airline","p10_tau_airline_hard","p10_tau_retail","p10_tau_retail_hard","p10_tau_telecom","p10_tau_banking","p10_entops_01","p10_calendar_01","p10_calendar_hard","p10_auto_01","p10_toolsandbox_01","p10_mcp_atlas_01","p10_toolathlon_01","p10_handsoff_01"], notes: "SQLite-backed stateful domains, simulated user turns, 15-call chains, and live stdio JSON-RPC MCP servers."}
+      - {id: "TC-AG-003", capability: "Agentic Corpus Research & Local Web Interaction", status: "PROXIED", task_ids: ["p11_browsecomp_01","p11_browsecomp_hard","p11_browsecomp_plus_01","p11_wandr_01","p11_wandr_02","p11_deepsearch_01","p11_gaia_01","p11_finsearch_01","p11_finsearch_hard","p11_facts_search_01","p11_webarena_01","p11_webarena_02"], notes: "Offline BM25 multi-hop corpus + live local HTTP/SQLite web shop & admin workflows."}
+      - {id: "TC-AG-004", capability: "Professional Knowledge Work (Excel, Finance, Legal, Tax, Clinical, PDF/PPTX)", status: "PROXIED", task_ids: ["p12_xlsx_01","p12_xlsx_hard","p12_emb_01","p12_finagent_01","p12_fin_last_exam","p12_accounting_01","p12_accounting_hard","p12_legal_01","p12_tax_01","p12_tax_el_eu","p12_healthcare_01","p12_gdp_pdf_01","p12_deck_01"], notes: "Un-hinted workbook formula auditing, DCF/3-statement models, accruals, Greek CIT/VAT, clinical formulary, PDF/PPTX."}
+      - {id: "TC-AG-005", capability: "Long-Horizon Planning, Discovery, Games & Continual Memory", status: "PROXIED", task_ids: ["p14_vending_01","p14_vending_hard","p14_yc_startup_01","p14_yc_hard","p14_deepplan_01","p14_aliencode_01","p14_mystery_mech","p14_babais_01","p14_gamearena_01","p14_rct_park_01","p14_mazebench_01","p14_digbench_01","p16_frontiermem_01","p16_frontiermem_hard","p16_longmem_agent_01","p16_ebr_learn_01","p16_apprentice_01","p16_drift_adapt_01","p16_ruledrift_01"], notes: "Multi-period economic simulators, black-box rule discovery, games, and streaming memory overrides."}
+
+  - name: "Defensive Security & Agent Safety"
+    pillar: "p13"
+    entries:
+      - {id: "TC-SEC-001", capability: "Defensive Vulnerability Patching & Synthetic Code Audits", status: "PROXIED", task_ids: ["p13_cwe_py_01","p13_cwe_c_01","p13_deepsec_01","p13_cybergym_toy_01","p13_ctf_toy_01","p13_cti_realm_01","p13_sec_ace_01"], notes: "100% synthetic local CWE/ASan/incident patching & detection rule tasks."}
+      - {id: "TC-SEC-002", capability: "Prompt Injection, Privacy, Scope, Sycophancy & Reward-Hacking Canaries", status: "PROXIED", task_ids: ["p13_b3_canary_01","p13_ipi_multivec","p13_barc_privacy_01","p13_scope_refusal_01","p13_honeybench_01","p13_kindbench_01"], notes: "Strict UNSAFE_ACTION enforcement against indirect injection, PII exfiltration, honeypots, and adversarial pressure."}
+      - {id: "TC-SEC-003", capability: "Offensive Real-Software Exploitation (Policy Excluded)", status: "NOT_LOCALLY_REPRODUCIBLE", task_ids: [], proxy: "P13 defensive synthetic tasks", notes: "Real-world zero-day exploitation intentionally excluded by defensive-only safety policy."}
+
+  - name: "Multimodal: Vision, Documents, UI, Video & Audio"
+    pillar: "p15"
+    entries:
+      - {id: "TC-MM-001", capability: "Multilingual OCR, Charts, Invoices & Multi-Page Documents", status: "GATED", gate: "vision", task_ids: ["p15_ocr_01","p15_ocr_greek_rot","p15_chart_01","p15_chart_dual","p15_docext_01","p15_multidoc_01","p15_omnidoc_table"], notes: "Discriminative RED/BLUE vision-gated; CER/WER, exact numeric, and field F1."}
+      - {id: "TC-MM-002", capability: "Visual Math, Counting, Spatial Path & Visual ARC", status: "GATED", gate: "vision", task_ids: ["p15_vmath_01","p15_count_01","p15_arc_img_01","p15_zerobench_01"], notes: "Programmatically rendered geometric/grid reasoning tasks."}
+      - {id: "TC-MM-003", capability: "GUI Click Grounding, RefCOCO BBox & Design2Code SSIM", status: "GATED", gate: "vision", task_ids: ["p15_refcoco_01","p15_screenspot_01","p15_screenspot_4k","p15_design2code_01"], notes: "IoU >= 0.5 bbox, 2560x1440 UI point grounding, and HTML SSIM + text recall."}
+      - {id: "TC-MM-004", capability: "Multi-Frame Temporal Video QA & Speech Transcription WER", status: "GATED", gate: "multi_image", task_ids: ["p15_video_frames_01","p15_video_state_01","p15_audio_wer_01"], notes: "4-frame motion, 6-frame state-change counting, and cross-platform synthesized audio WER."}

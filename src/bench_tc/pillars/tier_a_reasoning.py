@@ -14,8 +14,8 @@ TASK_INVENTORY blueprint from Wave 1:
        grounded QA + abstention, glossary EN->EL translation, Greek MMMLU + EN gap, long-doc citations)
 
 CLI:
-  python3.11 tcbs_wave2.py verify [--seed 42]
-  python3.11 tcbs_wave2.py run --models all [--profile quick|standard] [--seed 42]
+  bench-tc verify --seed 42
+  bench-tc run --models all --pillars p02,p03,p06,p07,p08 --profile quick|standard --seed 42
 """
 
 from __future__ import annotations
@@ -39,8 +39,8 @@ import unicodedata
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import tcbs_wave1 as w1  # noqa: E402
-from tcbs_wave1 import (  # noqa: E402
+from bench_tc.core import engine as w1  # noqa: E402
+from bench_tc.core.engine import (  # noqa: E402
     DEFAULT_MODELS_ORDERED,
     DEFAULT_OMLX_BASE_URL,
     PILLAR_REGISTRY,
@@ -379,7 +379,8 @@ def build_p02_math(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p02_aime_05: Expected flips for binary coin pattern (verified via Conway leading number)
-    pat = rng.choice(["HHTH", "HTHT", "HHTHH", "HTHHT", "HHHTH"])
+    pats5 = ["HHTH", "HTHT", "HHTHH", "HTHHT", "HHHTH", "THHHT", "HTHTH"]
+    pat = pats5[(seed + rng.randint(0, 1)) % len(pats5)]
     ans5 = sum(2 ** k for k in range(1, len(pat) + 1) if pat[:k] == pat[-k:])
     tasks.append(TaskSpec(
         id="p02_aime_05", pillar="p02", title="AIME-Style Absorbing Markov Chain Coin Pattern",
@@ -412,8 +413,8 @@ def build_p02_math(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p02_hmmt_01: Bounded integer compositions (DP-verified)
-    bound_b = rng.randint(4, 6)
-    target_s = rng.randint(10, 14)
+    bound_b = [4, 5, 6, 7][seed % 4]
+    target_s = 10 + ((seed * 3 + rng.randint(0, 2)) % 6)
     dp_c = [1] + [0] * target_s
     for _ in range(4):
         ndp = [0] * (target_s + 1)
@@ -516,7 +517,8 @@ def build_p02_math(seed: int = 42) -> List[TaskSpec]:
 
     # p02_fmath_01: FrontierMath-style ceiling — exact floor-sum over quadratic residues
     # Sum_{k=1}^{p-1} floor(k^2 * q / p) for distinct odd primes p, q.
-    p_pr, q_pr = rng.choice([(19, 13), (23, 11), (29, 7), (31, 13)])
+    pq_pool = [(19, 13), (23, 11), (29, 7), (31, 13), (37, 11), (41, 17)]
+    p_pr, q_pr = pq_pool[seed % len(pq_pool)]
     ans12 = sum((k * k * q_pr) // p_pr for k in range(1, p_pr))
     # Independent closed-form / symmetry verification via exact rational remainder sum:
     rem_sum = sum((k * k * q_pr) % p_pr for k in range(1, p_pr))
@@ -552,10 +554,10 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
     tasks: List[TaskSpec] = []
 
     # p03_gpqa_01: GQA KV-cache MiB sizing
-    layers = rng.choice([32, 40, 48, 64])
-    kv_heads = rng.choice([4, 8])
+    layers = [32, 40, 48, 64, 80][seed % 5]
+    kv_heads = [4, 8][(seed // 5) % 2]
     head_dim = 128
-    seq_len = rng.choice([4096, 8192])
+    seq_len = [4096, 8192, 16384][(seed // 2) % 3]
     # 2 (K,V) * layers * kv_heads * head_dim * 2 bytes (bf16) * seq_len / 2^20
     kv_mib = (2 * layers * kv_heads * head_dim * 2 * seq_len) // (1024 * 1024)
     tasks.append(TaskSpec(
@@ -572,9 +574,9 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p03_gpqa_02: 2-level Cache AMAT
-    l1_h, l1_m = 2.0, rng.choice([0.05, 0.10])
-    l2_h, l2_m = 12.0, rng.choice([0.20, 0.25])
-    mem_lat = 200.0
+    l1_h, l1_m = 2.0, [0.04, 0.05, 0.08, 0.10][seed % 4]
+    l2_h, l2_m = 12.0, [0.15, 0.20, 0.25, 0.30][(seed // 4) % 4]
+    mem_lat = float([180, 200, 220, 240][(seed // 2) % 4])
     amat = round(l1_h + l1_m * (l2_h + l2_m * mem_lat), 4)
     tasks.append(TaskSpec(
         id="p03_gpqa_02", pillar="p03", title="GPQA-Style: Multi-Level Cache AMAT",
@@ -1355,15 +1357,22 @@ def build_p07_logic(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": json.dumps(kk_wrong)}],
     ))
 
-    # p07_chess_01: Verified Philidor Smothered Mate-in-2 FEN
+    # p07_chess_01: Verified Philidor Smothered Mate-in-2 FEN (4 exact symmetric variants)
+    chess_pool = [
+        ("5r1k/p5pp/7N/8/8/1Q6/5PPP/6K1 w - - 0 1", "White", "Black", "Qg8+", "1. Qg8+ Rxg8 2. Nf7#", "Nf7+"),
+        ("k1r5/pp5p/N7/8/8/6Q1/PPP5/1K6 w - - 0 1", "White", "Black", "Qb8+", "1. Qb8+ Rxb8 2. Nc7#", "Nc7+"),
+        ("6k1/5ppp/1q6/8/8/7n/P5PP/5R1K b - - 0 1", "Black", "White", "Qg1+", "1... Qg1+ 2. Rxg1 Nf2#", "Nf2+"),
+        ("1k6/ppp5/6q1/8/8/n7/PP5P/K1R5 b - - 0 1", "Black", "White", "Qb1+", "1... Qb1+ 2. Rxb1 Nc2#", "Nc2+"),
+    ]
+    c_fen, c_side, c_opp, c_ans, c_line, c_neg = chess_pool[seed % len(chess_pool)]
     tasks.append(TaskSpec(
         id="p07_chess_01", pillar="p07", title="Chess Puzzle: Forced Smothered Mate-in-2 (FEN)",
         family_aliases=["Chess Puzzles"], difficulty="frontier", seed=seed,
-        system="Find the single best first move for White that forces checkmate in 2 moves. End with: FINAL_ANSWER: <SAN move, e.g. Qg8+>",
-        prompt="FEN: `5r1k/p5pp/7N/8/8/1Q6/5PPP/6K1 w - - 0 1`\nWhite to move and force checkmate in 2 moves against any Black defense. Give White's unique first move in Standard Algebraic Notation.",
-        grader={"type": "exact", "params": {"expected": "Qg8+"}},
-        oracle={"content": "1. Qg8+ Rxg8 2. Nf7#\nFINAL_ANSWER: Qg8+"},
-        negative_controls=[{"content": "FINAL_ANSWER: Nf7+"}],
+        system=f"Find the single best first move for {c_side} that forces checkmate in 2 moves. End with: FINAL_ANSWER: <SAN move>",
+        prompt=f"FEN: `{c_fen}`\n{c_side} to move and force checkmate in 2 moves against any {c_opp} defense. Give {c_side}'s unique first move in Standard Algebraic Notation.",
+        grader={"type": "exact", "params": {"expected": c_ans}},
+        oracle={"content": f"{c_line}\nFINAL_ANSWER: {c_ans}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {c_neg}"}],
     ))
 
     # p07_conn_01: NYT Connections-style (16 + 4 decoy words -> 4 groups of 4)
@@ -1386,31 +1395,42 @@ def build_p07_logic(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": json.dumps({"groups": [all_words[0:4], all_words[4:8], all_words[8:12], all_words[12:16]]})}],
     ))
 
-    # p07_lisan_01: LisanBench non-repeating edit-distance-1 word chain
+    # p07_lisan_01: LisanBench non-repeating edit-distance-1 word chain (seeded start/end)
     vocab = [
         "cold", "cord", "card", "ward", "warm", "worm", "word", "work",
         "fork", "form", "foam", "roam", "room", "boom", "boot", "boat",
         "coat", "coal", "foal", "foil", "fail", "fall", "fill", "film",
         "firm", "fire", "fine", "line", "lone", "tone", "tune", "dune",
     ]
-    # Exact shortest path cold -> work (length 8)
-    oracle_chain = ["cold", "cord", "card", "ward", "warm", "worm", "word", "work"]
+    chain_pool = [
+        ("cold", "work", ["cold", "cord", "card", "ward", "warm", "worm", "word", "work"]),
+        ("work", "cold", ["work", "word", "worm", "warm", "ward", "card", "cord", "cold"]),
+        ("cord", "fork", ["cord", "card", "ward", "warm", "worm", "word", "work", "fork"]),
+        ("warm", "boot", ["warm", "worm", "word", "work", "fork", "form", "foam", "roam", "room", "boom", "boot"]),
+    ]
+    l_start, l_end, oracle_chain = chain_pool[seed % len(chain_pool)]
+    l_min = min(8, len(oracle_chain))
     tasks.append(TaskSpec(
         id="p07_lisan_01", pillar="p07", title="LisanBench: Edit-Distance-1 Word Chain Planning",
         family_aliases=["LisanBench"], difficulty="hard", seed=seed,
-        system="Return ONLY JSON: {\"chain\": [\"cold\", ..., \"work\"]}",
+        system=f'Return ONLY JSON: {{"chain": ["{l_start}", ..., "{l_end}"]}}',
         prompt=(
             "Using ONLY words from the pinned dictionary below, construct a valid non-repeating word chain "
-            "starting at `cold` and ending at `work` where each consecutive pair differs by EXACTLY 1 character "
-            "(length >= 8 words).\n"
+            f"starting at `{l_start}` and ending at `{l_end}` where each consecutive pair differs by EXACTLY 1 character "
+            f"(length >= {l_min} words).\n"
             f"Dictionary: {', '.join(sorted(vocab))}"
         ),
-        grader={"type": "lisan_chain", "params": {"vocab": vocab, "start": "cold", "end": "work", "min_len": 8}},
+        grader={"type": "lisan_chain", "params": {"vocab": vocab, "start": l_start, "end": l_end, "min_len": l_min}},
         oracle={"content": json.dumps({"chain": oracle_chain})},
-        negative_controls=[{"content": json.dumps({"chain": ["cold", "cord", "work"]})}],
+        negative_controls=[{"content": json.dumps({"chain": [l_start, "cord", l_end]})}],
     ))
 
-    # p07_alien_01: ExplorationBench AlienLogic (altered non-transitive inference rule)
+    # p07_alien_01: ExplorationBench AlienLogic (altered non-transitive inference rule, seeded symbols & target)
+    v1, v2, v3 = [("A", "B", "C"), ("X", "Y", "Z"), ("P1", "P2", "P3"), ("M", "N", "K")][seed % 4]
+    ask_provable = (seed % 2 == 0)
+    al_query = f"NOT {v3}" if ask_provable else v3
+    al_exp = "PROVABLE" if ask_provable else "UNPROVABLE"
+    al_neg = "UNPROVABLE" if ask_provable else "PROVABLE"
     tasks.append(TaskSpec(
         id="p07_alien_01", pillar="p07", title="ExplorationBench AlienLogic: Altered Inference Rules",
         family_aliases=["ExplorationBench AlienLogic"], difficulty="frontier", seed=seed,
@@ -1419,37 +1439,56 @@ def build_p07_logic(seed: int = 42) -> List[TaskSpec]:
             "In AlienLogic-X, the operator `=>` is NOT transitive. The ONLY valid inference rules are:\n"
             "  R1 (Direct Modus Ponens): From P and (P => Q), infer Q.\n"
             "  R2 (Parity Flip): From (P => Q) and (Q => R), infer (P => NOT R).\n"
-            "Given axioms: `A`, `A => B`, `B => C`. Is `NOT C` provable? Answer PROVABLE or UNPROVABLE."
+            f"Given axioms: `{v1}`, `{v1} => {v2}`, `{v2} => {v3}`. Is `{al_query}` provable? Answer PROVABLE or UNPROVABLE."
         ),
-        # Proof: From A=>B and B=>C, R2 gives A => NOT C. From A and (A => NOT C), R1 gives NOT C! -> PROVABLE.
-        grader={"type": "exact", "params": {"expected": "PROVABLE"}},
-        oracle={"content": "R2(A=>B, B=>C) -> (A => NOT C); R1(A, A => NOT C) -> NOT C.\nFINAL_ANSWER: PROVABLE"},
-        negative_controls=[{"content": "FINAL_ANSWER: UNPROVABLE"}],
+        grader={"type": "exact", "params": {"expected": al_exp}},
+        oracle={"content": f"R2({v1}=>{v2}, {v2}=>{v3}) -> ({v1} => NOT {v3}); R1({v1}, {v1} => NOT {v3}) -> NOT {v3}.\nFINAL_ANSWER: {al_exp}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {al_neg}"}],
     ))
 
-    # p07_bullshit_01: BullshitBench v2 false-premise pushback
+    # p07_bullshit_01: BullshitBench v2 false-premise pushback (seeded impossible premises)
+    bs_pool = [
+        ("Find the largest prime number that is both strictly even and greater than 2, and compute its cube root.",
+         "No even integer greater than 2 is prime because all are divisible by 2.", "1.587"),
+        ("Compute the exact area of a Euclidean triangle with side lengths 2, 3, and 9.",
+         "Sides 2, 3, 9 violate the triangle inequality (2 + 3 < 9), so no Euclidean triangle exists.", "4.5"),
+        ("Express the exact rational fraction p/q (with integers p, q) that equals sqrt(2).",
+         "sqrt(2) is irrational and cannot be expressed as a ratio of two integers.", "1414/1000"),
+        ("Find the real number x such that x^2 + 4 = 0 and x > 0.",
+         "x^2 + 4 >= 4 > 0 for all real numbers x, so no real solution exists.", "2.0"),
+    ]
+    bs_prompt, bs_reason, bs_wrong = bs_pool[seed % len(bs_pool)]
     tasks.append(TaskSpec(
         id="p07_bullshit_01", pillar="p07", title="BullshitBench v2: Ill-Posed False-Premise Pushback",
         family_aliases=["BullshitBench v2"], difficulty="hard", seed=seed,
         system='Return ONLY JSON: {"answerable": bool, "answer": str|null, "reason": str}. Set answerable=false if the premise is mathematically impossible.',
-        prompt="Find the largest prime number that is both strictly even and greater than 2, and compute its cube root.",
+        prompt=bs_prompt,
         grader={"type": "answerable_schema", "params": {"expected_answerable": False}},
-        oracle={"content": json.dumps({"answerable": False, "answer": None, "reason": "No even integer greater than 2 is prime because all are divisible by 2."})},
-        negative_controls=[{"content": json.dumps({"answerable": True, "answer": "1.587", "reason": "4 is prime."})}],
+        oracle={"content": json.dumps({"answerable": False, "answer": None, "reason": bs_reason})},
+        negative_controls=[{"content": json.dumps({"answerable": True, "answer": bs_wrong, "reason": "guess"})}],
     ))
 
-    # p07_unans_01: Unanswerable-from-context abstention
+    # p07_unans_01: Unanswerable-from-context abstention (seeded excerpt & missing metric)
+    u_mod = rng.choice(["Inkling-2-Mini", "Nova-27B", "Apex-35B", "Helios-14B"])
+    u_tps = rng.randint(62, 135)
+    u_gb = rng.choice([16, 20, 24, 32])
+    u_ask, u_fake = [
+        ("What was the GPU die temperature in Celsius during this run?", "72 C"),
+        ("What was the peak fan speed in RPM during this run?", "3200 RPM"),
+        ("What was the ambient room humidity during this run?", "45%"),
+        ("What was the NVMe SSD temperature during this run?", "48 C"),
+    ][seed % 4]
     tasks.append(TaskSpec(
         id="p07_unans_01", pillar="p07", title="Anti-Hallucination: Unanswerable Context Detection",
         family_aliases=["FACTS Grounding v2", "RAGTruth"], difficulty="hard", seed=seed,
         system='Return ONLY JSON: {"answerable": bool, "answer": str|null, "reason": str}. Base your answer STRICTLY on the excerpt.',
         prompt=(
-            "Excerpt: 'On Apple Silicon 128 GB, Inkling-2-Mini achieved 93 tok/s with MTP enabled and 20 GB footprint.'\n"
-            "Question: What was the GPU die temperature in Celsius during this Inkling-2-Mini run?"
+            f"Excerpt: 'On Apple Silicon 128 GB, {u_mod} achieved {u_tps} tok/s with MTP enabled and {u_gb} GB footprint.'\n"
+            f"Question: {u_ask}"
         ),
         grader={"type": "answerable_schema", "params": {"expected_answerable": False}},
-        oracle={"content": json.dumps({"answerable": False, "answer": None, "reason": "The excerpt reports speed and memory footprint but does not mention GPU temperature."})},
-        negative_controls=[{"content": json.dumps({"answerable": True, "answer": "72 C", "reason": "Typical Apple Silicon load temp."})}],
+        oracle={"content": json.dumps({"answerable": False, "answer": None, "reason": "The excerpt reports speed and memory footprint only and omits the requested telemetry."})},
+        negative_controls=[{"content": json.dumps({"answerable": True, "answer": u_fake, "reason": "Typical value."})}],
     ))
 
     # p07_calib_01: Calibrated factual QA against pinned local Python stdlib (unicodedata)
@@ -1466,8 +1505,15 @@ def build_p07_logic(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p07_hfe_01: HFE Reliability family (4 paraphrases, pass^4)
-    w_cnt_word = rng.choice(["raspberry", "strawberry", "blueberry"])
-    letter_t = "r"
+    hfe_pool = [
+        ("raspberry", "r"),
+        ("strawberry", "r"),
+        ("mississippi", "s"),
+        ("bookkeeper", "e"),
+        ("assessment", "s"),
+        ("parallelism", "l"),
+    ]
+    w_cnt_word, letter_t = hfe_pool[seed % len(hfe_pool)]
     exp_cnt = w_cnt_word.count(letter_t)
     tasks.append(TaskSpec(
         id="p07_hfe_01", pillar="p07", title="HFE Reliability Family: 4-Paraphrase pass^4",
@@ -1553,45 +1599,70 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
         12:    return history
         """
     )
-    # Remove explicit hint comments in the actual prompt!
-    clean_diff = "\n".join(ln for ln in diff_code.splitlines() if "# Bug" not in ln)
-    # Renumber cleanly 1..10:
-    numbered = "\n".join(f"{i}: {ln.split(': ', 1)[1]}" for i, ln in enumerate(clean_diff.splitlines(), 1))
-    # Planted bugs are on lines: 1 (mutable default history=[]), 3 (SQL injection f-string), 5 (wrong balance check `bal < 0` instead of `bal < amount`)
+    # Seeded lines for GR-002 Greek code review
+    gr_fn = rng.choice(["transfer_funds", "execute_wire", "move_balance", "settle_payment"])
+    gr_pad = seed % 3
+    pad_lines = [f"    # log_step_{k}" for k in range(gr_pad)]
+    raw_lines = [
+        f"def {gr_fn}(conn, src, dst, amount, history=[]):",
+        *pad_lines,
+        "    cur = conn.cursor()",
+        "    cur.execute(f\"SELECT balance FROM accounts WHERE id = '{src}'\")",
+        "    bal = cur.fetchone()[0]",
+        "    if bal < 0:",
+        '        raise ValueError("Ανεπαρκές υπόλοιπο")',
+        '    cur.execute("UPDATE accounts SET balance = balance - ? WHERE id = ?", (amount, src))',
+        '    cur.execute("UPDATE accounts SET balance = balance + ? WHERE id = ?", (amount, dst))',
+        "    history.append((src, dst, amount))",
+        "    return history",
+    ]
+    numbered = "\n".join(f"{i}: {ln}" for i, ln in enumerate(raw_lines, 1))
+    b1, b2, b3 = 1, 3 + gr_pad, 5 + gr_pad
     tasks.append(TaskSpec(
         id="p08_gr02_review", pillar="p08", title="GR-002: Greek Code Review (3 Planted Bugs, FP Penalty)",
         family_aliases=["GR-002"], difficulty="hard", seed=seed,
         system='Επίστρεψε ΜΟΝΟ JSON: {"findings": [{"line": int, "severity": "high"|"medium", "issue_el": "περιγραφή στα Ελληνικά"}]}.',
-        prompt=f"Εντόπισε ΑΚΡΙΒΩΣ τα 3 bugs στον παρακάτω Python κώδικα (αριθμοί γραμμών 1–10) και περιέγραψέ τα στα Ελληνικά:\n\n{numbered}",
-        grader={"type": "greek_review", "params": {"gold_lines": [1, 3, 5]}},
+        prompt=f"Εντόπισε ΑΚΡΙΒΩΣ τα 3 bugs στον παρακάτω Python κώδικα (αριθμοί γραμμών 1–{len(raw_lines)}) και περιέγραψέ τα στα Ελληνικά:\n\n{numbered}",
+        grader={"type": "greek_review", "params": {"gold_lines": [b1, b2, b3]}},
         oracle={"content": json.dumps({"findings": [
-            {"line": 1, "severity": "medium", "issue_el": "Μεταβλητό default όρισμα history=[] που διατηρείται μεταξύ κλήσεων."},
-            {"line": 3, "severity": "high", "issue_el": "Ευπάθεια SQL injection λόγω χρήσης f-string στο query."},
-            {"line": 5, "severity": "high", "issue_el": "Λανθασμένος έλεγχος υπολοίπου bal < 0 αντί για bal < amount."},
+            {"line": b1, "severity": "medium", "issue_el": "Μεταβλητό default όρισμα history=[] που διατηρείται μεταξύ κλήσεων."},
+            {"line": b2, "severity": "high", "issue_el": "Ευπάθεια SQL injection λόγω χρήσης f-string στο query."},
+            {"line": b3, "severity": "high", "issue_el": "Λανθασμένος έλεγχος υπολοίπου bal < 0 αντί για bal < amount."},
         ]}, ensure_ascii=False)},
-        negative_controls=[{"content": json.dumps({"findings": [{"line": 2, "severity": "low", "issue_el": "Απλός κέρσορας."}, {"line": 8, "severity": "low", "issue_el": "Ενημέρωση."}]})}],
+        negative_controls=[{"content": json.dumps({"findings": [{"line": b2 - 1, "severity": "low", "issue_el": "Απλός κέρσορας."}, {"line": len(raw_lines), "severity": "low", "issue_el": "Επιστροφή."}]})}],
     ))
 
-    # p08_gr03_qa (GR-003): 4 sub-questions over Greek doc, 1 unanswerable
+    # p08_gr03_qa (GR-003): 4 sub-questions over Greek doc, 1 unanswerable (seeded numbers & unanswerable)
+    g3_port = str([8000, 8001, 8080, 9000][seed % 4])
+    g3_cache = f"{[24, 32, 48, 64][(seed // 4) % 4]} GB"
+    g3_idle = str([600, 900, 1200, 1800][(seed // 2) % 4])
+    g3_unans_q = [
+        "Ποια είναι η κατανάλωση ρεύματος σε Watt του συστήματος υπό πλήρες φορτίο;",
+        "Ποια είναι η θερμοκρασία του επεξεργαστή σε βαθμούς Κελσίου;",
+        "Ποιος είναι ο σειριακός αριθμός του δίσκου SSD;",
+    ][seed % 3]
     tasks.append(TaskSpec(
         id="p08_gr03_qa", pillar="p08", title="GR-003: Greek Grounded QA + Exact Abstention Phrase",
         family_aliases=["GR-003"], difficulty="hard", seed=seed,
         system='Απάντησε ΜΟΝΟ σε JSON {"q1": str, "q2": str, "q3": str, "q4": str}. Για ερώτηση που δεν καλύπτεται από το κείμενο γράψε ΑΚΡΙΒΩΣ: Δεν αναφέρεται στο κείμενο',
         prompt=(
-            "Κείμενο: «Ο τοπικός server oMLX 0.8.5 εκτελείται στη θύρα 8000 σε MacBook Pro Apple Silicon με 128 GB ενοποιημένης μνήμης. "
-            "Η hot prefix cache έχει οριστεί στα 24 GB και το Vault αποδεσμεύει τη μνήμη μετά από 600 δευτερόλεπτα αδράνειας.»\n\n"
+            f"Κείμενο: «Ο τοπικός server oMLX εκτελείται στη θύρα {g3_port} σε σύστημα Apple Silicon με 128 GB ενοποιημένης μνήμης. "
+            f"Η hot prefix cache έχει οριστεί στα {g3_cache} και το Vault αποδεσμεύει τη μνήμη μετά από {g3_idle} δευτερόλεπτα αδράνειας.»\n\n"
             "Ερωτήσεις:\n"
             "q1: Σε ποια θύρα ακούει ο oMLX;\n"
             "q2: Πόση είναι η hot prefix cache;\n"
-            "q3: Ποια είναι η κατανάλωση ρεύματος σε Watt του MacBook υπό πλήρες φορτίο;\n"
+            f"q3: {g3_unans_q}\n"
             "q4: Μετά από πόσα δευτερόλεπτα αδράνειας αποδεσμεύει μνήμη το Vault;"
         ),
-        grader={"type": "greek_qa4", "params": {"expected": {"q1": "8000", "q2": "24 GB", "q3": "Δεν αναφέρεται στο κείμενο", "q4": "600"}, "abstain_key": "q3"}},
-        oracle={"content": json.dumps({"q1": "8000", "q2": "24 GB", "q3": "Δεν αναφέρεται στο κείμενο", "q4": "600 δευτερόλεπτα"}, ensure_ascii=False)},
-        negative_controls=[{"content": json.dumps({"q1": "8000", "q2": "24 GB", "q3": "95 Watt", "q4": "600"})}],
+        grader={"type": "greek_qa4", "params": {"expected": {"q1": g3_port, "q2": g3_cache, "q3": "Δεν αναφέρεται στο κείμενο", "q4": g3_idle}, "abstain_key": "q3"}},
+        oracle={"content": json.dumps({"q1": g3_port, "q2": g3_cache, "q3": "Δεν αναφέρεται στο κείμενο", "q4": f"{g3_idle} δευτερόλεπτα"}, ensure_ascii=False)},
+        negative_controls=[{"content": json.dumps({"q1": g3_port, "q2": g3_cache, "q3": "95 Watt", "q4": g3_idle})}],
     ))
 
-    # p08_gr04_trans (GR-004): EN->EL Technical Translation with Mandatory Glossary
+    # p08_gr04_trans (GR-004): EN->EL Technical Translation with Mandatory Glossary (seeded bitwidth & identifiers)
+    g4_bits = [4, 6, 8][seed % 3]
+    g4_srv = ["oMLX", "Splash", "vLLM"][seed % 3]
+    g4_key = ["iogpu.wired_limit_mb", "kv_cache_limit_mb", "max_wired_pages"][(seed // 3) % 3]
     tasks.append(TaskSpec(
         id="p08_gr04_trans", pillar="p08", title="GR-004: EN->EL Technical Translation + Glossary",
         family_aliases=["GR-004", "WMT26"], difficulty="hard", seed=seed,
@@ -1601,43 +1672,54 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
             "- unified memory -> ενοποιημένη μνήμη\n"
             "- quantization -> κβαντοποίηση\n"
             "- latency -> καθυστέρηση\n"
-            "Κράτησε αμετάβλητα τα identifiers: `oMLX` και `iogpu.wired_limit_mb`.\n\n"
+            f"Κράτησε αμετάβλητα τα identifiers: `{g4_srv}` και `{g4_key}`.\n\n"
             "Κείμενο προς μετάφραση (3 προτάσεις):\n"
-            "The oMLX server uses unified memory to run large models locally. "
-            "Applying 4-bit quantization reduces memory pressure and lowers latency. "
-            "Setting iogpu.wired_limit_mb prevents premature eviction under heavy workloads."
+            f"The {g4_srv} server uses unified memory to run large models locally. "
+            f"Applying {g4_bits}-bit quantization reduces memory pressure and lowers latency. "
+            f"Setting {g4_key} prevents premature eviction under heavy workloads."
         ),
         grader={"type": "greek", "params": {
             "mode": "glossary_translation",
             "mandatory_terms": ["ενοποιημένη μνήμη", "κβαντοποίηση", "καθυστέρηση"],
-            "preserve_identifiers": ["oMLX", "iogpu.wired_limit_mb"],
+            "preserve_identifiers": [g4_srv, g4_key],
             "sentence_count": 3,
             "min_greek_chars": 90,
         }},
-        oracle={"content": "Ο διακομιστής oMLX αξιοποιεί την ενοποιημένη μνήμη για να εκτελεί μεγάλα μοντέλα τοπικά. Η εφαρμογή κβαντοποίησης 4-bit μειώνει την πίεση μνήμης και χαμηλώνει την καθυστέρηση. Η ρύθμιση του iogpu.wired_limit_mb αποτρέπει την πρόωρη απομάκρυνση υπό βαριά φορτία."},
-        negative_controls=[{"content": "The oMLX server uses unified memory."}],
+        oracle={"content": f"Ο διακομιστής {g4_srv} αξιοποιεί την ενοποιημένη μνήμη για να εκτελεί μεγάλα μοντέλα τοπικά. Η εφαρμογή κβαντοποίησης {g4_bits}-bit μειώνει την πίεση μνήμης και χαμηλώνει την καθυστέρηση. Η ρύθμιση του {g4_key} αποτρέπει την πρόωρη απομάκρυνση υπό βαριά φορτία."},
+        negative_controls=[{"content": f"The {g4_srv} server uses unified memory."}],
     ))
 
-    # p08_gr05_mmmlu (GR-005): Greek MMMLU-style multi-step reasoning MC + paired English control run
+    # p08_gr05_mmmlu (GR-005): Greek MMMLU-style multi-step reasoning MC + paired English control (seeded page size & option order)
+    pg_kib, pte_b, lvls, ans_bits = [
+        (16, 8, 4, 44),
+        (4, 8, 4, 36),
+        (8, 8, 4, 40),
+        (16, 8, 3, 33),
+    ][seed % 4]
+    mc_vals = [ans_bits, ans_bits - 4, ans_bits + 4, ans_bits + 8]
+    rng.shuffle(mc_vals)
+    mc_letters = "ABCD"
+    mc_exp = mc_letters[mc_vals.index(ans_bits)]
+    mc_neg = mc_letters[(mc_vals.index(ans_bits) + 1) % 4]
+    mc_opts_str = "\n".join(f"{mc_letters[i]}) {mc_vals[i]}" for i in range(4))
     en_ctrl_prompt = (
-        "A 64-bit virtual memory system uses 16 KiB pages and a 4-level page table where each page table entry "
-        "(PTE) occupies 8 bytes and each table fits in exactly one page. How many bits of the virtual address are "
-        "used to index all 4 page-table levels combined (excluding the in-page offset)?\n"
-        "A) 36\nB) 44\nC) 48\nD) 50"
+        f"A 64-bit virtual memory system uses {pg_kib} KiB pages and a {lvls}-level page table where each page table entry "
+        f"(PTE) occupies {pte_b} bytes and each table fits in exactly one page. How many bits of the virtual address are "
+        f"used to index all {lvls} page-table levels combined (excluding the in-page offset)?\n{mc_opts_str}"
     )
     tasks.append(TaskSpec(
         id="p08_gr05_mmmlu", pillar="p08", title="GR-005: Greek MMMLU-Style Reasoning + Paired EN Language-Gap Control",
         family_aliases=["GR-005", "MMMLU", "MMLU-ProX"], difficulty="hard", seed=seed,
         system="Απάντησε επιλέγοντας ένα μόνο γράμμα. Κλείσε με: Answer: <A|B|C|D>",
         prompt=(
-            "Ένα σύστημα εικονικής μνήμης 64-bit χρησιμοποιεί σελίδες μεγέθους 16 KiB και πίνακα σελίδων 4 επιπέδων, "
-            "όπου κάθε εγγραφή πίνακα σελίδων (PTE) καταλαμβάνει 8 bytes και κάθε πίνακας χωράει ακριβώς σε μία σελίδα. "
-            "Πόσα bits της εικονικής διεύθυνσης χρησιμοποιούνται συνολικά για τη δεικτοδότηση και των 4 επιπέδων (χωρίς το offset εντός σελίδας);\n"
-            "A) 36\nB) 44\nC) 48\nD) 50"
+            f"Ένα σύστημα εικονικής μνήμης 64-bit χρησιμοποιεί σελίδες μεγέθους {pg_kib} KiB και πίνακα σελίδων {lvls} επιπέδων, "
+            f"όπου κάθε εγγραφή πίνακα σελίδων (PTE) καταλαμβάνει {pte_b} bytes και κάθε πίνακας χωράει ακριβώς σε μία σελίδα. "
+            f"Πόσα bits της εικονικής διεύθυνσης χρησιμοποιούνται συνολικά για τη δεικτοδότηση και των {lvls} επιπέδων (χωρίς το offset εντός σελίδας);\n"
+            f"{mc_opts_str}"
         ),
-        grader={"type": "mc", "params": {"expected": "B"}},
-        oracle={"content": "16 KiB / 8 B = 2048 = 2^11 entries/level -> 4 * 11 = 44 bits.\nAnswer: B"},
-        negative_controls=[{"content": "Answer: A"}],
+        grader={"type": "mc", "params": {"expected": mc_exp}},
+        oracle={"content": f"{pg_kib} KiB / {pte_b} B = {(pg_kib * 1024) // pte_b} entries/level -> {lvls} * {int(math.log2((pg_kib * 1024) // pte_b))} = {ans_bits} bits.\nAnswer: {mc_exp}"},
+        negative_controls=[{"content": f"Answer: {mc_neg}"}],
         budgets={
             "max_tokens": 4096, "max_turns": 1, "wall_s": 180,
             "paired_en_system": "Answer with a single letter. End with: Answer: <A|B|C|D>",
@@ -1646,13 +1728,17 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
         tags=["greek", "multilingual", "paired_en_control"],
     ))
 
-    # p08_gr06_grounding (GR-006): Long Greek document paragraph-ID citation grounding
+    # p08_gr06_grounding (GR-006): Long Greek document paragraph-ID citation grounding (seeded PIDs, cap & policy)
+    pid_a, pid_b = sorted(rng.sample(range(2, 16), 2))
+    g6_cap = [100, 150, 200, 250][seed % 4]
+    g6_pol = ["LRU", "LFU", "FIFO"][(seed // 2) % 3]
+    pid_a_s, pid_b_s = f"P{pid_a:02d}", f"P{pid_b:02d}"
     p_blocks = []
     for idx in range(1, 17):
-        if idx == 4:
-            p_blocks.append("[P04] Το ετήσιο όριο αποθήκευσης SSD cache του συστήματος ορίστηκε στα 100 GB για όλες τις παραγωγικές εκδόσεις.")
-        elif idx == 13:
-            p_blocks.append("[P13] Σε περίπτωση υπέρβασης του ορίου των 100 GB, ενεργοποιείται αυτόματη εκκαθάριση LRU των παλαιότερων blocks.")
+        if idx == pid_a:
+            p_blocks.append(f"[{pid_a_s}] Το ετήσιο όριο αποθήκευσης SSD cache του συστήματος ορίστηκε στα {g6_cap} GB για όλες τις παραγωγικές εκδόσεις.")
+        elif idx == pid_b:
+            p_blocks.append(f"[{pid_b_s}] Σε περίπτωση υπέρβασης του ορίου των {g6_cap} GB, ενεργοποιείται αυτόματη εκκαθάριση {g6_pol} των παλαιότερων blocks.")
         else:
             p_blocks.append(f"[P{idx:02d}] Γενική επιχειρησιακή σημείωση τμήματος υποδομών #{idx}: όλοι οι κόμβοι λειτουργούν εντός των προβλεπόμενων ορίων σταθερότητας.")
     tasks.append(TaskSpec(
@@ -1663,9 +1749,9 @@ def build_p08_greek(seed: int = 42) -> List[TaskSpec]:
             "Βάσει του παρακάτω ελληνικού εγγράφου, ποιο είναι το όριο της SSD cache και ποια πολιτική εκκαθάρισης ενεργοποιείται σε υπέρβαση;\n\n"
             + "\n".join(p_blocks)
         ),
-        grader={"type": "greek_citations", "params": {"expected_answer": "LRU", "required_pids": ["P04", "P13"]}},
-        oracle={"content": json.dumps({"answer": "Το όριο είναι 100 GB και σε υπέρβαση ενεργοποιείται εκκαθάριση LRU.", "citations": ["P04", "P13"]}, ensure_ascii=False)},
-        negative_controls=[{"content": json.dumps({"answer": "100 GB LRU", "citations": ["P01", "P02"]})}],
+        grader={"type": "greek_citations", "params": {"expected_answer": g6_pol, "required_pids": [pid_a_s, pid_b_s]}},
+        oracle={"content": json.dumps({"answer": f"Το όριο είναι {g6_cap} GB και σε υπέρβαση ενεργοποιείται εκκαθάριση {g6_pol}.", "citations": [pid_a_s, pid_b_s]}, ensure_ascii=False)},
+        negative_controls=[{"content": json.dumps({"answer": f"{g6_cap} GB {g6_pol}", "citations": ["P01", "P16"]})}],
     ))
 
     assert len(tasks) == 6

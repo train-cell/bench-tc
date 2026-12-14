@@ -1,77 +1,141 @@
-# bench-tc v3 — Backends & Model Roster (Apple Silicon local + frontier)
+# bench-tc v4 — Backends, Pricing & Model Roster (Local Apple Silicon / Linux CUDA + Frontier APIs)
 backends:
+  # Local Apple Silicon & self-hosted OpenAI-compatible servers (default_concurrency: 1 for clean VRAM/TTFT)
   omlx:
+    protocol: "openai"
     base_url: "http://127.0.0.1:8000/v1"
     auth_source: "~/.omlx/settings.json"
     vram_offload: true
     vault_url: "http://127.0.0.1:7868"
+    default_concurrency: 1
   splash:
+    protocol: "openai"
     base_url: "http://127.0.0.1:8001/v1"
     auth_source: "none"
     vram_offload: false
-  # Frontier (remote, OpenAI-compatible) backends. API keys come from the environment
-  # named by api_key_env — never hardcoded. Add as many as you like.
+    default_concurrency: 1
+  ollama:
+    protocol: "openai"
+    base_url: "http://127.0.0.1:11434/v1"
+    auth_source: "none"
+    vram_offload: false
+    default_concurrency: 1
+  lmstudio:
+    protocol: "openai"
+    base_url: "http://127.0.0.1:1234/v1"
+    auth_source: "none"
+    vram_offload: false
+    default_concurrency: 1
+  vllm:
+    protocol: "openai"
+    base_url: "http://127.0.0.1:8002/v1"
+    auth_source: "none"
+    vram_offload: false
+    default_concurrency: 4
+
+  # Remote frontier backends (API keys read strictly from environment via api_key_env — never hardcoded)
   frontier_openai:
+    protocol: "openai"
     base_url: "https://api.openai.com/v1"
     api_key_env: "OPENAI_API_KEY"
     vram_offload: false
+    default_concurrency: 6
+  frontier_anthropic:
+    protocol: "anthropic"
+    base_url: "https://api.anthropic.com/v1"
+    api_key_env: "ANTHROPIC_API_KEY"
+    vram_offload: false
+    default_concurrency: 6
+  frontier_gemini:
+    protocol: "gemini"
+    base_url: "https://generativelanguage.googleapis.com/v1beta"
+    api_key_env: "GEMINI_API_KEY"
+    vram_offload: false
+    default_concurrency: 6
+  frontier_openrouter:
+    protocol: "openai"
+    base_url: "https://openrouter.ai/api/v1"
+    api_key_env: "OPENROUTER_API_KEY"
+    vram_offload: false
+    default_concurrency: 6
   frontier_custom:
-    base_url: "http://127.0.0.1:9000/v1"   # any OpenAI-compatible endpoint (vLLM, LM Studio, proxy…)
+    protocol: "openai"
+    base_url: "http://127.0.0.1:9000/v1"
     api_key_env: "FRONTIER_API_KEY"
     vram_offload: false
+    default_concurrency: 4
 
-# Sequential roster ordered from lighter to heavier footprint (clean VRAM offload between models)
+# Tip: Run `bench-tc models --discover` to auto-detect whatever models are loaded on your local server.
 models:
   - id: "Inkling-2-Mini-pi-adapted-MLX-4-8bit"
     backend: "omlx"
     native_context: 1048576
     recommended_temperature: 0.2
-    notes: "MLX 4-8bit + native MTP"
+    notes: "Local MLX 4-8bit + native MTP"
   - id: "DaisyRose-27B-MLX-6bit"
     backend: "omlx"
     native_context: 262144
     recommended_temperature: 0.2
-    notes: "MLX 6-bit + DFlash2 + TurboQuant 4-bit"
+    notes: "Local MLX 6-bit"
   - id: "qwen3.8-27b-ultimate-heretic-2.1ara-turbo-brilliance-50x-agi-neo-mtp"
     aliases:
       - "Qwen3.8-27B-Ultimate-Heretic-2.1ARA-Uncn-Turbo-Brilli-50x-AGI-NEO-MTP-Q8_0"
     backend: "omlx"
     native_context: 262144
     recommended_temperature: 0.2
-    notes: "Splash Q8 / int8 KV"
+    notes: "Local Q8 / int8 KV"
   - id: "Sage-A1.5-Q8_0"
     backend: "omlx"
     native_context: 262144
     recommended_temperature: 0.2
-    notes: "Splash Q8, draft disabled"
+    notes: "Local Q8"
   - id: "qwen4-unbound"
     aliases:
       - "Qwen4-35B-A3B-Unbound-MLX-6bit"
     backend: "omlx"
     native_context: 1048576
     recommended_temperature: 0.2
-    notes: "MLX 6-bit uncensored + native MTP"
+    notes: "Local MLX 6-bit + native MTP"
   - id: "Qwen4-35B-A3B-oQ6e-mtp"
     backend: "omlx"
     native_context: 1048576
     recommended_temperature: 0.2
-    notes: "MLX 6-bit stock + native MTP"
+    notes: "Local MLX 6-bit + native MTP"
   - id: "sofos-v3.5-dpo"
     aliases:
       - "SofosCoder-v3.5-DPO"
     backend: "omlx"
     native_context: 262144
     recommended_temperature: 0.2
-    notes: "MLX Q8 MoE + MTP + TurboQuant"
+    notes: "Local MLX Q8 MoE + MTP"
 
-  # Frontier (remote) models — run alongside local ones. Require the backend's api_key_env.
+  # Frontier remote models (auto-skipped cleanly when their api_key_env is unset)
   - id: "gpt-5.2"
     backend: "frontier_openai"
     native_context: 400000
     recommended_temperature: 0.2
-    notes: "Frontier OpenAI-compatible; needs OPENAI_API_KEY"
+    pricing:
+      input_per_1m_usd: 2.50
+      output_per_1m_usd: 10.00
+    notes: "OpenAI frontier (requires OPENAI_API_KEY)"
+  - id: "claude-sonnet-4-5"
+    backend: "frontier_anthropic"
+    native_context: 200000
+    recommended_temperature: 0.2
+    pricing:
+      input_per_1m_usd: 3.00
+      output_per_1m_usd: 15.00
+    notes: "Anthropic native Messages API (requires ANTHROPIC_API_KEY)"
+  - id: "gemini-2.5-pro"
+    backend: "frontier_gemini"
+    native_context: 1000000
+    recommended_temperature: 0.2
+    pricing:
+      input_per_1m_usd: 1.25
+      output_per_1m_usd: 10.00
+    notes: "Google Gemini native API (requires GEMINI_API_KEY)"
   - id: "frontier-custom-1"
     backend: "frontier_custom"
     native_context: 131072
     recommended_temperature: 0.2
-    notes: "Any OpenAI-compatible endpoint; needs FRONTIER_API_KEY"
+    notes: "Any OpenAI-compatible endpoint (requires FRONTIER_API_KEY)"

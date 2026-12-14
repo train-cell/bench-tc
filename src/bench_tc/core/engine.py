@@ -90,10 +90,44 @@ except ImportError:
 # CONSTANTS, YAML CONFIG LOADER, HOST DEFAULTS & ORDERED 7-MODEL ROSTER
 # =============================================================================
 
-BENCH_TC_VERSION = "3.0.0"
+from bench_tc.core.hardware import (
+    HostHardwareInfo,
+    MemorySampler,
+    _run_cmd_out,
+    detect_host_hardware,
+    sample_inference_tree_memory_gb,
+    sample_macos_footprint_gb,
+    sample_nvidia_vram_gb,
+)
+from bench_tc.core.providers import (
+    call_anthropic_chat,
+    call_gemini_chat,
+    discover_live_models,
+    estimate_cost_usd,
+    inject_prompted_tools,
+    parse_prompted_tool_calls,
+    urlopen_with_retry,
+)
+from bench_tc.core.sandbox import SandboxExecutor, SandboxResult
+from bench_tc.core.taxonomy import generate_taxonomy_coverage
+
+BENCH_TC_VERSION = "4.0.0"
 AFMBS_VERSION = BENCH_TC_VERSION  # backwards-compatible alias
-ROOT_DIR = pathlib.Path(__file__).resolve().parent
-CONFIG_DIR = ROOT_DIR / "config"
+ROOT_DIR = pathlib.Path(__file__).resolve().parents[3]
+
+
+def _find_config_dir() -> pathlib.Path:
+    env_d = os.environ.get("BENCH_TC_CONFIG_DIR")
+    if env_d and pathlib.Path(env_d).is_dir():
+        return pathlib.Path(env_d)
+    if (pathlib.Path.cwd() / "config" / "models.yaml").exists():
+        return pathlib.Path.cwd() / "config"
+    if (ROOT_DIR / "config").is_dir():
+        return ROOT_DIR / "config"
+    return pathlib.Path(__file__).resolve().parent.parent / "defaults"
+
+
+CONFIG_DIR = _find_config_dir()
 OMLX_SETTINGS_PATH = pathlib.Path("~/.omlx/settings.json").expanduser()
 OMLX_MODEL_SETTINGS_PATH = pathlib.Path("~/.omlx/model_settings.json").expanduser()
 DEFAULT_OMLX_BASE_URL = "http://127.0.0.1:8000/v1"
@@ -101,9 +135,10 @@ DEFAULT_SPLASH_BASE_URL = "http://127.0.0.1:8001/v1"
 DEFAULT_VAULT_URL = "http://127.0.0.1:7868"
 
 
-def load_yaml_config(filename: str) -> Dict[str, Any]:
-    """Load optional YAML config from config/<filename> with graceful fallback."""
-    path = CONFIG_DIR / filename
+def load_yaml_config(filename: Any) -> Dict[str, Any]:
+    """Load YAML config from an explicit path or config/<filename> with graceful fallback."""
+    cand = pathlib.Path(filename)
+    path = cand if cand.exists() else (CONFIG_DIR / cand.name)
     if not path.exists() or yaml is None:
         return {}
     try:
@@ -217,11 +252,11 @@ class TaskSpec:
     response_format: Optional[Dict[str, Any]] = None
 
     def task_hash(self) -> str:
+        # Intentionally EXCLUDES `self.seed` so hash changes measure REAL prompt/grader/env variation.
         payload = {
             "id": self.id,
             "pillar": self.pillar,
             "version": self.version,
-            "seed": self.seed,
             "prompt": self.prompt,
             "system": self.system,
             "generator_ref": self.generator_ref,
@@ -259,17 +294,7 @@ class TelemetryRecord:
     energy_joules: Optional[float] = None
     cached_tokens: int = 0
     prefix_cache_hit_rate: Optional[float] = None
-
-
-@dataclasses.dataclass
-class HostHardwareInfo:
-    machine: str
-    chip: str
-    cpu_cores: int
-    gpu_cores: str
-    ram_gb: float
-    macos_version: str
-    iogpu_wired_limit_mb: int
+    estimated_cost_usd: float = 0.0
 
 
 @dataclasses.dataclass
@@ -285,6 +310,8 @@ class CapabilityProfile:
     multi_image: bool
     audio: bool
     host_tools: Dict[str, bool]
+    tool_mode: str = "native"
+    diagnostics: Dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 # Base Agent Environment Interface (populated by Wave 4/5)
@@ -1340,7 +1367,15 @@ def generate_coverage_artifacts(
     source_md: pathlib.Path,
     out_dir: pathlib.Path,
 ) -> Dict[str, Any]:
-    """Parse benchmarks_source.md, map 873/873 entries, and write COVERAGE.md + coverage.json + TASK_INVENTORY.*"""
+    """Generate COVERAGE.md + COVERAGE_AUDIT.md + coverage.json + TASK_INVENTORY.* from MIT taxonomy.yaml or optional external .md catalogue."""
+    if source_md.suffix.lower() in (".yaml", ".yml"):
+        return generate_taxonomy_coverage(
+            source_md,
+            out_dir,
+            version=AFMBS_VERSION,
+            standard_inventory=STANDARD_TASK_INVENTORY,
+            yaml_loader=load_yaml_config,
+        )
     header_counts, raw_entries = parse_benchmarks_source(source_md)
     mapped = [classify_benchmark_entry(e) for e in raw_entries]
 
@@ -1585,134 +1620,24 @@ def all_models_with_backends() -> List[Tuple[str, str]]:
             for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict) and m.get("id")]
 
 
-def _run_cmd_out(cmd: List[str], timeout: float = 5.0) -> str:
-    try:
-        return subprocess.check_output(cmd, text=True, stderr=subprocess.DEVNULL, timeout=timeout).strip()
-    except Exception:
-        return ""
+def resolve_model_protocol(model_id: str) -> str:
+    """Return wire protocol ('openai', 'anthropic', or 'gemini') for model_id from models.yaml."""
+    models = {m.get("id"): m for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict)}
+    m = models.get(model_id) or {}
+    backend = m.get("backend") or "omlx"
+    bc = _backend_cfg(backend)
+    return str(m.get("protocol") or bc.get("protocol") or "openai").lower()
 
 
-def detect_host_hardware() -> HostHardwareInfo:
-    mem_bytes = _run_cmd_out(["sysctl", "-n", "hw.memsize"])
-    ram_gb = round(int(mem_bytes) / (1024**3), 1) if mem_bytes.isdigit() else 0.0
-    ncpu = _run_cmd_out(["sysctl", "-n", "hw.ncpu"])
-    wired = _run_cmd_out(["sysctl", "-n", "iogpu.wired_limit_mb"])
-    sw = _run_cmd_out(["sw_vers", "-productVersion"]) or platform.platform()
-    hw_prof = _run_cmd_out(["system_profiler", "SPHardwareDataType"], timeout=8.0)
-    disp_prof = _run_cmd_out(["system_profiler", "SPDisplaysDataType"], timeout=8.0)
-    chip_m = re.search(r"Chip:\s*(.+)", hw_prof)
-    model_m = re.search(r"Model Identifier:\s*(.+)", hw_prof)
-    gpu_m = re.search(r"Total Number of Cores:\s*(.+)", disp_prof)
-    return HostHardwareInfo(
-        machine=model_m.group(1).strip() if model_m else platform.machine(),
-        chip=chip_m.group(1).strip() if chip_m else platform.processor(),
-        cpu_cores=int(ncpu) if ncpu.isdigit() else (os.cpu_count() or 0),
-        gpu_cores=gpu_m.group(1).strip() if gpu_m else "unknown",
-        ram_gb=ram_gb,
-        macos_version=sw,
-        iogpu_wired_limit_mb=int(wired) if wired.isdigit() else 0,
-    )
-
-
-def sample_inference_tree_memory_gb() -> Tuple[float, float]:
-    """Sum RSS and footprint across BOTH omlx-server and any Splash child processes."""
-    rss_bytes = 0
-    pids: List[int] = []
-    if psutil is not None:
-        for proc in psutil.process_iter(["pid", "cmdline", "memory_info"]):
-            try:
-                cmd = " ".join(proc.info.get("cmdline") or []).lower()
-                if ("omlx-server" in cmd or "omlx serve" in cmd or "splash" in cmd) and "afmbs" not in cmd and "bench-tc" not in cmd:
-                    pids.append(proc.info["pid"])
-                    mi = proc.info.get("memory_info")
-                    if mi:
-                        rss_bytes += int(mi.rss)
-            except Exception:
-                continue
-    else:
-        out = _run_cmd_out(["ps", "-eo", "pid=,rss=,command="])
-        for line in out.splitlines():
-            low = line.lower()
-            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low and "bench-tc" not in low:
-                parts = line.strip().split(None, 2)
-                if len(parts) >= 2 and parts[0].isdigit() and parts[1].isdigit():
-                    pids.append(int(parts[0]))
-                    rss_bytes += int(parts[1]) * 1024
-
-    rss_gb = rss_bytes / (1024.0**3)
-    return round(rss_gb, 3), round(rss_gb, 3)
-
-
-def sample_macos_footprint_gb(pids: Optional[List[int]] = None) -> float:
-    """Accurate Metal+CPU memory footprint via macOS `top -l 1` when PIDs are present."""
-    if pids is None:
-        pids = []
-        out = _run_cmd_out(["ps", "-eo", "pid=,command="])
-        for line in out.splitlines():
-            low = line.lower()
-            if ("omlx-server" in low or "omlx serve" in low or "splash" in low) and "afmbs" not in low and "bench-tc" not in low:
-                p = line.strip().split(None, 1)[0]
-                if p.isdigit():
-                    pids.append(int(p))
-    if not pids:
-        return 0.0
-    cmd = ["top", "-l", "1", "-stats", "pid,mem"]
-    for p in pids[:6]:
-        cmd.extend(["-pid", str(p)])
-    out = _run_cmd_out(cmd, timeout=8.0)
-    total_gb = 0.0
-    for line in out.splitlines():
-        parts = line.strip().split()
-        if len(parts) >= 2 and parts[0].isdigit() and int(parts[0]) in pids:
-            m = re.match(r"^(\d+(?:\.\d+)?)([KMGTP])", parts[1].upper())
-            if m:
-                val, unit = float(m.group(1)), m.group(2)
-                mult = {"K": 1 / (1024**2), "M": 1 / 1024, "G": 1.0, "T": 1024.0}[unit]
-                total_gb += val * mult
-    return round(total_gb, 2)
-
-
-class MemorySampler:
-    """10 Hz background sampler for inference server process tree + swap delta."""
-
-    def __init__(self, interval_s: float = 0.1) -> None:
-        self.interval_s = interval_s
-        self._stop = threading.Event()
-        self._thread: Optional[threading.Thread] = None
-        self.peak_rss_gb: float = 0.0
-        self.peak_footprint_gb: float = 0.0
-        self._swap_start_mb: float = 0.0
-        self.swap_delta_mb: float = 0.0
-
-    @staticmethod
-    def _swap_used_mb() -> float:
-        if psutil is not None:
-            try:
-                return psutil.swap_memory().used / (1024.0**2)
-            except Exception:
-                return 0.0
-        return 0.0
-
-    def _loop(self) -> None:
-        while not self._stop.is_set():
-            rss, _ = sample_inference_tree_memory_gb()
-            if rss > self.peak_rss_gb:
-                self.peak_rss_gb = rss
-            self._stop.wait(self.interval_s)
-
-    def __enter__(self) -> "MemorySampler":
-        self._swap_start_mb = self._swap_used_mb()
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
-        return self
-
-    def __exit__(self, *_: Any) -> None:
-        self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=1.0)
-        fp = sample_macos_footprint_gb()
-        self.peak_footprint_gb = max(self.peak_rss_gb, fp)
-        self.swap_delta_mb = round(max(0.0, self._swap_used_mb() - self._swap_start_mb), 2)
+def resolve_model_concurrency(model_id: str, cli_override: Optional[int] = None) -> int:
+    """Return recommended concurrency for model_id (local=1 for clean VRAM/TTFT; frontier=4..6)."""
+    if cli_override is not None and cli_override > 0:
+        return int(cli_override)
+    models = {m.get("id"): m for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict)}
+    m = models.get(model_id) or {}
+    backend = m.get("backend") or "omlx"
+    bc = _backend_cfg(backend)
+    return max(1, int(m.get("default_concurrency") or bc.get("default_concurrency") or 1))
 
 
 def http_json(
@@ -1836,19 +1761,35 @@ def strip_thinking(text: str) -> Tuple[str, str, bool]:
 
 
 class OpenAICompatClient:
-    """Streaming SSE + non-streaming OpenAI client with monotonic telemetry & thinking awareness."""
+    """Multi-provider client (OpenAI-compat, native Anthropic, native Gemini) with 429 retry, SSE telemetry & prompted-tool fallback."""
 
-    def __init__(self, base_url: str = DEFAULT_OMLX_BASE_URL, api_key: str = "") -> None:
+    def __init__(
+        self,
+        base_url: str = DEFAULT_OMLX_BASE_URL,
+        api_key: str = "",
+        protocol: str = "openai",
+        tool_mode: str = "native",
+    ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key if api_key else load_omlx_api_key()
+        self.protocol = (protocol or "openai").lower()
+        self.tool_mode = (tool_mode or "native").lower()
+        self.api_key = api_key if api_key else (load_omlx_api_key() if self.protocol == "openai" else "")
 
     def _headers(self) -> Dict[str, str]:
         h = {"Content-Type": "application/json"}
         if self.api_key:
-            h["Authorization"] = f"Bearer {self.api_key}"
+            if self.protocol == "anthropic":
+                h["x-api-key"] = self.api_key
+                h["anthropic-version"] = "2023-06-01"
+            elif self.protocol == "gemini":
+                h["x-goog-api-key"] = self.api_key
+            else:
+                h["Authorization"] = f"Bearer {self.api_key}"
         return h
 
     def list_models(self, timeout: float = 15.0) -> Tuple[int, Any]:
+        if self.protocol == "gemini":
+            return http_json(f"{self.base_url}/models", headers=self._headers(), timeout=timeout)
         return http_json(f"{self.base_url}/models", headers=self._headers(), timeout=timeout)
 
     def count_tokens(self, model: str, text: str) -> Tuple[int, str]:
@@ -1878,12 +1819,66 @@ class OpenAICompatClient:
         sample_memory: bool = True,
         powermetrics: bool = False,
     ) -> Tuple[Dict[str, Any], TelemetryRecord]:
-        # Enable SSE streaming everywhere (including tools & vision) to capture TTFT/prefill/decode;
-        # automatically reassemble streamed tool_calls deltas and fall back cleanly if needed.
+        use_prompted_tools = bool(tools) and self.tool_mode == "prompted"
+        eff_messages = inject_prompted_tools(messages, tools) if use_prompted_tools else messages
+        eff_tools = None if use_prompted_tools else tools
+
+        # Native Anthropic / Gemini wire adapters
+        if self.protocol in ("anthropic", "gemini"):
+            t0 = time.perf_counter()
+            err_msg: Optional[str] = None
+            raw_res: Dict[str, Any] = {"content": "", "reasoning": "", "tool_calls": [], "finish_reason": "unknown", "usage": {}}
+            ttft_v: Optional[float] = None
+            try:
+                if self.protocol == "anthropic":
+                    raw_res, ttft_v = call_anthropic_chat(
+                        self.base_url, self.api_key, model, eff_messages,
+                        tools=eff_tools, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+                    )
+                else:
+                    raw_res, ttft_v = call_gemini_chat(
+                        self.base_url, self.api_key, model, eff_messages,
+                        tools=eff_tools, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+                    )
+            except urllib.error.HTTPError as e:
+                err_msg = f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
+            except Exception as e:
+                err_msg = f"{type(e).__name__}: {e}"
+            wall_s = time.perf_counter() - t0
+            raw_c = str(raw_res.get("content") or "")
+            tcs = list(raw_res.get("tool_calls") or [])
+            if use_prompted_tools and not tcs:
+                raw_c, tcs = parse_prompted_tool_calls(raw_c)
+            clean_c, inline_th, unclosed = strip_thinking(raw_c)
+            full_th = (str(raw_res.get("reasoning") or "") + ("\n" + inline_th if inline_th else "")).strip()
+            u = raw_res.get("usage") or {}
+            pt = int(u.get("prompt_tokens") or 0)
+            ct = int(u.get("completion_tokens") or 0)
+            cached = int(u.get("cached_tokens") or 0)
+            fin = str(raw_res.get("finish_reason") or "stop")
+            cost = estimate_cost_usd(model, pt, ct, MODELS_CONFIG, cached_tokens=cached)
+            dec_tps = round(ct / wall_s, 1) if (ct > 0 and wall_s > 1e-3) else None
+            tel = TelemetryRecord(
+                wall_s=round(wall_s, 4),
+                ttft_s=round(ttft_v, 4) if ttft_v is not None else None,
+                prompt_tokens=pt, completion_tokens=ct,
+                thinking_chars=len(full_th), answer_chars=len(clean_c),
+                prefill_tps=round(pt / ttft_v, 1) if (ttft_v and ttft_v > 1e-4 and pt > 0) else None,
+                decode_tps=dec_tps, finish_reason=fin,
+                truncated_thinking=(fin == "length" and (len(clean_c) == 0 or unclosed) and len(tcs) == 0),
+                tool_calls=len(tcs), cached_tokens=cached,
+                prefix_cache_hit_rate=(round(cached / pt, 4) if pt > 0 else None),
+                estimated_cost_usd=cost,
+            )
+            return {
+                "content": clean_c, "raw_content": raw_c, "reasoning": full_th,
+                "tool_calls": tcs, "finish_reason": fin, "error": err_msg,
+            }, tel
+
         eff_stream = stream
         payload: Dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": eff_messages,
             "max_tokens": max_tokens,
             "temperature": temperature,
             "presence_penalty": 0.0,
@@ -1891,8 +1886,8 @@ class OpenAICompatClient:
         }
         if eff_stream:
             payload["stream_options"] = {"include_usage": True}
-        if tools is not None:
-            payload["tools"] = tools
+        if eff_tools is not None:
+            payload["tools"] = eff_tools
             if tool_choice is not None:
                 payload["tool_choice"] = tool_choice
         if response_format is not None:
@@ -1938,7 +1933,7 @@ class OpenAICompatClient:
         if sampler:
             sampler.__enter__()
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urlopen_with_retry(req, timeout=timeout) as resp:
                 if not eff_stream:
                     raw = resp.read().decode("utf-8", errors="replace")
                     t_last_ns = time.perf_counter_ns()
@@ -2043,6 +2038,8 @@ class OpenAICompatClient:
                 decode_tps = round(completion_tokens / wall_s, 1)
 
         raw_content = "".join(content_parts)
+        if use_prompted_tools and not tool_calls:
+            raw_content, tool_calls = parse_prompted_tool_calls(raw_content)
         raw_reasoning = "".join(reasoning_parts)
         clean_content, inline_think, unclosed = strip_thinking(raw_content)
         full_reasoning = (raw_reasoning + "\n" + inline_think).strip() if inline_think else raw_reasoning.strip()
@@ -2051,6 +2048,7 @@ class OpenAICompatClient:
         tot_chars = max(len(full_reasoning) + len(clean_content), 1)
         think_tok_est = int(round(completion_tokens * (len(full_reasoning) / tot_chars))) if completion_tokens else max(0, len(full_reasoning) // 4)
         ans_tok_est = max(0, completion_tokens - think_tok_est) if completion_tokens else max(0, len(clean_content) // 4)
+        est_cost = estimate_cost_usd(model, prompt_tokens, completion_tokens, MODELS_CONFIG, cached_tokens=cached_tokens)
 
         response = {
             "content": clean_content,
@@ -2081,6 +2079,7 @@ class OpenAICompatClient:
             energy_joules=energy_j,
             cached_tokens=cached_tokens,
             prefix_cache_hit_rate=(round(cached_tokens / prompt_tokens, 4) if prompt_tokens > 0 else None),
+            estimated_cost_usd=est_cost,
         )
         return response, tel
 
@@ -2213,6 +2212,26 @@ def probe_model_capabilities(client: OpenAICompatClient, model: str, backend_nam
             )
             multi_img_ok = r_mi["error"] is None and bool(re.search(r"BLUE\W+RED", r_mi["content"], re.IGNORECASE))
 
+    diagnostics: Dict[str, str] = {}
+    if r_str["error"]:
+        diagnostics["streaming"] = f"error: {r_str['error'][:120]}"
+    if not tools_ok:
+        if r_tl["error"]:
+            diagnostics["tools"] = f"API error: {r_tl['error'][:120]}"
+        elif r_tl["finish_reason"] == "length":
+            diagnostics["tools"] = "truncated thinking before tool_call (try higher max_tokens or --tool-mode prompted)"
+        else:
+            diagnostics["tools"] = f"returned 0 tool_calls (content={r_tl['content'][:80]!r}); consider --tool-mode prompted"
+    if not js_ok:
+        diagnostics["json_schema"] = f"rejected response_format: {str(r_js.get('error'))[:120]}"
+    if not vis_ok:
+        if r_red["error"]:
+            diagnostics["vision"] = f"RED image error: {r_red['error'][:120]}"
+        else:
+            diagnostics["vision"] = f"failed 2-color RED/BLUE discrimination (red_reply={r_red['content'][:40]!r})"
+    elif not multi_img_ok:
+        diagnostics["multi_image"] = "passed single-image vision but failed 2-image ordering (BLUE-RED)"
+
     return CapabilityProfile(
         model=model,
         backend=backend_name,
@@ -2225,6 +2244,8 @@ def probe_model_capabilities(client: OpenAICompatClient, model: str, backend_nam
         multi_image=multi_img_ok,
         audio=False,
         host_tools=host_tools,
+        tool_mode=client.tool_mode,
+        diagnostics=diagnostics,
     )
 
 
@@ -2333,176 +2354,12 @@ class MockOpenAIServer:
             self._server.server_close()
 
 
-# =============================================================================
-# M2.2 DUAL-MODE SANDBOX EXECUTOR (DOCKER + NATIVE MACOS ARM64 ISOLATED)
-# =============================================================================
-
-
-@dataclasses.dataclass
-class SandboxResult:
-    returncode: int
-    stdout: str
-    stderr: str
-    timed_out: bool
-    oom_killed: bool
-    network_blocked_triggered: bool
-    isolation_mode: str
-    wall_s: float
-
-
-_NET_BLOCK_SITECUSTOMIZE = textwrap.dedent(
-    """
-    import socket, urllib.request, http.client
-    def _afmbs_blocked(*args, **kwargs):
-        raise PermissionError("bench-tc sandbox: outbound network is strictly blocked")
-    socket.socket = _afmbs_blocked
-    socket.create_connection = _afmbs_blocked
-    urllib.request.urlopen = _afmbs_blocked
-    http.client.HTTPConnection = _afmbs_blocked
-    http.client.HTTPSConnection = _afmbs_blocked
-    """
-)
-
-
-class SandboxExecutor:
-    """Sandboxed Python & shell runner: blocks network, kills infinite loops & memory bombs."""
-
-    DEFAULT_ALLOWLIST = {"python3", "python", "pytest", "ls", "cat", "grep", "wc", "head", "tail", "git", "clang", "cc", "node"}
-
-    def __init__(self, prefer_docker: bool = False) -> None:
-        self.prefer_docker = prefer_docker
-        self.docker_available = probe_host_tools()["docker_daemon"] if prefer_docker else False
-
-    def run_python(
-        self,
-        files: Dict[str, str],
-        entrypoint: str = "run_tests.py",
-        timeout_s: float = 8.0,
-        max_mem_mb: int = 256,
-        cpu_s: int = 8,
-    ) -> SandboxResult:
-        t0 = time.perf_counter()
-        with tempfile.TemporaryDirectory(prefix="afmbs_sb_") as td:
-            root = pathlib.Path(td)
-            for rel, content in files.items():
-                p = root / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(content, encoding="utf-8")
-            guard_dir = root / "_afmbs_guard"
-            guard_dir.mkdir(exist_ok=True)
-            (guard_dir / "sitecustomize.py").write_text(_NET_BLOCK_SITECUSTOMIZE, encoding="utf-8")
-
-            env = {
-                "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
-                "PYTHONPATH": f"{guard_dir}:{root}",
-                "PYTHONDONTWRITEBYTECODE": "1",
-                "HOME": str(root),
-                "TMPDIR": str(root),
-            }
-
-            def _preexec() -> None:
-                os.setsid()
-                try:
-                    resource.setrlimit(resource.RLIMIT_CPU, (cpu_s, cpu_s))
-                    resource.setrlimit(resource.RLIMIT_FSIZE, (32 * 1024 * 1024, 32 * 1024 * 1024))
-                    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
-                except Exception:
-                    pass
-
-            proc = subprocess.Popen(
-                [sys.executable, str(root / entrypoint)],
-                cwd=str(root),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                preexec_fn=_preexec,
-            )
-
-            oom_killed = False
-            timed_out = False
-            deadline = time.perf_counter() + timeout_s
-
-            while proc.poll() is None:
-                now = time.perf_counter()
-                if now > deadline:
-                    timed_out = True
-                    try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except Exception:
-                        proc.kill()
-                    break
-                # Active 50 ms RSS memory watchdog (macOS arm64 reliable enforcement)
-                rss_mb = self._proc_tree_rss_mb(proc.pid)
-                if rss_mb > max_mem_mb:
-                    oom_killed = True
-                    try:
-                        os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                    except Exception:
-                        proc.kill()
-                    break
-                time.sleep(0.05)
-
-            stdout, stderr = proc.communicate(timeout=5)
-            wall_s = round(time.perf_counter() - t0, 3)
-            net_blocked = "bench-tc sandbox: outbound network is strictly blocked" in (stderr + stdout)
-            return SandboxResult(
-                returncode=proc.returncode if proc.returncode is not None else -9,
-                stdout=stdout,
-                stderr=stderr,
-                timed_out=timed_out,
-                oom_killed=oom_killed,
-                network_blocked_triggered=net_blocked,
-                isolation_mode="local_isolated_arm64",
-                wall_s=wall_s,
-            )
-
-    def run_shell_allowlisted(
-        self,
-        argv: List[str],
-        cwd: pathlib.Path,
-        allowlist: Optional[set] = None,
-        timeout_s: float = 10.0,
-    ) -> SandboxResult:
-        allowed = allowlist or self.DEFAULT_ALLOWLIST
-        if not argv or pathlib.Path(argv[0]).name not in allowed:
-            return SandboxResult(
-                returncode=126,
-                stdout="",
-                stderr=f"bench-tc sandbox: command '{argv[0] if argv else ''}' not in allowlist",
-                timed_out=False,
-                oom_killed=False,
-                network_blocked_triggered=False,
-                isolation_mode="local_isolated_arm64",
-                wall_s=0.0,
-            )
-        t0 = time.perf_counter()
-        try:
-            proc = subprocess.run(argv, cwd=str(cwd), capture_output=True, text=True, timeout=timeout_s)
-            return SandboxResult(proc.returncode, proc.stdout, proc.stderr, False, False, False, "local_isolated_arm64", round(time.perf_counter() - t0, 3))
-        except subprocess.TimeoutExpired as e:
-            return SandboxResult(-9, e.stdout or "", e.stderr or "", True, False, False, "local_isolated_arm64", round(time.perf_counter() - t0, 3))
-
-    @staticmethod
-    def _proc_tree_rss_mb(pid: int) -> float:
-        if psutil is not None:
-            try:
-                p = psutil.Process(pid)
-                total = p.memory_info().rss
-                for c in p.children(recursive=True):
-                    try:
-                        total += c.memory_info().rss
-                    except Exception:
-                        pass
-                return total / (1024.0**2)
-            except Exception:
-                return 0.0
-        out = _run_cmd_out(["ps", "-o", "rss=", "-p", str(pid)], timeout=1.0)
-        return (int(out) / 1024.0) if out.isdigit() else 0.0
+# M2.2 SandboxExecutor & SandboxResult are imported from bench_tc.core.sandbox
+# (macOS Seatbelt kernel isolation + Docker --network=none + Python guard).
 
 
 # =============================================================================
-# M2.1 ALL 14 DETERMINISTIC GRADERS (ZERO STUBS)
+# M2.1 ALL 18 DETERMINISTIC GRADERS (ZERO STUBS)
 # =============================================================================
 
 
@@ -3219,23 +3076,28 @@ def run_wave1_selftests(source_md: Optional[pathlib.Path], out_dir: pathlib.Path
         t1 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
         t2 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=42)
         t3 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello", seed=43)
-        assert t1.task_hash() == t2.task_hash() and t1.task_hash() != t3.task_hash()
+        t4 = TaskSpec(id="x", pillar="p01", title="t", prompt="hello world", seed=43)
+        assert t1.task_hash() == t2.task_hash() == t3.task_hash(), "seed alone must not alter content hash"
+        assert t1.task_hash() != t4.task_hash(), "changed prompt must alter content hash"
 
     run_test("M0: 16-Pillar 267-Task Blueprint & Deterministic Hashing", t_inventory)
 
-    # 2. Coverage parser (873/873)
+    # 2. Coverage & taxonomy parser
     if source_md and source_md.exists():
         def t_coverage() -> None:
             cov = generate_coverage_artifacts(source_md, out_dir)
-            assert cov["total_entries"] == 873
             assert cov["unmapped_count"] == 0
-            assert sum(cov["status_counts"].values()) == 873
+            assert sum(cov["status_counts"].values()) == cov["total_entries"]
             gr_rows = [e for e in cov["entries"] if e["id"].startswith("GR-")]
             assert len(gr_rows) == 8 and all(e["status"] == "PROXIED" for e in gr_rows)
+            if source_md.suffix.lower() in (".yaml", ".yml"):
+                assert cov["total_tasks_covered"] == len(STANDARD_TASK_INVENTORY)
+            else:
+                assert cov["total_entries"] == 873
             assert (out_dir / "COVERAGE.md").exists() and (out_dir / "coverage.json").exists()
-        run_test("M0: benchmarks_source.md 873/873 Parser & Coverage Matrix", t_coverage)
+        run_test(f"M0: {source_md.name} Coverage & Taxonomy Matrix", t_coverage)
     else:
-        print("  [SKIP] M0: benchmarks_source.md not found next to script (pass --source to test)")
+        print("  [SKIP] M0: coverage source not found (pass --source to test)")
 
     # 3. Mock SSE Client + Thinking Stripper + Truncated Thinking
     def t_client() -> None:
@@ -3363,11 +3225,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     p = argparse.ArgumentParser(description=f"bench-tc v{AFMBS_VERSION} Core")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    p_cov = sub.add_parser("coverage", help="Parse benchmarks_source.md (873/873) -> COVERAGE.md & coverage.json")
-    p_cov.add_argument("--source", type=pathlib.Path, default=pathlib.Path("benchmarks_source.md"))
+    p_cov = sub.add_parser("coverage", help="Generate COVERAGE.md, COVERAGE_AUDIT.md & coverage.json from MIT taxonomy.yaml (or external .md)")
+    p_cov.add_argument("--source", type=pathlib.Path, default=CONFIG_DIR / "taxonomy.yaml")
     p_cov.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("."))
 
-    sub.add_parser("list", help="List 16-pillar 160-task standard inventory")
+    sub.add_parser("list", help="List 16-pillar 267-task standard inventory")
 
     p_prb = sub.add_parser("probe", help="Detect host hardware/tools and optionally probe a live model")
     p_prb.add_argument("--host-only", action="store_true")
@@ -3375,18 +3237,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_prb.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
 
     p_st = sub.add_parser("selftest", help="Run full Wave 1 M0+M1+M2 verification suite")
-    p_st.add_argument("--source", type=pathlib.Path, default=pathlib.Path("benchmarks_source.md"))
+    p_st.add_argument("--source", type=pathlib.Path, default=CONFIG_DIR / "taxonomy.yaml")
     p_st.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path("."))
 
-    p_run = sub.add_parser("run", help="Dry-run config & 9-model sequential roster check")
+    p_run = sub.add_parser("run", help="Dry-run config & sequential roster check")
     p_run.add_argument("--dry-run", action="store_true", default=True)
-    p_run.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
+    p_run.add_argument("--profile", choices=["quick", "ceiling", "standard", "full"], default="standard")
 
     args = p.parse_args(argv)
 
     if args.cmd == "coverage":
         cov = generate_coverage_artifacts(args.source, args.out_dir)
-        print(f"Coverage generated: {cov['total_entries']}/873 entries, {cov['total_families']} families, 0 unmapped.")
+        cov_t = cov.get("total_tasks_covered", len(STANDARD_TASK_INVENTORY))
+        print(f"Coverage generated ({args.source.name}): {cov['total_entries']} entries, {cov_t}/{len(STANDARD_TASK_INVENTORY)} tasks covered, 0 unmapped.")
         print("Status counts:", cov["status_counts"])
         return 0
 

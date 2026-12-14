@@ -20,8 +20,8 @@ import pathlib
 import random
 from typing import Any, Dict, List, Optional, Tuple
 
-import tcbs_wave1 as w1
-from tcbs_wave1 import PILLAR_REGISTRY, TaskSpec
+from bench_tc.core import engine as w1
+from bench_tc.core.engine import PILLAR_REGISTRY, TaskSpec
 
 try:
     from PIL import Image, ImageDraw, ImageFont  # type: ignore
@@ -101,7 +101,7 @@ def _make_dual_axis_chart_uri(vals_l: List[int], vals_r: List[int]) -> str:
         plt.close(fig)
         return "data:image/png;base64," + base64.b64encode(bio.getvalue()).decode("ascii")
     # Pure fallback if matplotlib unavailable
-    import tcbs_wave6 as w6
+    from bench_tc import runner as w6
     c = w6.MiniCanvas(480, 260, bg=(255, 255, 255))
     c.draw_text(20, 20, f"E1..E4 TPS={vals_l} LAT={vals_r}", (0, 0, 0), scale=2)
     return c.to_data_uri()
@@ -127,7 +127,7 @@ def build_p15_v3_extras(seed: int = 42) -> List[TaskSpec]:
         img1 = img1.rotate(angle, resample=Image.BICUBIC, expand=False, fillcolor=(249, 248, 244))
         uri1 = _pil_to_data_uri(img1)
     else:
-        import tcbs_wave6 as w6
+        from bench_tc import runner as w6
         c = w6.MiniCanvas(640, 140); c.draw_text(20, 40, ocr_ref); uri1 = c.to_data_uri()
 
     tasks.append(TaskSpec(
@@ -182,7 +182,7 @@ def build_p15_v3_extras(seed: int = 42) -> List[TaskSpec]:
         dr.text((24, 250), f"* Footnote: Subtract {fn_adj} kEUR from North Q2 due to Q2 credit reversal.", fill=(185, 28, 28), font=f_fn)
         uri3 = _pil_to_data_uri(img3)
     else:
-        import tcbs_wave6 as w6
+        from bench_tc import runner as w6
         c = w6.MiniCanvas(500, 240); c.draw_text(10, 20, f"North Q2={n_q2}-{fn_adj} South Q1={s_q1}"); uri3 = c.to_data_uri()
 
     tasks.append(TaskSpec(
@@ -233,7 +233,7 @@ def build_p15_v3_extras(seed: int = 42) -> List[TaskSpec]:
             dr.text((bx1 + 36, ry1 + 28), lbl, fill=(255, 255, 255), font=f_ui)
         uri4 = _pil_to_data_uri(img4)
     else:
-        import tcbs_wave6 as w6
+        from bench_tc import runner as w6
         c = w6.MiniCanvas(640, 360); uri4 = c.to_data_uri()
 
     tasks.append(TaskSpec(
@@ -276,7 +276,7 @@ def build_p15_v3_extras(seed: int = 42) -> List[TaskSpec]:
                 dr.text((x0 + 24, y0 + 74), grid_dirs[r][c], fill=(37, 99, 235) if grid_dirs[r][c] != "STOP" else (185, 28, 28), font=f_dir)
         uri5 = _pil_to_data_uri(img5)
     else:
-        import tcbs_wave6 as w6
+        from bench_tc import runner as w6
         c = w6.MiniCanvas(320, 320); uri5 = c.to_data_uri()
 
     tasks.append(TaskSpec(
@@ -319,7 +319,7 @@ def build_p15_v3_extras(seed: int = 42) -> List[TaskSpec]:
                 dr.text((cx - 14, 110), f"R{r_idx+1}", fill=(15, 23, 42), font=f_t)
             frame_uris.append(_pil_to_data_uri(imf))
         else:
-            import tcbs_wave6 as w6
+            from bench_tc import runner as w6
             cf = w6.MiniCanvas(320, 100); frame_uris.append(cf.to_data_uri())
 
     tasks.append(TaskSpec(
@@ -357,7 +357,7 @@ def register_v3_tier_c() -> None:
 
 if __name__ == "__main__":
     import sys
-    import tcbs_wave3 as w3
-    import tcbs_wave6 as w6  # noqa: F401 - registers base p15
+    from bench_tc.pillars import tier_a_coding as w3
+    from bench_tc import runner as w6  # noqa: F401 - registers base p15
     register_v3_tier_c()
     sys.exit(w3.verify_pillars(["p15"], seed=42, label="v3 Tier C P15 (18 Tasks)"))

@@ -1,57 +1,14 @@
-# Attribution & Third-Party Content
+# Attribution & Open-Source Provenance
 
-## Original work (this repository)
+## 100% Original MIT Work
 
-All code in this repository — the coverage parser, streaming client, capability
-probe, telemetry samplers, VRAM-offload manager, the 18 deterministic graders,
-the macOS sandbox executor, the agent harness, the MCP bridge, the simulated
-environments, the scoring/index/reporting layer, the CLI, the interactive TUI,
-and the test suite — is original work written for **bench-tc** (v3.0.0).
+All code, configurations, taxonomy definitions, and benchmark tasks in this repository are **100% original work** written for **bench-tc** (`v4.0.0`) and released under the [MIT License](LICENSE):
 
-All 267 benchmark tasks are **original and contamination-resistant**: they are
-hand-authored or procedurally generated from a seed, never copied from public
-benchmark items, per the project's prime directives. Every task ships a 100%
-passing oracle and at least one failing negative control.
+- **Core harness (`src/bench_tc/`):** multi-provider streaming client (OpenAI-compatible, native Anthropic Messages, native Google Gemini), 429 exponential-backoff retry, live local model discovery, macOS Seatbelt + Docker sandbox, cross-platform macOS Apple Silicon + Linux/CUDA hardware & VRAM telemetry, 18 deterministic graders, ReAct agent harness, stdio JSON-RPC MCP bridge, paired McNemar significance + item discrimination stats, Pareto SVG reports, failure inspector (`bench-tc inspect`), CLI, and interactive TUI.
+- **267 Original Contamination-Resistant Tasks:** hand-authored or procedurally parameterized from a seed — never copied from public benchmark datasets. Every task ships a 100% passing oracle and at least one failing negative control verified continuously in CI across multiple seeds.
+- **Capability Taxonomy (`config/taxonomy.yaml`):** original MIT capability taxonomy mapping all 16 pillars, 11 domains, and 8 Greek technical families (`GR-001`..`GR-008`) to `bench-tc` task IDs. Users who wish to audit against an external markdown benchmark directory can optionally pass `bench-tc coverage --source /path/to/external_catalog.md`.
 
-The 8 Greek supplement families (`GR-001`..`GR-008`) are bench-tc-original test
-families (Greek document extraction, code review, grounded QA with abstention,
-EN→EL translation, Greek reasoning MC, long-document grounding, Greek strict
-instruction following, Greek tool-calling/schema).
+## No Vendored Upstream Code & Zero Hardcoded Secrets
 
-## Third-party content: `benchmarks_source.md`
-
-`benchmarks_source.md` is **not** original work. It is a snapshot mirror of the
-public BenchLM benchmark directory (https://benchlm.ai/benchmarks), saved on
-2026-12-11, used here as the *normative coverage reference* that bench-tc maps its
-tasks against. It contains 865 BenchLM rows plus the 8 bench-tc-original Greek
-supplement rows that replaced the source's Korean section.
-
-BenchLM content is the property of its respective publishers/compilers. Before
-publishing this repository publicly, resolve the status of `benchmarks_source.md`
-by one of:
-
-1. **Exclude it** from the public repo and ship a pointer/instructions to
-   regenerate a local catalogue snapshot (recommended default), or
-2. **Include it with attribution** after confirming BenchLM's terms of use allow
-   redistribution, or
-3. **Replace the BenchLM rows** with a bench-tc-original capability taxonomy and
-   keep only the Greek supplement.
-
-The coverage artifacts (`COVERAGE.md`, `coverage.json`, `TASK_INVENTORY.md`,
-`task_inventory.json`) are generated from `benchmarks_source.md` and are
-gitignored; regenerate them with `bench-tc coverage`.
-
-## No vendored upstream benchmark code
-
-Unlike some local evaluation suites, bench-tc does **not** vendor upstream benchmark
-implementations (EvalPlus, IFEval, BFCL, etc.). The graders are independent,
-deterministic implementations written for this project, so there are no upstream
-license obligations beyond the catalogue note above.
-
-## Local configuration / secrets
-
-The harness reads the local oMLX API key in-memory from `~/.omlx/settings.json`
-at runtime. No API key, token, or password is hardcoded or stored in this
-repository. Host-specific default paths (output directories, the sandbox `PATH`)
-are configurable via CLI flags and should be parameterized further before a
-public release.
+- `bench-tc` does **not** vendor third-party benchmark implementations or copyrighted datasets.
+- Remote frontier API keys are read strictly from environment variables declared via `api_key_env` in `config/models.yaml` (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`, `FRONTIER_API_KEY`). Local oMLX auth is read in-memory from `OMLX_API_KEY` or `~/.omlx/settings.json`. No key, token, or personal path is ever stored in this repository.

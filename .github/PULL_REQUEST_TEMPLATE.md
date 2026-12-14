@@ -4,9 +4,9 @@
 
 ## Verification Checklist
 
-- [ ] `uv run python tcbs_cli.py verify --seed 42` passes (100% oracles, 0% negative controls)
-- [ ] `uv run pytest -v tests/test_tcbs.py` passes
-- [ ] `uv run python tcbs_cli.py coverage` reports `0 unmapped` (if tasks or coverage changed)
-- [ ] Seed determinism verified (`seed=42` identical across runs, `seed=99` regenerates variants) for new procedural tasks
+- [ ] `uv run bench-tc verify --seed 42 && uv run bench-tc verify --seed 99` pass (100% oracles, 0% negative controls)
+- [ ] `uv run pytest -v tests/test_bench_tc.py` passes
+- [ ] `uv run bench-tc coverage` reports `0 unmapped` (if tasks or `config/taxonomy.yaml` changed)
+- [ ] True content-only seed determinism verified (`bench-tc regen --seed 99 --baseline-seed 42`) for new procedural tasks
 - [ ] No hardcoded API keys, secrets, or personal paths in the diff
 - [ ] Documentation (`README.md` / `GETTING_STARTED.md`) updated if CLI or config changed

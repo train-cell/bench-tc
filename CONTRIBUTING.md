@@ -16,7 +16,7 @@ Requires Python **3.11+** and [`uv`](https://docs.astral.sh/uv/) (or standard `v
 ```zsh
 git clone https://github.com/train-cell/bench-tc.git
 cd bench-tc
-uv sync --python 3.11 --extra full
+uv sync --python 3.11 --extra full --group dev
 ```
 
 ## Verification Before Opening a PR
@@ -24,21 +24,28 @@ uv sync --python 3.11 --extra full
 Run the full verification suite and make sure everything passes cleanly:
 
 ```zsh
-# 1. Regenerate & validate the 873-entry coverage matrix
-uv run python tcbs_cli.py coverage
+# 1. Regenerate & validate the MIT taxonomy coverage matrix
+uv run bench-tc coverage
 
-# 2. Verify all 267+ task oracles and negative controls
-uv run python tcbs_cli.py verify --seed 42
+# 2. Verify core graders, SSE streaming & sandbox security
+uv run bench-tc selftest
 
-# 3. Run the master pytest acceptance suite
-uv run pytest -v tests/test_tcbs.py
+# 3. Verify all 267+ task oracles and negative controls across seeds
+uv run bench-tc verify --seed 42
+uv run bench-tc verify --seed 99
+
+# 4. Verify true procedural seed variation
+uv run bench-tc regen --seed 99 --baseline-seed 42
+
+# 5. Run the master pytest acceptance suite
+uv run pytest -v tests/test_bench_tc.py
 ```
 
 ## How to Contribute
 
 1. **Report bugs or propose tasks:** Open an issue using the templates in [Issues](https://github.com/train-cell/bench-tc/issues) or start a conversation in [Discussions](https://github.com/train-cell/bench-tc/discussions).
 2. **Fork & branch:** Create a descriptive branch from `main` (e.g., `feat/p02-new-task` or `fix/sse-timeout`).
-3. **Keep changes focused:** Add regression tests in `tests/test_tcbs.py` for new graders, CLI commands, or parameterized tasks.
+3. **Keep changes focused:** Add regression tests in `tests/test_bench_tc.py` for new graders, CLI commands, or parameterized tasks.
 4. **Open a Pull Request:** Fill out the PR checklist and link any related issue or discussion.
 
 ### Adding a New Benchmark Task
@@ -47,4 +54,4 @@ When proposing or implementing a new task:
 - Specify its pillar (`P01`–`P16`) and tier (`Tier A` / `Tier B` / `Tier C`).
 - Include both a verified **oracle** and a **negative control**.
 - Parameterize problem generation by `seed` so the task stays contamination-resistant.
-- Update `benchmarks_source.md` / coverage mapping if it proxies a catalog benchmark, and verify `0 unmapped` via `bench-tc coverage`.
+- Update `config/taxonomy.yaml` (and sync `src/bench_tc/defaults/taxonomy.yaml`) and verify `0 unmapped` via `uv run bench-tc coverage`.

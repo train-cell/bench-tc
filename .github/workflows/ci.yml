@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
     branches: [main]
 
@@ -11,20 +11,35 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+    name: Verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
 
-      - name: Set up uv
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.11"
+          enable-cache: true
 
-      - name: Install dependencies
-        run: uv sync --python 3.11 --extra full
+      - name: Set up Python 3.11 & sync dependencies
+        run: uv sync --python 3.11 --extra full --group dev
 
-      - name: Verify all 267 task oracles & negative controls
-        run: uv run python tcbs_cli.py verify --seed 42
+      - name: Run coverage taxonomy audit
+        run: uv run bench-tc coverage
 
-      - name: Run master acceptance test suite
-        run: uv run pytest -v tests/test_tcbs.py
+      - name: Run Wave 1 core selftests (graders, SSE, sandbox)
+        run: uv run bench-tc selftest
+
+      - name: Verify all 267 tasks (seed 42 & seed 99)
+        run: |
+          uv run bench-tc verify --seed 42
+          uv run bench-tc verify --seed 99
+
+      - name: Run pytest acceptance suite
+        run: uv run pytest -v tests/test_bench_tc.py

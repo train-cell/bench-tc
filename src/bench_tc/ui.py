@@ -20,12 +20,12 @@ import re
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-ROOT = pathlib.Path(__file__).resolve().parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
-import tcbs_wave1 as w1  # noqa: E402
-import tcbs_wave6 as w6  # noqa: E402
+from bench_tc.core import engine as w1  # noqa: E402
+from bench_tc import runner as w6  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Color layer
@@ -97,7 +97,7 @@ def _hero(base_url: str, vault: Optional[pathlib.Path]) -> str:
         _c("96", "version") + "  " + bold(f"bench-tc v{w1.AFMBS_VERSION}"),
         _c("96", "backend") + "  " + base_url,
         _c("96", "vault") + "    " + (str(vault) if vault else dim("(unset — BENCH_TC_VAULT_DIR)")),
-        _c("96", "tasks") + "    " + str(len(w1.STANDARD_TASK_INVENTORY)) + " scored · 16 pillars · 873-entry coverage",
+        _c("96", "tasks") + "    " + str(len(w1.STANDARD_TASK_INVENTORY)) + " scored · 16 pillars · 18 deterministic graders",
     ]
     return _gradient_logo() + "\n" + _box([dim(TAGLINE), *meta], SEA_PANEL)
 
@@ -118,7 +118,9 @@ HELP_TEXT = """\
 
   @G@graph@/G@      Per-model performance graph: colored index bars + HTML chart.
 
-  @G@models@/G@     List all configured models (local + frontier) with backend/endpoint.
+  @G@models@/G@     List configured models + auto-discover live local servers.
+
+  @G@inspect@/G@    Inspect failed tasks, thinking, tool traces & grader diffs.
 
   @G@docs@/G@       Browse every benchmark Markdown document (colored pager).
 
@@ -236,16 +238,33 @@ def _write_ui_result_md(run_dir: pathlib.Path, mr: Dict[str, Any], summ: Dict[st
 
 
 def _act_run(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]) -> None:
-    roster = w1.DEFAULT_MODELS_ORDERED
-    print(bold("\n  Models:"))
-    for i, m in enumerate(roster, 1):
-        print(f"   {cyan(f'[{i}]')} {m}")
-    ch = _prompt("model # (q): ")
+    live = w1.discover_live_models(
+        extra_endpoints=[("server", base_url, w1.load_omlx_api_key())] if base_url else None,
+        omlx_api_key=w1.load_omlx_api_key(),
+    )
+    roster: List[Tuple[str, str]] = []
+    seen = set()
+    for it in live:
+        if it["id"] not in seen:
+            seen.add(it["id"])
+            roster.append((it["id"], f"live:{it['backend']}"))
+    for m in w1.DEFAULT_MODELS_ORDERED:
+        if m not in seen:
+            seen.add(m)
+            roster.append((m, "config"))
+    print(bold("\n  Models (live discovered + configured):"))
+    for i, (m, tag) in enumerate(roster, 1):
+        badge = green(f"[{tag}]") if tag.startswith("live") else dim(f"[{tag}]")
+        print(f"   {cyan(f'[{i}]')} {m}  {badge}")
+    ch = _prompt("model # or model id (q): ")
     if ch.lower() in ("q", ""):
         return
-    model = roster[int(ch) - 1] if ch.isdigit() and 1 <= int(ch) <= len(roster) else roster[0]
-    prof = _prompt("profile [quick/standard/full] (standard): ") or "standard"
-    if prof not in ("quick", "standard", "full"):
+    if ch.isdigit() and 1 <= int(ch) <= len(roster):
+        model = roster[int(ch) - 1][0]
+    else:
+        model = ch
+    prof = _prompt("profile [quick/ceiling/standard/full] (standard): ") or "standard"
+    if prof not in ("quick", "ceiling", "standard", "full"):
         prof = "standard"
     samp = _prompt("samples (1): ") or "1"
     samples = max(1, int(samp)) if samp.isdigit() else 1
@@ -273,7 +292,7 @@ def _act_run(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.P
 
 
 def _act_judge(base_url: str, out_dir: pathlib.Path) -> None:
-    import tcbs_cli
+    from bench_tc import cli as tcbs_cli
     jm = _prompt("judge model (DaisyRose-27B-MLX-6bit): ") or "DaisyRose-27B-MLX-6bit"
     out = out_dir / "judge_pref"
     print(yellow("\n  ▶ judge suite…\n"))
@@ -284,7 +303,7 @@ def _act_judge(base_url: str, out_dir: pathlib.Path) -> None:
 
 
 def _act_calibrate(base_url: str, out_dir: pathlib.Path) -> None:
-    import tcbs_cli
+    from bench_tc import cli as tcbs_cli
     roster = w1.DEFAULT_MODELS_ORDERED
     print(bold("\n  Models:"))
     for i, m in enumerate(roster, 1):
@@ -299,7 +318,7 @@ def _act_calibrate(base_url: str, out_dir: pathlib.Path) -> None:
 
 
 def _act_trend(out_dir: pathlib.Path) -> None:
-    import tcbs_cli
+    from bench_tc import cli as tcbs_cli
     with Spinner("scanning run history…"):
         tcbs_cli.cmd_trend(out_dir, None)
     t = out_dir / "trends.md"
@@ -390,11 +409,16 @@ def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]
         elif low.startswith("trend"):
             _act_trend(out_dir)
         elif low.startswith("graph"):
-            import tcbs_cli
+            from bench_tc import cli as tcbs_cli
             tcbs_cli.cmd_graph(out_dir, None)
         elif low.startswith("model"):
-            import tcbs_cli
-            tcbs_cli.cmd_models()
+            from bench_tc import cli as tcbs_cli
+            tcbs_cli.cmd_models(discover=True, base_url=base_url)
+        elif low.startswith("inspect"):
+            from bench_tc.inspector import cmd_inspect
+            parts = cmd.split()
+            tid = parts[1] if len(parts) > 1 else None
+            cmd_inspect(out_dir, out_dir, task_id=tid)
         elif low.startswith("doc"):
             _act_docs()
         elif low.startswith("vault save"):

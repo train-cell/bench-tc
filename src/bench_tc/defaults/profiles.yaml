@@ -1,0 +1,39 @@
+# bench-tc v4 — Run Profiles
+profiles:
+  quick:
+    description: "Fast 16-pillar smoke & regression run (~57 tasks across all 3 tiers)"
+    seeds_offset: [0]
+    tier_a_per_pillar: 4
+    tier_b_per_pillar: 3
+    tier_c_per_pillar: 4
+    target_tasks: 57
+  ceiling:
+    description: "Non-saturated frontier differentiation slice (only hard + ceiling difficulty tasks)"
+    seeds_offset: [0]
+    difficulty_filter: ["hard", "ceiling"]
+    target_tasks: 130
+  standard:
+    description: "Default full 16-pillar frontier evaluation (267 tasks: 162 Tier A, 87 Tier B, 18 Tier C)"
+    seeds_offset: [0]
+    target_tasks: 267
+    pillar_counts:
+      p01: 31
+      p02: 20   # includes 2 host-gated Lean 4 formalization tasks
+      p03: 22
+      p04: 16
+      p05: 18
+      p06: 16
+      p07: 27
+      p08: 12
+      p09: 16
+      p10: 14
+      p11: 12
+      p12: 13
+      p13: 13
+      p14: 12
+      p15: 18
+      p16: 7
+  full:
+    description: "Tight-CI 3-seed procedural expansion (standard x 3 seeds = 801 tasks)"
+    seeds_offset: [0, 100, 200]
+    target_tasks: 801

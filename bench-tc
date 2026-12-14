@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bench-tc — one-word launcher: `bench-tc` (or `bench-tc <subcommand>`).
 # Resolves the repo root from its own (possibly symlinked) location, so it is
-# portable and leaks no absolute home path. Prefers the repo venv, falls back to python3.
+# portable and leaks no absolute home path. Prefers the installed repo venv.
 set -euo pipefail
 src="${BASH_SOURCE[0]}"
 while [ -L "$src" ]; do
@@ -10,9 +10,16 @@ while [ -L "$src" ]; do
   [[ "$target" = /* ]] && src="$target" || src="$dir/$target"
 done
 ROOT="$(cd -P "$(dirname "$src")" && pwd)"
+if [ -x "$ROOT/.venv/bin/bench-tc" ]; then
+  if [ "$#" -eq 0 ]; then
+    exec "$ROOT/.venv/bin/bench-tc" ui
+  fi
+  exec "$ROOT/.venv/bin/bench-tc" "$@"
+fi
 PY="${BENCH_TC_PYTHON:-${AFMBS_PYTHON:-$ROOT/.venv/bin/python}}"
 [ -x "$PY" ] || PY="$(command -v python3.11 || command -v python3)"
+export PYTHONPATH="$ROOT/src${PYTHONPATH:+:$PYTHONPATH}"
 if [ "$#" -eq 0 ]; then
-  exec "$PY" "$ROOT/tcbs_cli.py" ui
+  exec "$PY" -m bench_tc.cli ui
 fi
-exec "$PY" "$ROOT/tcbs_cli.py" "$@"
+exec "$PY" -m bench_tc.cli "$@"

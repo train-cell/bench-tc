@@ -28,23 +28,25 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
-ROOT_DIR = pathlib.Path(__file__).resolve().parent
+ROOT_DIR = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT_DIR))
 
-import tcbs_wave1 as w1  # noqa: E402
-import tcbs_wave2 as w2  # noqa: E402
-import tcbs_wave3 as w3  # noqa: E402
-import tcbs_wave4 as w4  # noqa: E402
-import tcbs_wave5 as w5  # noqa: E402
-import tcbs_wave6 as w6  # noqa: E402
-import tcbs_ui as _ui  # noqa: E402  (color helpers for graph bars)
+from bench_tc.core import engine as w1  # noqa: E402
+from bench_tc.core.stats import item_discrimination_analysis  # noqa: E402
+from bench_tc.inspector import cmd_inspect  # noqa: E402
+from bench_tc.pillars import tier_a_reasoning as w2  # noqa: E402
+from bench_tc.pillars import tier_a_coding as w3  # noqa: E402
+from bench_tc.agents import envs_p09_p11 as w4  # noqa: E402
+from bench_tc.agents import envs_p12_p16 as w5  # noqa: E402
+from bench_tc import runner as w6  # noqa: E402
+from bench_tc import ui as _ui  # noqa: E402  (color helpers for graph bars)
 
 _c = _ui._c
 bold = _ui.bold
 dim = _ui.dim
 green = _ui.green
 yellow = _ui.yellow
-from tcbs_wave1 import (  # noqa: E402
+from bench_tc.core.engine import (  # noqa: E402
     DEFAULT_MODELS_ORDERED,
     DEFAULT_OMLX_BASE_URL,
     DEFAULT_SPLASH_BASE_URL,
@@ -411,10 +413,19 @@ def cmd_calibrate(
                      "n": len(d["rates"]), "flag": flag})
     too_easy = [r for r in rows if r["flag"] == "too_easy"]
     too_hard = [r for r in rows if r["flag"] == "too_hard"]
+    disc_map = item_discrimination_analysis(res_obj.get("models") or []) if len(res_obj.get("models") or []) >= 2 else {}
+    for r in rows:
+        dm = disc_map.get(r["task_id"])
+        if dm:
+            r["discrimination"] = dm["upper_minus_lower"]
+            r["point_biserial_r"] = dm["point_biserial_r"]
+            r["item_tag"] = dm["tag"]
+    disc_counts = collections.Counter(v["tag"] for v in disc_map.values()) if disc_map else {}
     payload = {
         "run_id": run_id, "model": model, "profile": profile, "samples": samples,
         "target_window": [low, high], "n_tasks": len(rows),
         "n_too_easy": len(too_easy), "n_too_hard": len(too_hard),
+        "multi_model_item_summary": dict(disc_counts),
         "tasks": rows,
     }
     (out_dir / "calibration.json").write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -424,14 +435,23 @@ def cmd_calibrate(
         "",
         f"> Model `{model}` · profile `{profile}` · samples {samples} · target window [{low:.0%}, {high:.0%}].",
         f"> {len(rows)} scored tasks · {len(too_easy)} too easy (> {high:.0%}) · {len(too_hard)} too hard (< {low:.0%}).",
-        "",
-        "| Task | Pillar | Pass rate | n | Flag |",
-        "| --- | --- | ---: | ---: | --- |",
     ]
+    if disc_counts:
+        md.append(f"> Cross-model item discrimination ({len(res_obj.get('models') or [])} models): "
+                  + ", ".join(f"{k}={v}" for k, v in sorted(disc_counts.items())))
+    md.extend([
+        "",
+        "| Task | Pillar | Pass rate | n | Flag | Discrim (U−L) | Point-Bis r | Item Tag |",
+        "| --- | --- | ---: | ---: | --- | ---: | ---: | --- |",
+    ])
     for r in rows:
-        md.append(f"| `{r['task_id']}` | {r['pillar']} | {r['pass_rate']:.0%} | {r['n']} | {r['flag']} |")
+        du = f"{r['discrimination']:+.2f}" if "discrimination" in r else "—"
+        pb = f"{r['point_biserial_r']:+.2f}" if r.get("point_biserial_r") is not None else "—"
+        it = r.get("item_tag", "—")
+        md.append(f"| `{r['task_id']}` | {r['pillar']} | {r['pass_rate']:.0%} | {r['n']} | {r['flag']} | {du} | {pb} | {it} |")
     (out_dir / "calibration.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    print(f"[CALIBRATE] {len(rows)} tasks · too_easy={len(too_easy)} too_hard={len(too_hard)}")
+    disc_str = (" · " + " ".join(f"{k}={v}" for k, v in sorted(disc_counts.items()))) if disc_counts else ""
+    print(f"[CALIBRATE] {len(rows)} tasks · too_easy={len(too_easy)} too_hard={len(too_hard)}{disc_str}")
     print(f"[CALIBRATE] wrote {out_dir / 'calibration.md'} and calibration.json")
     return 0
 
@@ -514,7 +534,7 @@ def cmd_graph(runs_dir: pathlib.Path, out: Optional[pathlib.Path]) -> int:
     Per-model performance graph: colored ASCII bars for the 5 indices (latest run per
     model) plus a per-pillar breakdown, and a self-contained HTML/SVG graph file.
     """
-    import tcbs_ui as _u
+    from bench_tc import ui as _u
     bold, dim, green, yellow, _c = _u.bold, _u.dim, _u.green, _u.yellow, _u._c
     latest: Dict[str, Dict[str, Any]] = {}
     for f in sorted(runs_dir.rglob("results.json"), key=lambda p: p.stat().st_mtime):
@@ -567,19 +587,35 @@ def cmd_graph(runs_dir: pathlib.Path, out: Optional[pathlib.Path]) -> int:
     return 0
 
 
-def cmd_models() -> int:
-    """List every configured model (local + frontier) with its backend and endpoint. API keys are never printed."""
-    import tcbs_ui as _u
+def cmd_models(discover: bool = False, base_url: Optional[str] = None) -> int:
+    """List every configured model (local + frontier) and optionally auto-discover live local server models."""
+    from bench_tc import ui as _u
     rows = w1.all_models_with_backends()
     w_m = max([len("MODEL")] + [len(mid) for mid, _ in rows]) + 2
     print(_u.bold("\n  CONFIGURED MODELS (local + frontier)\n"))
-    print(f"    {'MODEL':<{w_m}} {'BACKEND':<16} {'ENDPOINT':<34} {'KEY'}")
+    print(f"    {'MODEL':<{w_m}} {'BACKEND':<18} {'PROTO':<10} {'CONC':<5} {'ENDPOINT':<38} {'KEY'}")
     for mid, backend in rows:
         base, key, _ = w1.resolve_model_endpoint(mid)
+        proto = w1.resolve_model_protocol(mid)
+        conc = w1.resolve_model_concurrency(mid)
         key_env = (w1.MODELS_CONFIG.get("backends", {}).get(backend, {}) or {}).get("api_key_env", "")
         key_state = ("set" if key else "unset") if key_env else ("omlx-local" if backend == "omlx" else "none")
-        print(f"    {mid:<{w_m}} {backend:<16} {base:<34} {key_env + '=' + key_state if key_env else key_state}")
-    print(_u.dim(f"\n  {len(rows)} models. Frontier keys come from the environment named by api_key_env.\n"))
+        print(f"    {mid:<{w_m}} {backend:<18} {proto:<10} {conc:<5} {base:<38} {key_env + '=' + key_state if key_env else key_state}")
+    print(_u.dim(f"\n  {len(rows)} configured models. Frontier keys come from api_key_env; use `--discover` to probe live local servers.\n"))
+
+    if discover:
+        extra = [("custom", base_url, "")] if base_url else None
+        live = w1.discover_live_models(extra_endpoints=extra, omlx_api_key=w1.load_omlx_api_key())
+        if live:
+            wl = max([len("LIVE MODEL")] + [len(x["id"]) for x in live]) + 2
+            print(_u.bold("  DISCOVERED LIVE LOCAL MODELS\n"))
+            print(f"    {'LIVE MODEL':<{wl}} {'SERVER':<12} {'CTX':<10} {'ENDPOINT'}")
+            for it in live:
+                ctx_s = str(it["max_context"]) if it["max_context"] else "—"
+                print(f"    {_u.green(it['id']):<{wl + (len(_u.green('')) )}} {it['backend']:<12} {ctx_s:<10} {it['base_url']}")
+            print()
+        else:
+            print(_u.yellow("  No live local inference servers responded (probed oMLX :8000, Splash :8001, Ollama :11434, LM Studio :1234, vLLM :8002).\n"))
     return 0
 
 
@@ -589,12 +625,12 @@ def cmd_models() -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    p = argparse.ArgumentParser(prog="bench-tc", description=f"bench-tc v{w1.AFMBS_VERSION} Unified CLI (All 16 Pillars · 267 Tasks · 873 Coverage)")
+    p = argparse.ArgumentParser(prog="bench-tc", description=f"bench-tc v{w1.AFMBS_VERSION} Unified CLI (16 Pillars · 267 Tasks · 18 Graders · Multi-Provider + Telemetry)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # Delegated Wave 1 & Wave 6 subcommands
-    p_cov = sub.add_parser("coverage", help="Generate COVERAGE.md + coverage.json (873/873)")
-    p_cov.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
+    p_cov = sub.add_parser("coverage", help="Generate COVERAGE.md + COVERAGE_AUDIT.md + coverage.json from MIT taxonomy.yaml")
+    p_cov.add_argument("--source", type=pathlib.Path, default=w1.CONFIG_DIR / "taxonomy.yaml")
     p_cov.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR)
 
     sub.add_parser("list", help="List 16-pillar 267-task standard inventory")
@@ -604,12 +640,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_prb.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_prb.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
 
-    p_st = sub.add_parser("selftest", help="Run Wave 1 core selftests (coverage, SSE, graders, sandbox)")
-    p_st.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
+    p_st = sub.add_parser("selftest", help="Run core selftests (taxonomy, SSE, 18 graders, Seatbelt/Docker sandbox)")
+    p_st.add_argument("--source", type=pathlib.Path, default=w1.CONFIG_DIR / "taxonomy.yaml")
     p_st.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR)
 
-    p_va = sub.add_parser("verify", help="Verify ALL 267 tasks (oracles=100%%, negative controls=0%%) + 873 coverage")
-    p_va.add_argument("--source", type=pathlib.Path, default=ROOT_DIR / "benchmarks_source.md")
+    p_va = sub.add_parser("verify", help="Verify ALL 267 tasks (oracles=100%%, negative controls=0%%) + taxonomy audit")
+    p_va.add_argument("--source", type=pathlib.Path, default=w1.CONFIG_DIR / "taxonomy.yaml")
     p_va.add_argument("--seed", type=int, default=42)
 
     p_rg = sub.add_parser("regen", help="Regenerate procedural tasks with a new seed and verify hash divergence")
@@ -625,12 +661,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra.add_argument("--models", default="all")
     p_ra.add_argument("--pillars", default=",".join(w6.ALL_16_PILLARS))
     p_ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs")
-    p_ra.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
+    p_ra.add_argument("--profile", choices=["quick", "ceiling", "standard", "full"], default="standard")
     p_ra.add_argument("--samples", type=int, default=1)
     p_ra.add_argument("--seed", type=int, default=42)
     p_ra.add_argument("--temperature", type=float, default=0.2)
     p_ra.add_argument("--max-tokens", type=int, default=None)
-    p_ra.add_argument("--concurrency", type=int, default=1)
+    p_ra.add_argument("--concurrency", type=int, default=0, help="0 = auto per-backend (local=1, frontier=6)")
+    p_ra.add_argument("--tool-mode", choices=["native", "prompted"], default="native", help="Tool-calling protocol (prompted fallback for models without native tool templates)")
+    p_ra.add_argument("--pack", type=pathlib.Path, default=None, help="External private holdout pack .py file")
+    p_ra.add_argument("--pack-only", action="store_true", help="Run ONLY tasks from --pack")
     p_ra.add_argument("--dry-run", action="store_true")
     p_ra.add_argument("--powermetrics", action="store_true")
     p_ra.add_argument("--judge", default=None, help="Optional fixed local judge model for separate preference report")
@@ -681,7 +720,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_gr.add_argument("--runs-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
     p_gr.add_argument("--out", type=pathlib.Path, default=None)
 
-    sub.add_parser("models", help="List all configured models (local + frontier) with backend/endpoint")
+    p_md = sub.add_parser("models", help="List all configured models (local + frontier) & auto-discover live servers")
+    p_md.add_argument("--discover", action="store_true", help="Probe local oMLX/Splash/Ollama/LM Studio/vLLM servers for live models")
+    p_md.add_argument("--base-url", default=None, help="Optional extra OpenAI-compatible base URL to probe")
+
+    p_ins = sub.add_parser("inspect", help="Inspect failed tasks, traces, thinking & grader diffs from any run")
+    p_ins.add_argument("run_dir", nargs="?", type=pathlib.Path, default=None, help="Run directory or results.json (defaults to latest run)")
+    p_ins.add_argument("--model", default=None, help="Filter to model name (substring match)")
+    p_ins.add_argument("--task", default=None, help="Drill down into a specific task_id")
+    p_ins.add_argument("--all", dest="show_all", action="store_true", help="Include passed tasks, not just failures")
+    p_ins.add_argument("--limit", type=int, default=25)
 
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
@@ -704,11 +752,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "verify":
         return w6.verify_all(args.source if args.source.exists() else None, seed=args.seed)
     if args.cmd == "regen":
-        h1 = {t.id: t.task_hash() for pid in w3.TIER_A_PILLARS for t in w1.PILLAR_REGISTRY[pid](args.baseline_seed)}
-        h2 = {t.id: t.task_hash() for pid in w3.TIER_A_PILLARS for t in w1.PILLAR_REGISTRY[pid](args.seed)}
-        changed = [k for k in h1 if h1[k] != h2[k]]
+        h1 = {t.id: t.task_hash() for pid in (*w3.TIER_A_PILLARS, "p15") for t in w1.PILLAR_REGISTRY[pid](args.baseline_seed)}
+        h2 = {t.id: t.task_hash() for pid in (*w3.TIER_A_PILLARS, "p15") for t in w1.PILLAR_REGISTRY[pid](args.seed)}
+        changed_ac = [k for k in h1 if h1[k] != h2[k]]
+        b1 = {sp["id"]: (sp["env_factory"]().reset(args.baseline_seed), sp["oracle_steps"], sp["oracle_final"]) for pid, fn in w5.TIER_B_BUILDERS.items() for sp in fn(args.baseline_seed)}
+        b2 = {sp["id"]: (sp["env_factory"]().reset(args.seed), sp["oracle_steps"], sp["oracle_final"]) for pid, fn in w5.TIER_B_BUILDERS.items() for sp in fn(args.seed)}
+        changed_b = [k for k in b1 if b1[k] != b2[k]]
         rc = w6.verify_all(None, seed=args.seed)
-        print(f"[REGEN] seed={args.seed} vs baseline={args.baseline_seed}: {len(changed)}/{len(h1)} Tier-A tasks regenerated with fresh hashes.")
+        tot_chg = len(changed_ac) + len(changed_b)
+        tot_all = len(h1) + len(b1)
+        print(f"[REGEN] seed={args.seed} vs baseline={args.baseline_seed}: "
+              f"Tier A+C={len(changed_ac)}/{len(h1)} ({100*len(changed_ac)/max(len(h1),1):.1f}%), "
+              f"Tier B={len(changed_b)}/{len(b1)} ({100*len(changed_b)/max(len(b1),1):.1f}%), "
+              f"Total={tot_chg}/{tot_all} ({100*tot_chg/max(tot_all,1):.1f}%) true content variation.")
         return rc
     if args.cmd == "smoke":
         return w6.main(["smoke", "--model", args.model, "--base-url", args.base_url, "--out-dir", str(args.out_dir)])
@@ -743,6 +799,12 @@ def main(argv: Optional[List[str]] = None) -> int:
             cmd.append("--powermetrics")
         if args.resume:
             cmd.extend(["--resume", args.resume])
+        if args.tool_mode != "native":
+            cmd.extend(["--tool-mode", args.tool_mode])
+        if args.pack:
+            cmd.extend(["--pack", str(args.pack)])
+        if args.pack_only:
+            cmd.append("--pack-only")
         rc = w6.main(cmd)
         if rc == 0 and args.judge and not args.dry_run:
             models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
@@ -769,9 +831,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "graph":
         return cmd_graph(args.runs_dir, args.out)
     if args.cmd == "models":
-        return cmd_models()
+        return cmd_models(discover=args.discover, base_url=args.base_url)
+    if args.cmd == "inspect":
+        return cmd_inspect(
+            args.run_dir,
+            ROOT_DIR / "runs",
+            model=args.model,
+            task_id=args.task,
+            failures_only=not args.show_all,
+            limit=args.limit,
+        )
     if args.cmd == "ui":
-        import tcbs_ui
+        from bench_tc import ui as tcbs_ui
         vd = args.vault_dir
         if vd is None:
             vd = pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "AI-Lab" / "vault"))

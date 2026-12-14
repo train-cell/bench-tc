@@ -1,27 +1,30 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
 [project]
 name = "bench-tc"
-version = "3.0.0"
-description = "bench-tc — local, reproducible, contamination-resistant frontier LLM benchmark harness for Apple Silicon (oMLX / Splash / remote OpenAI-compatible APIs): 267 tasks, 16 pillars, 873-entry coverage matrix."
+version = "4.0.0"
+description = "bench-tc — Deterministic, contamination-resistant frontier LLM benchmark harness (267 tasks, 16 pillars, 18 graders, SSE telemetry, Pareto charts & TUI for Apple Silicon + Linux/CUDA + frontier APIs)."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
 authors = [{ name = "bench-tc contributors" }]
-keywords = ["bench-tc", "benchmark", "llm", "apple-silicon", "mlx", "evaluation", "omlx"]
+keywords = ["bench-tc", "benchmark", "llm", "apple-silicon", "mlx", "cuda", "evaluation", "omlx", "ai-agents"]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Science/Research",
     "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
     "Operating System :: MacOS :: MacOS X",
+    "Operating System :: POSIX :: Linux",
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
-# Runtime is pure Python 3.11 stdlib. Optional accelerations below; the harness
-# ships clean pure-Python fallbacks for every one of them.
+# Runtime core is pure Python 3.11+ stdlib; optional accelerations below ship clean fallbacks.
 dependencies = []
 
 [project.optional-dependencies]
-# Full feature set (telemetry, SymPy math equivalence, JSON-schema grading,
-# numeric kernels, YAML configs, Office workbooks, crisp PIL/matplotlib multimodal).
 full = [
     "psutil>=5.9",
     "sympy>=1.12",
@@ -33,13 +36,22 @@ full = [
     "openpyxl>=3.1",
 ]
 
+[project.scripts]
+bench-tc = "bench_tc.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/train-cell/bench-tc"
+Repository = "https://github.com/train-cell/bench-tc"
+Issues = "https://github.com/train-cell/bench-tc/issues"
+
 [dependency-groups]
 dev = ["pytest>=8.0"]
 
-# Script-based project: run the modules directly from this directory.
-# `uv sync` installs the dependency groups without building/installing a package.
+[tool.hatch.build.targets.wheel]
+packages = ["src/bench_tc"]
+
 [tool.uv]
-package = false
+package = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

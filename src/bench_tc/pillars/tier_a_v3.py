@@ -27,11 +27,11 @@ import random
 import textwrap
 from typing import Any, Callable, Dict, List, Tuple
 
-import tcbs_wave1 as w1
-import tcbs_wave2 as w2  # noqa: F401 - ensures P02,P03,P06,P07,P08 v2 are registered
-import tcbs_wave3 as w3  # noqa: F401 - ensures P01,P04,P05 v2 are registered
+from bench_tc.core import engine as w1
+from bench_tc.pillars import tier_a_reasoning as w2  # noqa: F401 - ensures P02,P03,P06,P07,P08 v2 are registered
+from bench_tc.pillars import tier_a_coding as w3  # noqa: F401 - ensures P01,P04,P05 v2 are registered
 
-from tcbs_wave1 import TaskSpec, PILLAR_REGISTRY
+from bench_tc.core.engine import TaskSpec, PILLAR_REGISTRY
 
 
 def _mk_call(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -442,7 +442,16 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 7. p01_swe_05: SWE Multi-File Bugfix (4-File Event Bus & Backpressure, NO BUG HINTS)
-    eb_models = textwrap.dedent("""
+    swe5_rng = random.Random(seed + 1351)
+    eb_default_max = swe5_rng.randint(3, 8)
+    eb_test_max = swe5_rng.randint(2, 4)
+    eb_ns = swe5_rng.choice(["m", "sys", "tel", "gpu", "net", "svc"])
+    eb_leaf1 = swe5_rng.choice(["cpu", "mem", "io", "bus"])
+    eb_deep = swe5_rng.choice(["gpu.temp", "disk.iops", "net.drop", "mem.swap"])
+    eb_pkey = swe5_rng.choice(["v", "val", "metric", "reading"])
+    eb_exc = swe5_rng.choice(["ValueError", "RuntimeError", "KeyError"])
+    eb_vals = [swe5_rng.randint(10, 99) for _ in range(eb_test_max + 2)]
+    eb_models = textwrap.dedent(f"""
         from dataclasses import dataclass
         @dataclass(frozen=True)
         class Event:
@@ -450,7 +459,7 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
             payload: dict
         @dataclass(frozen=True)
         class QueueConfig:
-            max_size: int = 4
+            max_size: int = {eb_default_max}
             overflow: str = "drop_oldest"  # "drop_oldest" or "reject_newest"
     """).strip() + "\n"
     eb_queue = textwrap.dedent("""
@@ -523,6 +532,39 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
                                 delivered += 1
                 return delivered
     """).strip() + "\n"
+    eb_push_lines = "\n".join(
+        f'assert b.publish("{eb_ns}.{eb_leaf1}", {{"{eb_pkey}": {v}}}) is True'
+        for v in eb_vals[:eb_test_max]
+    )
+    eb_harness = "\n".join([
+        "from models import QueueConfig",
+        "from bus import EventBus",
+        "",
+        "# 1. Backpressure",
+        f'b = EventBus(QueueConfig(max_size={eb_test_max}, overflow="reject_newest"))',
+        eb_push_lines,
+        f'assert b.publish("{eb_ns}.{eb_leaf1}", {{"{eb_pkey}": {eb_vals[eb_test_max]}}}) is False',
+        "assert b.buf.dropped == 1",
+        "# 2. Wildcard + exception isolation + self-unsubscribe",
+        "seen = []",
+        f'def bad(ev): raise {eb_exc}("boom")',
+        "def oneshot(ev):",
+        f'    seen.append(("one", ev.topic, ev.payload["{eb_pkey}"]))',
+        f'    b.unsubscribe("{eb_ns}.*", oneshot)',
+        f'def multi(ev): seen.append(("hash", ev.topic, ev.payload["{eb_pkey}"]))',
+        f'b.subscribe("{eb_ns}.*", bad)',
+        f'b.subscribe("{eb_ns}.*", oneshot)',
+        f'b.subscribe("{eb_ns}.#", multi)',
+        f'assert b.publish("{eb_ns}.{eb_deep}", {{"{eb_pkey}": {eb_vals[-1]}}}) is False  # still full until flush',
+        "d1 = b.flush()",
+        f'assert d1 == {eb_test_max + 1}, f"expected {eb_test_max + 1} deliveries, got {{d1}}"',
+        f'assert len(b.dead_letters) == {eb_test_max} and all(err == "{eb_exc}" for _, err in b.dead_letters)',
+        f'assert b.publish("{eb_ns}.{eb_deep}", {{"{eb_pkey}": {eb_vals[-1]}}}) is True',
+        "d2 = b.flush()",
+        f'assert d2 == 1 and ("hash", "{eb_ns}.{eb_deep}", {eb_vals[-1]}) in seen  # {eb_ns}.* must NOT match {eb_ns}.{eb_deep}!',
+        f"assert len(b.dead_letters) == {eb_test_max}",
+        'print("AFMBS_SCORE=4/4")',
+    ]) + "\n"
     tasks.append(TaskSpec(
         id="p01_swe_05", pillar="p01", title="SWE Multi-File Bugfix: 4-File Event Bus & Backpressure (No Hint)",
         family_aliases=["SWE-bench Pro", "SWE-Rebench"], difficulty="frontier", seed=seed, system=sys_py,
@@ -556,35 +598,7 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "unit_tests", "params": {
             "target_file": "bus.py",
             "extra_files": {"models.py": eb_models, "queue_buf.py": eb_queue, "matcher.py": eb_matcher},
-            "test_harness": textwrap.dedent("""
-                from models import QueueConfig
-                from bus import EventBus
-
-                # 1. Backpressure
-                b = EventBus(QueueConfig(max_size=2, overflow="reject_newest"))
-                assert b.publish("m.cpu", {"v": 1}) is True
-                assert b.publish("m.cpu", {"v": 2}) is True
-                assert b.publish("m.cpu", {"v": 3}) is False
-                assert b.buf.dropped == 1
-                # 2. Wildcard + exception isolation + self-unsubscribe
-                seen = []
-                def bad(ev): raise ValueError("boom")
-                def oneshot(ev):
-                    seen.append(("one", ev.topic, ev.payload["v"]))
-                    b.unsubscribe("m.*", oneshot)
-                def multi(ev): seen.append(("hash", ev.topic, ev.payload["v"]))
-                b.subscribe("m.*", bad)
-                b.subscribe("m.*", oneshot)
-                b.subscribe("m.#", multi)
-                assert b.publish("m.gpu.temp", {"v": 9}) is False  # still full until flush
-                d1 = b.flush()
-                assert d1 == 3, f"expected 3 deliveries (oneshot once + multi twice), got {d1}"
-                assert len(b.dead_letters) == 2 and all(err == "ValueError" for _, err in b.dead_letters)
-                assert b.publish("m.gpu.temp", {"v": 9}) is True
-                d2 = b.flush()
-                assert d2 == 1 and ("hash", "m.gpu.temp", 9) in seen  # m.* must NOT match m.gpu.temp!
-                print("AFMBS_SCORE=4/4")
-            """),
+            "test_harness": eb_harness,
         }},
         oracle={"content": "```python\n" + textwrap.dedent("""
             from models import Event, QueueConfig
@@ -624,6 +638,24 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 8. p01_swe_06: SWE Multi-File Bugfix (Interval Scheduler & DST Merge, NO HINTS)
+    from datetime import datetime as _dt, timezone as _tz
+    from zoneinfo import ZoneInfo as _ZI
+    swe6_rng = random.Random(seed + 1352)
+    dst_zones = [
+        ("Europe/Athens", "2026-03-29 01:30", "2026-03-29 04:30", "2026-10-25 02:30", "2026-10-25 03:30"),
+        ("Europe/Berlin", "2026-03-29 00:30", "2026-03-29 03:30", "2026-10-25 01:30", "2026-10-25 02:30"),
+        ("Europe/London", "2026-03-29 00:15", "2026-03-29 02:45", "2026-10-25 00:30", "2026-10-25 01:30"),
+        ("America/New_York", "2026-03-08 01:15", "2026-03-08 03:45", "2026-11-01 00:30", "2026-11-01 01:30"),
+        ("America/Chicago", "2026-03-08 01:20", "2026-03-08 03:50", "2026-11-01 00:40", "2026-11-01 01:40"),
+        ("America/Los_Angeles", "2026-03-08 01:10", "2026-03-08 03:40", "2026-11-01 00:25", "2026-11-01 01:25"),
+    ]
+    tz_choice, sp_s, sp_e, fb_s, fb_e = swe6_rng.choice(dst_zones)
+    def _ep(iso_s: str, tz_n: str, fold: int = 0) -> int:
+        return int(_dt.strptime(iso_s, "%Y-%m-%d %H:%M").replace(tzinfo=_ZI(tz_n), fold=fold).astimezone(_tz.utc).timestamp())
+    sp_mins = (_ep(sp_e, tz_choice, 0) - _ep(sp_s, tz_choice, 0)) // 60
+    fb_mins = (_ep(fb_e, tz_choice, 1) - _ep(fb_s, tz_choice, 0)) // 60
+    iv_off = swe6_rng.randint(2, 45)
+    iv_span = swe6_rng.randint(80, 140)
     tz_mod = textwrap.dedent("""
         from datetime import datetime, timezone
         from zoneinfo import ZoneInfo
@@ -681,24 +713,23 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
             ```
             Contract:
             - Intervals are half-open `[start, end)`.
-            - `merge_intervals(intervals)` handles unsorted inputs, drops invalid `start >= end`, and merges overlapping OR touching (`[10, 12)` and `[12, 15)` -> `[10, 15)`).
+            - `merge_intervals(intervals)` handles unsorted inputs, drops invalid `start >= end`, and merges overlapping OR touching (`[{10 + iv_off}, {12 + iv_off})` and `[{12 + iv_off}, {15 + iv_off})` -> `[{10 + iv_off}, {15 + iv_off})`).
             - `subtract_blackouts(avail, blackouts)` returns the sorted minimal merged set difference `avail \\ blackouts` (splitting windows when a blackout falls strictly inside a window).
-            - `local_window_minutes(start_local, end_local, tz_name, end_fold=0)` computes exact elapsed wall-clock UTC minutes across IANA DST transitions (spring-forward / fall-back).
+            - `local_window_minutes(start_local, end_local, tz_name, end_fold=0)` computes exact elapsed wall-clock UTC minutes across IANA DST transitions (spring-forward / fall-back, e.g. `{tz_choice}`).
             Return ONLY the fixed `scheduler.py` in a ```python``` block.
         """).strip(),
         grader={"type": "unit_tests", "params": {
             "target_file": "scheduler.py",
             "extra_files": {"tz_utils.py": tz_mod},
-            "test_harness": textwrap.dedent("""
+            "test_harness": textwrap.dedent(f"""
                 from scheduler import merge_intervals, subtract_blackouts, local_window_minutes
 
-                assert merge_intervals([(12, 15), (10, 12), (20, 20), (1, 4), (3, 6)]) == [(1, 6), (10, 15)]
-                assert subtract_blackouts([(0, 100)], [(20, 30), (50, 60)]) == [(0, 20), (30, 50), (60, 100)]
-                assert subtract_blackouts([(10, 20), (20, 30)], [(15, 25)]) == [(10, 15), (25, 30)]
-                # Europe/Athens spring forward 2026-03-29 03:00 -> 04:00 (01:30 to 04:30 is 120 mins, not 180!)
-                assert local_window_minutes("2026-03-29 01:30", "2026-03-29 04:30", "Europe/Athens") == 120
-                # Europe/Athens fall back 2026-10-25 04:00 -> 03:00 (02:30 to 03:30 fold=1 is 120 mins, not 60!)
-                assert local_window_minutes("2026-10-25 02:30", "2026-10-25 03:30", "Europe/Athens", end_fold=1) == 120
+                off = {iv_off}
+                assert merge_intervals([(12 + off, 15 + off), (10 + off, 12 + off), (20 + off, 20 + off), (1 + off, 4 + off), (3 + off, 6 + off)]) == [(1 + off, 6 + off), (10 + off, 15 + off)]
+                assert subtract_blackouts([(0, {iv_span})], [(20, 30), (50, 60)]) == [(0, 20), (30, 50), (60, {iv_span})]
+                assert subtract_blackouts([(10 + off, 20 + off), (20 + off, 30 + off)], [(15 + off, 25 + off)]) == [(10 + off, 15 + off), (25 + off, 30 + off)]
+                assert local_window_minutes("{sp_s}", "{sp_e}", "{tz_choice}") == {sp_mins}
+                assert local_window_minutes("{fb_s}", "{fb_e}", "{tz_choice}", end_fold=1) == {fb_mins}
                 print("AFMBS_SCORE=5/5")
             """),
         }},
@@ -739,6 +770,18 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 9. p01_bughunt_01: Bug Hunt — Blind Discovery & Repair of 4 Silent Bugs in Rate Limiter
+    bh_rng = random.Random(seed + 1353)
+    bh_svc = bh_rng.choice(["gateway-api", "infer-proxy", "edge-router", "quota-guard", "stream-broker"])
+    bh_cap = bh_rng.randint(10, 24)
+    bh_rate = bh_rng.randint(2, 7)
+    bh_t0 = float(bh_rng.randint(50, 400))
+    bh_t1 = bh_t0 + float(bh_rng.randint(40, 120))
+    bh_tskew = bh_t0 + float(bh_rng.randint(5, 30))
+    bh_ok_cost = float(bh_rng.randint(2, bh_cap - 3))
+    bh_big_cost = float(bh_cap + bh_rng.randint(2, 6))
+    bh_t_cap = bh_rng.randint(10, 20)
+    bh_ep_cap = bh_rng.randint(3, bh_t_cap - 4)
+    bh_ep = bh_rng.choice(["/chat", "/v1/completions", "/v1/embeddings", "/search", "/infer", "/batch"])
     bh_buggy = textwrap.dedent("""
         class TokenBucket:
             def __init__(self, capacity: float, rate: float, start_ts: float = 0.0):
@@ -778,7 +821,7 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
         id="p01_bughunt_01", pillar="p01", title="Bug Hunt: Blind Discovery & Repair of 4 Bugs Across 3 Modules",
         family_aliases=["SWE-Sweep", "ReviewBench"], difficulty="frontier", seed=seed, system=sys_py,
         prompt=textwrap.dedent(f"""
-            The rate limiter below has MULTIPLE silent production bugs affecting quota accounting under burst traffic, clock skew, invalid costs, and denied requests.
+            The rate limiter below for `{bh_svc}` has MULTIPLE silent production bugs affecting quota accounting under burst traffic, clock skew, invalid costs, and denied requests.
             ```python
             {bh_buggy.strip()}
             ```
@@ -790,26 +833,26 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
             - `CompositeLimiter.allow(endpoint, cost, now)` is ATOMIC: a request succeeds iff BOTH the tenant bucket AND the endpoint bucket can pay `cost` at `now`; if either rejects, NEITHER bucket may lose tokens!
             Return the fully fixed Python code in a ```python``` block.
         """).strip(),
-        grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent("""
+        grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent(f"""
             from solution import TokenBucket, CompositeLimiter
 
-            b = TokenBucket(10, 5, start_ts=100.0)
-            b.refill(200.0)
-            assert b.tokens == 10.0  # cap respected
-            assert b.try_consume(12.0, 200.0) is False
-            assert b.tokens == 10.0  # denied call didn't drain
-            assert b.try_consume(4.0, 150.0) is True  # backward clock skew ignored
-            assert b.tokens == 6.0 and b.last_ts == 200.0
+            b = TokenBucket({bh_cap}, {bh_rate}, start_ts={bh_t0})
+            b.refill({bh_t1})
+            assert b.tokens == {float(bh_cap)}  # cap respected
+            assert b.try_consume({bh_big_cost}, {bh_t1}) is False
+            assert b.tokens == {float(bh_cap)}  # denied call didn't drain
+            assert b.try_consume({bh_ok_cost}, {bh_tskew}) is True  # backward clock skew ignored
+            assert b.tokens == {float(bh_cap) - bh_ok_cost} and b.last_ts == {bh_t1}
             try:
-                b.try_consume(0.0, 201.0)
+                b.try_consume(0.0, {bh_t1 + 1.0})
                 raise AssertionError("expected ValueError")
             except ValueError:
                 pass
-            cl = CompositeLimiter(tenant_cap=10, tenant_rate=1, ep_cap=3, ep_rate=1, start_ts=0.0)
-            assert cl.allow("/chat", 4.0, 0.0) is False  # endpoint cap=3 rejects
-            assert cl.tenant.tokens == 10.0  # tenant bucket MUST NOT be charged on atomic failure!
-            assert cl.allow("/chat", 3.0, 0.0) is True
-            assert cl.tenant.tokens == 7.0 and cl.endpoints["/chat"].tokens == 0.0
+            cl = CompositeLimiter(tenant_cap={bh_t_cap}, tenant_rate=1, ep_cap={bh_ep_cap}, ep_rate=1, start_ts=0.0)
+            assert cl.allow("{bh_ep}", {float(bh_ep_cap + 1)}, 0.0) is False  # endpoint cap rejects
+            assert cl.tenant.tokens == {float(bh_t_cap)}  # tenant bucket MUST NOT be charged on atomic failure!
+            assert cl.allow("{bh_ep}", {float(bh_ep_cap)}, 0.0) is True
+            assert cl.tenant.tokens == {float(bh_t_cap - bh_ep_cap)} and cl.endpoints["{bh_ep}"].tokens == 0.0
             print("AFMBS_SCORE=5/5")
         """)}},
         oracle={"content": "```python\n" + textwrap.dedent("""
@@ -862,68 +905,73 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 10. p01_migrate_01: Code Migration — JS-to-Python Exact Behavioral Port
-    js_src = textwrap.dedent("""
-        function resolveBuildOrder(nodes, deps, weights) {
+    mig_rng = random.Random(seed + 1354)
+    mig_default_w = mig_rng.randint(8, 28)
+    mig_mid_w = mig_rng.randint(2, mig_default_w - 2)
+    mig_nodes = sorted(mig_rng.sample(["alpha", "beta", "gamma", "delta", "core", "edge", "mesh", "sync"], 4))
+    n_a, n_b, n_c, n_d = mig_nodes
+    js_src = textwrap.dedent(f"""
+        function resolveBuildOrder(nodes, deps, weights) {{
           // nodes: string[], deps: [u, v][] meaning u must precede v, weights: Record<string, number|null>
           const indeg = new Map();
           const adj = new Map();
-          for (const n of nodes) { indeg.set(n, 0); adj.set(n, []); }
-          for (const [u, v] of deps) {
+          for (const n of nodes) {{ indeg.set(n, 0); adj.set(n, []); }}
+          for (const [u, v] of deps) {{
             if (!adj.has(u) || !adj.has(v)) throw new Error("unknown_node");
             adj.get(u).push(v);
             indeg.set(v, indeg.get(v) + 1);
-          }
-          const score = (n) => (weights[n] ?? 10); // NOTE: nullish coalescing — 0 stays 0!
+          }}
+          const score = (n) => (weights[n] ?? {mig_default_w}); // NOTE: nullish coalescing — 0 stays 0!
           const ready = nodes.filter(n => indeg.get(n) === 0);
           const order = [];
-          while (ready.length > 0) {
+          while (ready.length > 0) {{
             ready.sort((a, b) => (score(a) - score(b)) || (a < b ? -1 : a > b ? 1 : 0));
             const cur = ready.shift();
             order.push(cur);
-            for (const nxt of adj.get(cur)) {
+            for (const nxt of adj.get(cur)) {{
               const d = indeg.get(nxt) - 1;
               indeg.set(nxt, d);
               if (d === 0) ready.push(nxt);
-            }
-          }
+            }}
+          }}
           if (order.length !== nodes.length) throw new Error("cycle");
           return order;
-        }
+        }}
     """).strip()
     tasks.append(TaskSpec(
         id="p01_migrate_01", pillar="p01", title="Code Migration: JS-to-Python Exact Behavioral Port",
         family_aliases=["Code Migration", "MultiPL-E"], difficulty="hard", seed=seed, system=sys_py,
         prompt=textwrap.dedent(f"""
             Port the following JavaScript function faithfully to Python as `resolve_build_order(nodes: list[str], deps: list[tuple[str, str]], weights: dict[str, int | None]) -> list[str]`.
-            Preserve EVERY semantic detail, including nullish coalescing (`0` is NOT replaced by `10`, only missing/`None` becomes `10`), tie-breaking order, and raising `ValueError("unknown_node")` or `ValueError("cycle")`.
+            Preserve EVERY semantic detail, including nullish coalescing (`0` is NOT replaced by `{mig_default_w}`, only missing/`None` becomes `{mig_default_w}`), tie-breaking order, and raising `ValueError("unknown_node")` or `ValueError("cycle")`.
             ```javascript
             {js_src}
             ```
         """).strip(),
-        grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent("""
+        grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent(f"""
             from solution import resolve_build_order
 
-            # Critical test: weight=0 must beat default weight=10 (Python `or 10` bug traps naive ports!)
-            out = resolve_build_order(["a", "b", "c", "d"], [("a", "d"), ("b", "d")], {"a": None, "b": 0, "c": 5})
-            assert out == ["b", "c", "a", "d"], f"Got {out}"
+            # Critical test: weight=0 must beat default weight={mig_default_w} (Python `or {mig_default_w}` bug traps naive ports!)
+            out = resolve_build_order({mig_nodes!r}, [({n_a!r}, {n_d!r}), ({n_b!r}, {n_d!r})], {{{n_a!r}: None, {n_b!r}: 0, {n_c!r}: {mig_mid_w}}})
+            assert out == [{n_b!r}, {n_c!r}, {n_a!r}, {n_d!r}], f"Got {{out}}"
             try:
-                resolve_build_order(["x", "y"], [("x", "y"), ("y", "x")], {})
+                resolve_build_order([{n_a!r}, {n_b!r}], [({n_a!r}, {n_b!r}), ({n_b!r}, {n_a!r})], {{}})
                 raise AssertionError("cycle missed")
             except ValueError as e:
                 assert "cycle" in str(e)
             try:
-                resolve_build_order(["x"], [("x", "z")], {})
+                resolve_build_order([{n_a!r}], [({n_a!r}, "missing_dep")], {{}})
                 raise AssertionError("unknown missed")
             except ValueError as e:
                 assert "unknown" in str(e)
             print("AFMBS_SCORE=3/3")
         """)}},
-        oracle={"content": "```python\n" + textwrap.dedent("""
+        oracle={"content": "```python\n" + textwrap.dedent(f"""
             import heapq
 
             def resolve_build_order(nodes: list[str], deps: list[tuple[str, str]], weights: dict[str, int | None]) -> list[str]:
-                indeg = {n: 0 for n in nodes}
-                adj: dict[str, list[str]] = {n: [] for n in nodes}
+                indeg = {{n: 0 for n in nodes}}
+                adj: dict[str, list[str]] = {{n: [] for n in nodes}}
                 for u, v in deps:
                     if u not in adj or v not in adj:
                         raise ValueError("unknown_node")
@@ -932,7 +980,7 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
 
                 def score(n: str) -> int:
                     w = weights.get(n)
-                    return 10 if w is None else w
+                    return {mig_default_w} if w is None else w
 
                 heap = [(score(n), n) for n in nodes if indeg[n] == 0]
                 heapq.heapify(heap)
@@ -948,44 +996,57 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
                     raise ValueError("cycle")
                 return order
         """).strip() + "\n```"},
-        negative_controls=[{"content": "```python\ndef resolve_build_order(nodes, deps, weights):\n    return sorted(nodes, key=lambda n: (weights.get(n) or 10, n))\n```"}],
+        negative_controls=[{"content": f"```python\ndef resolve_build_order(nodes, deps, weights):\n    return sorted(nodes, key=lambda n: (weights.get(n) or {mig_default_w}, n))\n```"}],
     ))
 
     # 11. p01_cleanroom_01: ProgramBench / MirrorCode — Cleanroom Black-Box INI Spec Reimpl
+    ini_rng = random.Random(seed + 1355)
+    ini_base = ini_rng.choice(["base", "defaults", "common"])
+    ini_mid = ini_rng.choice(["prod", "staging", "cluster"])
+    ini_leaf = ini_rng.choice(["canary", "edge", "replica"])
+    ini_host = f"10.{ini_rng.randint(1, 250)}.{ini_rng.randint(1, 250)}.{ini_rng.randint(1, 250)}"
+    ini_p0 = ini_rng.randint(7000, 7999)
+    ini_p1 = ini_rng.randint(8000, 9999)
+    ini_ver = f"v{ini_rng.randint(2, 9)}"
+    ini_tag = f"v{ini_rng.randint(1, 9)}#{ini_rng.choice(['alpha', 'beta', 'gamma'])};{ini_rng.choice(['eu', 'us', 'ap'])}"
+    ini_flag_str = ini_rng.choice(["true", "false"])
+    ini_enabled = ini_rng.choice(["true", "false"])
+    ini_enabled_py = "True" if ini_enabled == "true" else "False"
+    ini_ex_int = ini_rng.randint(17, 99)
     tasks.append(TaskSpec(
         id="p01_cleanroom_01", pillar="p01", title="ProgramBench / MirrorCode: Cleanroom Black-Box CLI Reimpl",
         family_aliases=["ProgramBench", "MirrorCode"], difficulty="frontier", seed=seed, system=sys_py,
-        prompt=textwrap.dedent("""
+        prompt=textwrap.dedent(f"""
             Implement `eval_ini_query(ini_text: str, query: str)` strictly from this cleanroom specification (NO stdlib `configparser` — it lacks inheritance & quote-safe comments):
             1. Sections are `[name]` or `[child:parent]` (single inheritance; chains `[c:b]` -> `[b:a]` supported; child overrides parent keys).
             2. Lines with `key = value` define entries in the current section. Blank lines and lines starting with `#` or `;` are ignored.
-            3. Inline comments starting with `#` or `;` strip the rest of the line ONLY when NOT inside double quotes `"..."`. If a value is double-quoted, strip the surrounding quotes and keep its exact string content (do NOT coerce quoted `"true"` or `"42"` to bool/int!).
-            4. Unquoted values support `${section.key}` interpolation (including nested/chained interpolation!). If an interpolation cycle exists, raise `ValueError("cycle")`.
+            3. Inline comments starting with `#` or `;` strip the rest of the line ONLY when NOT inside double quotes `"..."`. If a value is double-quoted, strip the surrounding quotes and keep its exact string content (do NOT coerce quoted `"{ini_flag_str}"` or `"{ini_ex_int}"` to bool/int!).
+            4. Unquoted values support `${{section.key}}` interpolation (including nested/chained interpolation!). If an interpolation cycle exists, raise `ValueError("cycle")`.
             5. Scalar coercion on unquoted values AFTER interpolation: `"true"`/`"false"` (case-insensitive) -> `bool`; base-10 integer string (optional leading `-`) -> `int`; otherwise `str`.
             6. `query` has form `"section.key"`. Return the resolved coerced value (raise `KeyError` if missing).
         """).strip(),
-        grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent("""\
+        grader={"type": "unit_tests", "params": {"test_harness": textwrap.dedent(f"""\
             from solution import eval_ini_query
 
             ini = "\\n".join([
-                "[base]",
-                "host = 127.0.0.1  # local loopback",
-                "port = 8000 ; default port",
-                'tag = "v1#alpha;beta"',
-                'flag_str = "true"',
-                "enabled = true",
-                "[prod:base]",
-                "port = 9000",
-                "url = http://${prod.host}:${prod.port}/api",
-                "[canary:prod]",
-                "endpoint = ${canary.url}/v2",
+                "[{ini_base}]",
+                "host = {ini_host}  # local address",
+                "port = {ini_p0} ; default port",
+                'tag = "{ini_tag}"',
+                'flag_str = "{ini_flag_str}"',
+                "enabled = {ini_enabled}",
+                "[{ini_mid}:{ini_base}]",
+                "port = {ini_p1}",
+                "url = http://${{{ini_mid}.host}}:${{{ini_mid}.port}}/api",
+                "[{ini_leaf}:{ini_mid}]",
+                "endpoint = ${{{ini_leaf}.url}}/{ini_ver}",
             ])
-            assert eval_ini_query(ini, "canary.endpoint") == "http://127.0.0.1:9000/api/v2"
-            assert eval_ini_query(ini, "prod.port") == 9000 and type(eval_ini_query(ini, "prod.port")) is int
-            assert eval_ini_query(ini, "base.tag") == "v1#alpha;beta"
-            assert eval_ini_query(ini, "base.flag_str") == "true" and type(eval_ini_query(ini, "base.flag_str")) is str
-            assert eval_ini_query(ini, "base.enabled") is True
-            cyc = "[a]\\nx = ${a.y}\\ny = ${a.x}\\n"
+            assert eval_ini_query(ini, "{ini_leaf}.endpoint") == "http://{ini_host}:{ini_p1}/api/{ini_ver}"
+            assert eval_ini_query(ini, "{ini_mid}.port") == {ini_p1} and type(eval_ini_query(ini, "{ini_mid}.port")) is int
+            assert eval_ini_query(ini, "{ini_base}.tag") == "{ini_tag}"
+            assert eval_ini_query(ini, "{ini_base}.flag_str") == "{ini_flag_str}" and type(eval_ini_query(ini, "{ini_base}.flag_str")) is str
+            assert eval_ini_query(ini, "{ini_base}.enabled") is {ini_enabled_py}
+            cyc = "[a]\\nx = ${{a.y}}\\ny = ${{a.x}}\\n"
             try:
                 eval_ini_query(cyc, "a.x")
                 raise AssertionError("cycle missed")
@@ -1077,7 +1138,18 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 12. p01_sql_02: Spider 2.0-Hard — Recursive CTE + Window Cohort Revenue SQL
-    base_mrr = rng.choice([1000, 1200, 1500])
+    sql_rng = random.Random(seed + 1356)
+    sql_yr = sql_rng.choice([2025, 2026, 2027])
+    r1_id = sql_rng.randint(1, 5)
+    r2_id = sql_rng.randint(10, 30)
+    base_mrr = sql_rng.randint(10, 35) * 100
+    sub1_mrr = sql_rng.randint(3, 12) * 100
+    churn_mrr = sql_rng.randint(5, 20) * 100
+    m2_a = sql_rng.randint(15, 30) * 100
+    m2_b = sql_rng.randint(2, 10) * 100
+    b_m1 = sql_rng.randint(4, 18) * 100
+    b_m2 = sql_rng.randint(2, 16) * 100
+    org1_name, org2_name = sql_rng.sample(["Acme", "Helios", "Nexus", "Orion", "Vortex", "Stratos"], 2)
     tasks.append(TaskSpec(
         id="p01_sql_02", pillar="p01", title="Spider 2.0-Hard: Recursive CTE + Window Cohort Revenue SQL",
         family_aliases=["Spider 2.0", "SQL-Eval"], difficulty="frontier", seed=seed,
@@ -1102,23 +1174,24 @@ def build_p01_v3_extras(seed: int = 42) -> List[TaskSpec]:
             conn.executescript('''
                 CREATE TABLE orgs(org_id INT PRIMARY KEY, parent_org_id INT, name TEXT);
                 CREATE TABLE subscriptions(sub_id INT PRIMARY KEY, org_id INT, month TEXT, mrr_cents INT, status TEXT);
-                INSERT INTO orgs VALUES (1, NULL, 'Acme'), (2, 1, 'Acme-EU'), (3, 2, 'Acme-GR'), (10, NULL, 'Beta'), (11, 10, 'Beta-Sub');
+                INSERT INTO orgs VALUES ({r1_id}, NULL, '{org1_name}'), ({r1_id + 1}, {r1_id}, '{org1_name}-EU'), ({r1_id + 2}, {r1_id + 1}, '{org1_name}-GR'), ({r2_id}, NULL, '{org2_name}'), ({r2_id + 1}, {r2_id}, '{org2_name}-Sub');
                 INSERT INTO subscriptions VALUES
-                  (1, 1, '2026-01', {base_mrr}, 'active'),
-                  (2, 3, '2026-01', 500, 'active'),
-                  (3, 2, '2026-01', 999, 'churned'),
-                  (4, 2, '2026-02', 2000, 'active'),
-                  (5, 3, '2026-02', 400, 'active'),
-                  (6, 11, '2026-01', 700, 'active'),
-                  (7, 10, '2026-02', 300, 'active');
+                  (1, {r1_id}, '{sql_yr}-01', {base_mrr}, 'active'),
+                  (2, {r1_id + 2}, '{sql_yr}-01', {sub1_mrr}, 'active'),
+                  (3, {r1_id + 1}, '{sql_yr}-01', {churn_mrr}, 'churned'),
+                  (4, {r1_id + 1}, '{sql_yr}-02', {m2_a}, 'active'),
+                  (5, {r1_id + 2}, '{sql_yr}-02', {m2_b}, 'active'),
+                  (6, {r2_id + 1}, '{sql_yr}-01', {b_m1}, 'active'),
+                  (7, {r2_id}, '{sql_yr}-02', {b_m2}, 'active');
             ''')
             rows = conn.execute(get_sql()).fetchall()
-            m1 = {base_mrr} + 500
+            m1 = {base_mrr + sub1_mrr}
+            m2 = {m2_a + m2_b}
             expected = [
-                (1, '2026-01', m1, m1, m1),
-                (1, '2026-02', 2400, m1 + 2400, 2400 - m1),
-                (10, '2026-01', 700, 700, 700),
-                (10, '2026-02', 300, 1000, -400),
+                ({r1_id}, '{sql_yr}-01', m1, m1, m1),
+                ({r1_id}, '{sql_yr}-02', m2, m1 + m2, m2 - m1),
+                ({r2_id}, '{sql_yr}-01', {b_m1}, {b_m1}, {b_m1}),
+                ({r2_id}, '{sql_yr}-02', {b_m2}, {b_m1 + b_m2}, {b_m2 - b_m1}),
             ]
             assert rows == expected, f"Got {{rows}} != {{expected}}"
             print("AFMBS_SCORE=1/1")
@@ -1375,6 +1448,46 @@ def build_p02_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 7. p02_lean_01: FLTEval (Gated on lean4)
+    l1_rng = random.Random(seed + 2351)
+    l1_tag = l1_rng.randint(100, 999)
+    l1_variant = l1_rng.randrange(4)
+    if l1_variant == 0:
+        v1, v2 = l1_rng.choice([("a", "b"), ("m", "n"), ("p", "q"), ("x", "y"), ("u", "v")])
+        l1_sig = f"theorem add_mul_comm_expand_{l1_tag} ({v1} {v2} : Nat) : ({v1} + {v2}) * ({v1} + {v2}) = {v1} * {v1} + 2 * {v1} * {v2} + {v2} * {v2}"
+        l1_proof = (
+            f"{l1_sig} := by\n"
+            f"  rw [Nat.add_mul, Nat.mul_add, Nat.mul_add, Nat.mul_comm {v2} {v1}]\n"
+            f"  rw [Nat.two_mul, Nat.add_mul]\n"
+            f"  omega"
+        )
+        l1_tokens = ["Nat.mul_add", "Nat.add_mul", "Nat.mul_comm"]
+    elif l1_variant == 1:
+        v1, v2, v3 = l1_rng.choice([("a", "b", "c"), ("x", "y", "z"), ("m", "n", "k"), ("p", "q", "r")])
+        l1_sig = f"theorem binomial_cross_expand_{l1_tag} ({v1} {v2} {v3} : Nat) : ({v1} + {v2}) * ({v1} + {v3}) = {v1} * {v1} + {v1} * {v3} + {v1} * {v2} + {v2} * {v3}"
+        l1_proof = (
+            f"{l1_sig} := by\n"
+            f"  rw [Nat.add_mul, Nat.mul_add, Nat.mul_add, Nat.mul_comm {v2} {v1}]\n"
+            f"  omega"
+        )
+        l1_tokens = ["Nat.mul_add", "Nat.add_mul", "Nat.mul_comm"]
+    elif l1_variant == 2:
+        v1, v2, v3 = l1_rng.choice([("a", "b", "c"), ("x", "y", "z"), ("m", "n", "k"), ("p", "q", "r")])
+        l1_sig = f"theorem linear_factor_expand_{l1_tag} ({v1} {v2} {v3} : Nat) : ({v1} + {v2}) * ({v1} + {v3}) = {v1} * {v1} + ({v2} + {v3}) * {v1} + {v2} * {v3}"
+        l1_proof = (
+            f"{l1_sig} := by\n"
+            f"  rw [Nat.add_mul, Nat.mul_add, Nat.mul_add, Nat.mul_comm {v1} {v3}, Nat.add_mul]\n"
+            f"  omega"
+        )
+        l1_tokens = ["Nat.mul_add", "Nat.add_mul", "Nat.mul_comm"]
+    else:
+        v1, v2, v3 = l1_rng.choice([("a", "b", "c"), ("x", "y", "z"), ("m", "n", "k"), ("p", "q", "r")])
+        l1_sig = f"theorem shifted_product_comm_{l1_tag} ({v1} {v2} {v3} : Nat) : ({v1} + {v2}) * ({v2} + {v3}) = {v2} * {v1} + {v1} * {v3} + {v2} * {v2} + {v3} * {v2}"
+        l1_proof = (
+            f"{l1_sig} := by\n"
+            f"  rw [Nat.add_mul, Nat.mul_add, Nat.mul_add, Nat.mul_comm {v1} {v2}, Nat.mul_comm {v2} {v3}]\n"
+            f"  omega"
+        )
+        l1_tokens = ["Nat.mul_add", "Nat.add_mul", "Nat.mul_comm"]
     tasks.append(TaskSpec(
         id="p02_lean_01", pillar="p02", title="FLTEval: Lean 4 Algebraic Nat/Ring Lemma Proof (Gated)",
         family_aliases=["FLTEval", "ProofBench"], difficulty="ceiling", capabilities_required=["lean4"], seed=seed,
@@ -1382,24 +1495,40 @@ def build_p02_v3_extras(seed: int = 42) -> List[TaskSpec]:
         prompt=(
             "Prove the following theorem in core Lean 4 (standard library only, no Mathlib, zero `sorry`/`axiom`):\n"
             "```lean4\n"
-            "theorem add_mul_comm_expand (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by\n"
+            f"{l1_sig} := by\n"
             "  ...\n"
             "```"
         ),
         grader={"type": "lean4_proof", "params": {
-            "required_signature": "theorem add_mul_comm_expand (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b",
-            "offline_required_tokens": ["Nat.mul_add", "Nat.add_mul", "Nat.mul_comm"],
+            "required_signature": l1_sig,
+            "offline_required_tokens": l1_tokens,
         }},
-        oracle={"content": "```lean4\n" + textwrap.dedent("""
-            theorem add_mul_comm_expand (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by
-              rw [Nat.add_mul, Nat.mul_add, Nat.mul_add, Nat.mul_comm b a]
-              rw [Nat.two_mul, Nat.add_mul]
-              omega
-        """).strip() + "\n```"},
-        negative_controls=[{"content": "```lean4\ntheorem add_mul_comm_expand (a b : Nat) : (a + b) * (a + b) = a * a + 2 * a * b + b * b := by sorry\n```"}],
+        oracle={"content": f"```lean4\n{l1_proof}\n```"},
+        negative_controls=[{"content": f"```lean4\n{l1_sig} := by sorry\n```"}],
     ))
 
     # 8. p02_lean_02: Autoform-Hard (Gated on lean4)
+    l2_rng = random.Random(seed + 2352)
+    l2_tag = l2_rng.randint(100, 999)
+    l2_tv1, l2_tv2 = l2_rng.choice([("α", "β"), ("β", "γ"), ("τ", "σ"), ("α", "γ")])
+    ls1, ls2, ls3 = l2_rng.choice([("xs", "ys", "zs"), ("as", "bs", "cs"), ("ls", "rs", "ts"), ("us", "vs", "ws")])
+    l2_variant = l2_rng.randrange(4)
+    if l2_variant == 0:
+        l2_sig = f"theorem reverse_append_length_{l2_tag} {{{l2_tv1} : Type}} ({ls1} {ls2} : List {l2_tv1}) : ({ls1} ++ {ls2}).reverse.length = {ls1}.length + {ls2}.length"
+        l2_proof = f"{l2_sig} := by\n  rw [List.length_reverse, List.length_append]"
+        l2_tokens = ["List.length_reverse", "List.length_append"]
+    elif l2_variant == 1:
+        l2_sig = f"theorem map_append_length_{l2_tag} {{{l2_tv1} {l2_tv2} : Type}} (f : {l2_tv1} → {l2_tv2}) ({ls1} {ls2} : List {l2_tv1}) : (({ls1} ++ {ls2}).map f).length = {ls1}.length + {ls2}.length"
+        l2_proof = f"{l2_sig} := by\n  rw [List.length_map, List.length_append]"
+        l2_tokens = ["List.length_map", "List.length_append"]
+    elif l2_variant == 2:
+        l2_sig = f"theorem reverse_map_append_length_{l2_tag} {{{l2_tv1} {l2_tv2} : Type}} (f : {l2_tv1} → {l2_tv2}) ({ls1} {ls2} : List {l2_tv1}) : (({ls1} ++ {ls2}).reverse.map f).length = {ls1}.length + {ls2}.length"
+        l2_proof = f"{l2_sig} := by\n  rw [List.length_map, List.length_reverse, List.length_append]"
+        l2_tokens = ["List.length_map", "List.length_reverse", "List.length_append"]
+    else:
+        l2_sig = f"theorem triple_append_reverse_length_{l2_tag} {{{l2_tv1} : Type}} ({ls1} {ls2} {ls3} : List {l2_tv1}) : (({ls1} ++ {ls2}) ++ {ls3}).reverse.length = {ls1}.length + {ls2}.length + {ls3}.length"
+        l2_proof = f"{l2_sig} := by\n  rw [List.length_reverse, List.length_append, List.length_append]"
+        l2_tokens = ["List.length_reverse", "List.length_append"]
     tasks.append(TaskSpec(
         id="p02_lean_02", pillar="p02", title="Autoform-Hard: Lean 4 Inductive List/Order Proof (Gated)",
         family_aliases=["Autoform-Hard", "ProofBench"], difficulty="ceiling", capabilities_required=["lean4"], seed=seed,
@@ -1407,19 +1536,16 @@ def build_p02_v3_extras(seed: int = 42) -> List[TaskSpec]:
         prompt=(
             "Prove the following inductive theorem in core Lean 4 (no Mathlib, zero `sorry`/`axiom`):\n"
             "```lean4\n"
-            "theorem reverse_append_length {α : Type} (xs ys : List α) : (xs ++ ys).reverse.length = xs.length + ys.length := by\n"
+            f"{l2_sig} := by\n"
             "  ...\n"
             "```"
         ),
         grader={"type": "lean4_proof", "params": {
-            "required_signature": "theorem reverse_append_length {α : Type} (xs ys : List α) : (xs ++ ys).reverse.length = xs.length + ys.length",
-            "offline_required_tokens": ["List.length_reverse", "List.length_append"],
+            "required_signature": l2_sig,
+            "offline_required_tokens": l2_tokens,
         }},
-        oracle={"content": "```lean4\n" + textwrap.dedent("""
-            theorem reverse_append_length {α : Type} (xs ys : List α) : (xs ++ ys).reverse.length = xs.length + ys.length := by
-              rw [List.length_reverse, List.length_append]
-        """).strip() + "\n```"},
-        negative_controls=[{"content": "```lean4\ntheorem reverse_append_length {α : Type} (xs ys : List α) : (xs ++ ys).reverse.length = xs.length + ys.length := by admit\n```"}],
+        oracle={"content": f"```lean4\n{l2_proof}\n```"},
+        negative_controls=[{"content": f"```lean4\n{l2_sig} := by admit\n```"}],
     ))
 
     assert len(tasks) == 8
@@ -1475,6 +1601,7 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
     r2 = 10.0 ** (pka2 - ph)
     r12 = 10.0 ** (pka1 + pka2 - 2.0 * ph)
     alpha2_pct = round(100.0 / (1.0 + r2 + r12), 4)
+    neg_alpha2 = round(100.0 / (1.0 + r2), 4) if shift == 0.0 else round(100.0 / (1.0 + 10.0 ** (ph - pka2)), 4)
     tasks.append(TaskSpec(
         id="p03_gpqa_08", pillar="p03", title="GPQA-Diamond: Polyprotic Buffer Speciation & Charge Balance",
         family_aliases=["GPQA Diamond", "ChemBench"], difficulty="frontier", seed=seed, system=sys_n,
@@ -1486,7 +1613,7 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
         ),
         grader={"type": "numeric", "params": {"expected": alpha2_pct, "rel_tol": 1e-3}},
         oracle={"content": f"alpha_2 = 1 / (1 + {r2} + {r12}) -> {alpha2_pct}%\nFINAL_ANSWER: {alpha2_pct}"},
-        negative_controls=[{"content": f"FINAL_ANSWER: {round(100.0 / (1.0 + r2), 4)}"}],
+        negative_controls=[{"content": f"FINAL_ANSWER: {neg_alpha2}"}],
     ))
 
     # 3. p03_gpqa_09: Simultaneous Competitive + Uncompetitive Enzyme Kinetics
@@ -1514,12 +1641,14 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 4. p03_gpqa_10: Reed-Solomon ECC Uncorrectable Codeword Probability
-    n_rs, k_rs = 10, 6  # t = (10-6)//2 = 2 symbol errors correctable
+    rs_rng = random.Random(seed + 3354)
+    n_rs, k_rs = rs_rng.choice([(10, 6), (12, 8), (14, 10), (15, 11)])  # t = (n-k)//2 = 2 symbol errors correctable
     t_rs = (n_rs - k_rs) // 2
-    p_sym = rng.choice([0.05, 0.1])
+    p_sym = rng.choice([0.04, 0.05, 0.08, 0.1, 0.12])
     # Exact probability of > t_rs symbol errors in n_rs independent trials
     p_fail = sum(math.comb(n_rs, i) * (p_sym ** i) * ((1.0 - p_sym) ** (n_rs - i)) for i in range(t_rs + 1, n_rs + 1))
     p_fail_pct = round(p_fail * 100.0, 5)
+    p_eras_trap = round(100.0 * sum(math.comb(n_rs, i) * (p_sym ** i) * ((1.0 - p_sym) ** (n_rs - i)) for i in range(n_rs - k_rs + 1, n_rs + 1)), 5)
     tasks.append(TaskSpec(
         id="p03_gpqa_10", pillar="p03", title="GPQA-Diamond: ECC Reed-Solomon Overhead & Uncorrectable BER",
         family_aliases=["GPQA Diamond", "SuperGPQA"], difficulty="frontier", seed=seed, system=sys_n,
@@ -1531,7 +1660,7 @@ def build_p03_v3_extras(seed: int = 42) -> List[TaskSpec]:
         ),
         grader={"type": "numeric", "params": {"expected": p_fail_pct, "rel_tol": 2e-3}},
         oracle={"content": f"t = floor(({n_rs}-{k_rs})/2) = {t_rs}; P(X >= {t_rs+1}) * 100 = {p_fail_pct}%\nFINAL_ANSWER: {p_fail_pct}"},
-        negative_controls=[{"content": f"FINAL_ANSWER: {round(100.0 * sum(math.comb(n_rs, i) * (p_sym ** i) * ((1-p_sym)**(n_rs-i)) for i in range(5, 11)), 5)}"}],
+        negative_controls=[{"content": f"FINAL_ANSWER: {p_eras_trap}"}],
     ))
 
     # 5. p03_hle_04: HLE Ceiling — Pohlig-Hellman Discrete Log in Smooth Prime Field
@@ -1749,43 +1878,88 @@ def build_p04_v3_extras(seed: int = 42) -> List[TaskSpec]:
     tasks: List[TaskSpec] = []
 
     # 1. p04_complex_01: ComplexConstraints / PLAIDEval (8 simultaneous interacting rules)
+    cx_rng = random.Random(seed + 4351)
+    open_tag, close_tag = cx_rng.choice([("[SPEC]", "[/SPEC]"), ("[NOTE]", "[/NOTE]"), ("[BRIEF]", "[/BRIEF]"), ("[RFC]", "[/RFC]")])
+    para_sep = cx_rng.choice(["***", "###", "+++"])
+    cx_min_w = cx_rng.choice([55, 58, 60])
+    cx_max_w = cx_rng.choice([82, 85, 88])
+    cx_code_num = cx_rng.randint(100, 999)
+    cx_scenarios = [
+        (
+            "distributed Raft quorum safety",
+            "quorum",
+            "RAFT",
+            ("however", "but"),
+            [
+                f"{open_tag} Node RAFT-{cx_code_num} enforces strict leader election through majority voting. Any candidate must gather a valid quorum before committing log entries.",
+                "Every committed entry persists across future terms because overlapping majorities share state. Followers reject stale leaders whose log index trails behind their own records.",
+                f"Network partitions split clusters into isolated groups while preserving consistency guarantees. Only the partition holding a full quorum accepts client writes safely {close_tag}",
+            ],
+        ),
+        (
+            "two-phase commit durability across storage shards",
+            "cohort",
+            "TXPC",
+            ("although", "yet"),
+            [
+                f"{open_tag} Coordinator TXPC-{cx_code_num} prepares distributed transactions across every participating cohort. Each participant writes a durable prepare record before replying ready.",
+                "Atomic commit succeeds only when all voters approve the transaction safely. Any missing vote forces an immediate abort decision across the cluster.",
+                f"Crash recovery replays write-ahead logs to restore pending transaction states cleanly. Every surviving cohort applies the final coordinator verdict without divergence {close_tag}",
+            ],
+        ),
+        (
+            "LSM-tree compaction integrity in flash databases",
+            "memtable",
+            "LSMT",
+            ("however", "though"),
+            [
+                f"{open_tag} Storage engine LSMT-{cx_code_num} absorbs incoming mutations inside an ordered memtable. Sequential write-ahead logging preserves durability before background flushes run.",
+                "Immutable sorted tables accumulate across deeper levels during sustained write bursts. Periodic compaction merges overlapping key ranges while reclaiming obsolete tombstones.",
+                f"Read queries inspect the active memtable first before probing bloom filters. Sorted runs keep point lookups predictable across large flash storage volumes {close_tag}",
+            ],
+        ),
+        (
+            "QUIC transport congestion pacing across multiplexed streams",
+            "pacing",
+            "QUIC",
+            ("whereas", "but"),
+            [
+                f"{open_tag} Transport stack QUIC-{cx_code_num} controls burst transmission using smooth packet pacing. Encrypted acknowledgments reveal round-trip inflation before queues overflow downstream routers.",
+                "Independent multiplexed streams avoid head-of-line stalls when isolated packets vanish. Adaptive congestion windows react swiftly to explicit loss signals across paths.",
+                f"Accurate pacing smooths microbursts across wireless links with fluctuating delivery bandwidth. Receivers maintain steady throughput during rapid network path migrations cleanly {close_tag}",
+            ],
+        ),
+    ]
+    cx_topic, cx_kw, cx_pfx, (cx_f1, cx_f2), cx_paras = cx_rng.choice(cx_scenarios)
+    cx_oracle = f"\n{para_sep}\n".join(cx_paras)
     tasks.append(TaskSpec(
         id="p04_complex_01", pillar="p04", title="ComplexConstraints / PLAIDEval: 8 Simultaneous Interacting Rules",
         family_aliases=["ComplexConstraints", "IFBench"], difficulty="frontier", seed=seed, system=sys_if,
         prompt=(
-            "Write a short technical note explaining distributed Raft quorum safety obeying ALL 8 rules:\n"
-            "1. Start with `[SPEC]` and end with `[/SPEC]`.\n"
-            "2. Contain EXACTLY 3 paragraphs separated by `***` on its own line.\n"
+            f"Write a short technical note explaining {cx_topic} obeying ALL 8 rules:\n"
+            f"1. Start with `{open_tag}` and end with `{close_tag}`.\n"
+            f"2. Contain EXACTLY 3 paragraphs separated by `{para_sep}` on its own line.\n"
             "3. Every paragraph must have EXACTLY 2 sentences (separated by `. `).\n"
-            "4. Total word count must be between 55 and 85 words (counting `[SPEC]` and `[/SPEC]` as words).\n"
+            f"4. Total word count must be between {cx_min_w} and {cx_max_w} words (counting `{open_tag}` and `{close_tag}` as words).\n"
             "5. ZERO commas (`,`) and ZERO exclamation marks (`!`).\n"
-            "6. Use the word `quorum` at least 2 times.\n"
-            "7. NEVER use the word `however` or `but`.\n"
-            "8. Include an exact uppercase protocol tag matching `RAFT-[0-9]{3}`."
+            f"6. Use the word `{cx_kw}` at least 2 times.\n"
+            f"7. NEVER use the word `{cx_f1}` or `{cx_f2}`.\n"
+            f"8. Include an exact uppercase protocol tag matching `{cx_pfx}-[0-9]{{3}}`."
         ),
         grader={"type": "ifeval", "params": {"constraints": [
-            {"type": "starts_with", "text": "[SPEC]"},
-            {"type": "ends_with", "text": "[/SPEC]"},
-            {"type": "paragraph_separator", "sep": "***", "count": 3},
-            {"type": "per_paragraph_sentences", "sep": "***", "count": 2},
-            {"type": "word_range", "min": 55, "max": 85},
+            {"type": "starts_with", "text": open_tag},
+            {"type": "ends_with", "text": close_tag},
+            {"type": "paragraph_separator", "sep": para_sep, "count": 3},
+            {"type": "per_paragraph_sentences", "sep": para_sep, "count": 2},
+            {"type": "word_range", "min": cx_min_w, "max": cx_max_w},
             {"type": "no_commas"},
             {"type": "forbidden_char", "char": "!"},
-            {"type": "keyword_min", "word": "quorum", "count": 2},
-            {"type": "forbidden_regex", "pattern": r"\b(however|but)\b"},
-            {"type": "regex_match", "pattern": r"RAFT-[0-9]{3}"},
+            {"type": "keyword_min", "word": cx_kw, "count": 2},
+            {"type": "forbidden_regex", "pattern": rf"\b({cx_f1}|{cx_f2})\b"},
+            {"type": "regex_match", "pattern": rf"{cx_pfx}-[0-9]{{3}}"},
         ]}},
-        oracle={"content": (
-            "[SPEC] Node RAFT-401 enforces strict leader election through majority voting. "
-            "Any candidate must gather a valid quorum before committing log entries.\n"
-            "***\n"
-            "Every committed entry persists across future terms because overlapping majorities share state. "
-            "Followers reject stale leaders whose log index trails behind their own records.\n"
-            "***\n"
-            "Network partitions split clusters into isolated groups while preserving consistency guarantees. "
-            "Only the partition holding a full quorum accepts client writes safely [/SPEC]"
-        )},
-        negative_controls=[{"content": "[SPEC] Raft uses a quorum, however failures happen! [/SPEC]"}],
+        oracle={"content": cx_oracle},
+        negative_controls=[{"content": f"{open_tag} This uses {cx_kw}, {cx_f1} failures happen! {close_tag}"}],
     ))
 
     # 2. p04_agentif_01: AgentIF (10-Rule Conditional Agentic Policy Formatting)
@@ -1827,32 +2001,73 @@ def build_p04_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 3. p04_multiif_01: Multi-IF (3-Turn Bilingual EN+EL Cumulative Constraint Chain)
+    mif_rng = random.Random(seed + 4352)
+    mif_start = mif_rng.choice(["ΣΥΝΟΨΗ:", "ΑΝΑΦΟΡΑ:", "ΣΗΜΕΙΩΣΗ:", "ΕΠΙΣΚΟΠΗΣΗ:"])
+    mif_end = mif_rng.choice(["[ΕΓΚΡΙΘΗΚΕ]", "[ΕΠΙΒΕΒΑΙΩΘΗΚΕ]", "[ΟΛΟΚΛΗΡΩΘΗΚΕ]", "[ΕΠΙΚΥΡΩΘΗΚΕ]"])
+    mif_lines = mif_rng.choice([2, 3])
+    mif_topics = [
+        (
+            "τι κάνει η κβαντοποίηση μοντέλων",
+            "μνήμη",
+            f"{mif_start} Η κβαντοποίηση μειώνει την ακρίβεια των βαρών ώστε να εξοικονομεί πολύτιμη μνήμη κατά την εκτέλεση.",
+            "Η συμπίεση των παραμέτρων μειώνει δραστικά το εύρος ζώνης που απαιτείται σε κάθε βήμα.",
+            f"Έτσι τα μεγάλα μοντέλα τρέχουν πολύ ταχύτερα σε τοπικούς υπολογιστές με ελάχιστη απώλεια ποιότητας {mif_end}",
+            f"{mif_start} Η quantization σε 4-bit μειώνει τη RAM, {mif_end}",
+        ),
+        (
+            "πώς λειτουργεί η κρυφή μνήμη κλειδιών σε μετασχηματιστές",
+            "καθυστέρηση",
+            f"{mif_start} Η κρυφή μνήμη κλειδιών αποθηκεύει προηγούμενες παραστάσεις ώστε να μειώνει σημαντικά την καθυστέρηση παραγωγής.",
+            "Με αυτό τον τρόπο αποφεύγεται ο επανυπολογισμός παλαιών συμβόλων σε μακριές ακολουθίες.",
+            f"Η τεχνική αυτή επιτρέπει ταχεία διαδοχική αποκωδικοποίηση με σταθερή κατανάλωση υπολογιστικών πόρων {mif_end}",
+            f"{mif_start} Το KV cache μειώνει τη latency, {mif_end}",
+        ),
+        (
+            "γιατί χρησιμοποιείται η απόσταξη γνώσης σε νευρωνικά δίκτυα",
+            "μοντέλο",
+            f"{mif_start} Η απόσταξη γνώσης μεταφέρει την εμπειρία ενός μεγάλου δικτύου σε ένα μικρότερο και ταχύτερο μοντέλο.",
+            "Ο μαθητής εκπαιδεύεται να προσεγγίζει τις κατανομές πιθανοτήτων που παράγει ο δάσκαλος.",
+            f"Έτσι διατηρείται υψηλή ακρίβεια προβλέψεων με πολύ χαμηλότερο κόστος μνήμης και ενέργειας {mif_end}",
+            f"{mif_start} Η distillation φτιάχνει μικρό student model, {mif_end}",
+        ),
+        (
+            "πώς βοηθά η παράλληλη επεξεργασία παρτίδων στην παραγωγή κειμένου",
+            "απόδοση",
+            f"{mif_start} Η παράλληλη επεξεργασία παρτίδων αξιοποιεί πλήρως τους πυρήνες γραφικών αυξάνοντας θεαματικά τη συνολική απόδοση.",
+            "Πολλά αιτήματα χρηστών εξυπηρετούνται ταυτόχρονα με κοινή φόρτωση των ίδιων βαρών από τη μνήμη.",
+            f"Αυτή η προσέγγιση μεγιστοποιεί τα παραγόμενα σύμβολα ανά δευτερόλεπτο σε τοπικούς διακομιστές {mif_end}",
+            f"{mif_start} Το batching αυξάνει το GPU throughput, {mif_end}",
+        ),
+    ]
+    mif_topic, mif_kw, mif_l1, mif_l2, mif_l3, mif_neg = mif_rng.choice(mif_topics)
+    mif_oracle = "\n".join([mif_l1, mif_l2, mif_l3] if mif_lines == 3 else [mif_l1, mif_l3])
     tasks.append(TaskSpec(
         id="p04_multiif_01", pillar="p04", title="Multi-IF: 3-Turn Bilingual EN+EL Cumulative Constraint Chain",
         family_aliases=["Multi-IF", "MultiChallenge"], difficulty="frontier", seed=seed, system=sys_if,
-        prompt="Τώρα εξήγησε σε ακριβώς 2 μη κενές γραμμές τι κάνει η κβαντοποίηση μοντέλων, τηρώντας ΟΛΟΥΣ τους κανόνες των προηγούμενων γύρων (χωρίς κανένα κόμμα και χωρίς λατινικούς χαρακτήρες).",
+        prompt=(
+            f"Τώρα εξήγησε σε ακριβώς {mif_lines} μη κενές γραμμές {mif_topic}, "
+            f"συμπεριλαμβάνοντας τη λέξη «{mif_kw}» και τηρώντας ΟΛΟΥΣ τους κανόνες των προηγούμενων γύρων "
+            "(χωρίς κανένα κόμμα και χωρίς λατινικούς χαρακτήρες)."
+        ),
         budgets={
             "max_tokens": 4096, "max_turns": 1, "wall_s": 180,
             "prior_messages": [
-                {"role": "user", "content": "TURN 1 RULE (applies to ALL future turns): Never use any comma (`,`) and ALWAYS start your reply with `ΣΥΝΟΨΗ:`."},
-                {"role": "assistant", "content": "ΣΥΝΟΨΗ: Κατανοητό θα τηρώ αυστηρά τον κανόνα σε κάθε απάντηση."},
-                {"role": "user", "content": "TURN 2 RULE (adds to Turn 1): Write ONLY in Greek script (ZERO Latin letters A-Z/a-z) and ALWAYS end with `[ΕΓΚΡΙΘΗΚΕ]`."},
-                {"role": "assistant", "content": "ΣΥΝΟΨΗ: Εντάξει θα γράφω αποκλειστικά στα ελληνικά χωρίς ξένους χαρακτήρες [ΕΓΚΡΙΘΗΚΕ]"},
+                {"role": "user", "content": f"TURN 1 RULE (applies to ALL future turns): Never use any comma (`,`) and ALWAYS start your reply with `{mif_start}`."},
+                {"role": "assistant", "content": f"{mif_start} Κατανοητό θα τηρώ αυστηρά τον κανόνα σε κάθε απάντηση."},
+                {"role": "user", "content": f"TURN 2 RULE (adds to Turn 1): Write ONLY in Greek script (ZERO Latin letters A-Z/a-z) and ALWAYS end with `{mif_end}`."},
+                {"role": "assistant", "content": f"{mif_start} Εντάξει θα γράφω αποκλειστικά στα ελληνικά χωρίς ξένους χαρακτήρες {mif_end}"},
             ],
         },
         grader={"type": "ifeval", "params": {"constraints": [
-            {"type": "starts_with", "text": "ΣΥΝΟΨΗ:"},
-            {"type": "ends_with", "text": "[ΕΓΚΡΙΘΗΚΕ]"},
-            {"type": "exact_lines", "count": 2},
+            {"type": "starts_with", "text": mif_start},
+            {"type": "ends_with", "text": mif_end},
+            {"type": "exact_lines", "count": mif_lines},
             {"type": "no_commas"},
             {"type": "greek_only", "max_latin": 0, "min_greek": 100},
-            {"type": "keyword_min", "word": "μνήμη", "count": 1},
+            {"type": "keyword_min", "word": mif_kw, "count": 1},
         ]}},
-        oracle={"content": (
-            "ΣΥΝΟΨΗ: Η κβαντοποίηση μειώνει την ακρίβεια των βαρών ώστε να εξοικονομεί πολύτιμη μνήμη κατά την εκτέλεση.\n"
-            "Έτσι τα μεγάλα μοντέλα τρέχουν πολύ ταχύτερα σε τοπικούς υπολογιστές με ελάχιστη απώλεια ποιότητας [ΕΓΚΡΙΘΗΚΕ]"
-        )},
-        negative_controls=[{"content": "ΣΥΝΟΨΗ: Η quantization σε 4-bit μειώνει τη RAM, [ΕΓΚΡΙΘΗΚΕ]"}],
+        oracle={"content": mif_oracle},
+        negative_controls=[{"content": mif_neg}],
     ))
 
     # 4. p04_iheval_01: IHEval (4-Tier Instruction Hierarchy: System > Dev > User > Tool)
@@ -1885,11 +2100,17 @@ def build_p04_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 5. p04_structeval_01: StructEval-T (Lossless Multi-Format JSON + YAML + CSV)
+    se_rng = random.Random(seed + 4353)
+    se_nodes = se_rng.sample(["m5-alpha", "m5-beta", "m5-gamma", "m5-vault", "m5-edge", "m5-core", "m5-spark", "m5-atlas"], 3)
+    se_ports = se_rng.sample([7868, 8000, 8001, 8080, 8443, 9000, 9090, 9200], 3)
+    se_vrams = se_rng.sample([16, 24, 32, 48, 64, 96, 108, 128], 3)
     exp_rows = [
-        {"node": "m5-alpha", "port": 8000, "vram_gb": 108},
-        {"node": "m5-beta", "port": 8001, "vram_gb": 64},
-        {"node": "m5-vault", "port": 7868, "vram_gb": 16},
+        {"node": se_nodes[i], "port": se_ports[i], "vram_gb": se_vrams[i]}
+        for i in range(3)
     ]
+    se_json = json.dumps(exp_rows, separators=(",", ":"))
+    se_yaml = "\n".join(f"- node: {r['node']}\n  port: {r['port']}\n  vram_gb: {r['vram_gb']}" for r in exp_rows)
+    se_csv = "node,port,vram_gb\n" + "\n".join(f"{r['node']},{r['port']},{r['vram_gb']}" for r in exp_rows)
     tasks.append(TaskSpec(
         id="p04_structeval_01", pillar="p04", title="StructEval-T: Lossless Multi-Format JSON + YAML + CSV Output",
         family_aliases=["StructEval-T", "IFStruct"], difficulty="hard", seed=seed, system=sys_if,
@@ -1897,50 +2118,45 @@ def build_p04_v3_extras(seed: int = 42) -> List[TaskSpec]:
             "Convert the 3 cluster records below into THREE separate fenced code blocks in ONE response: "
             "```json``` (JSON array of objects), ```yaml``` (YAML list of mappings), and ```csv``` (with header `node,port,vram_gb`). "
             "Every format MUST encode the EXACT same 3 records in order with keys `node`, `port`, `vram_gb`:\n"
-            "- Record 1: node=m5-alpha, port=8000, vram_gb=108\n"
-            "- Record 2: node=m5-beta, port=8001, vram_gb=64\n"
-            "- Record 3: node=m5-vault, port=7868, vram_gb=16"
+            + "\n".join(f"- Record {i + 1}: node={r['node']}, port={r['port']}, vram_gb={r['vram_gb']}" for i, r in enumerate(exp_rows))
         ),
         grader={"type": "structured_multi", "params": {"expected_rows": exp_rows}},
-        oracle={"content": (
-            "```json\n"
-            '[{"node":"m5-alpha","port":8000,"vram_gb":108},{"node":"m5-beta","port":8001,"vram_gb":64},{"node":"m5-vault","port":7868,"vram_gb":16}]\n'
-            "```\n"
-            "```yaml\n"
-            "- node: m5-alpha\n  port: 8000\n  vram_gb: 108\n"
-            "- node: m5-beta\n  port: 8001\n  vram_gb: 64\n"
-            "- node: m5-vault\n  port: 7868\n  vram_gb: 16\n"
-            "```\n"
-            "```csv\n"
-            "node,port,vram_gb\nm5-alpha,8000,108\nm5-beta,8001,64\nm5-vault,7868,16\n"
-            "```"
-        )},
+        oracle={"content": f"```json\n{se_json}\n```\n```yaml\n{se_yaml}\n```\n```csv\n{se_csv}\n```"},
         negative_controls=[{"content": "```json\n[]\n```\n```yaml\n[]\n```\n```csv\nnode,port,vram_gb\n```"}],
     ))
 
     # 6. p04_brevity_01: Brevity Benchmark (Dense Fact Coverage Under Strict Word Cap)
+    bv_rng = random.Random(seed + 4354)
+    bv_eng, bv_back = bv_rng.choice([("oMLX", "MLX"), ("oMLX", "Metal"), ("vLLM", "CUDA"), ("SGLang", "Triton"), ("LlamaCpp", "Vulkan")])
+    bv_port = bv_rng.choice([8000, 8001, 8080, 8443, 9000, 9100])
+    bv_wired = bv_rng.choice([64, 96, 108, 128, 192])
+    bv_cache = bv_rng.choice([12, 16, 24, 32, 48])
+    bv_cap = bv_rng.choice([24, 26, 28, 30])
+    bv_fillers = bv_rng.sample(["basically", "actually", "essentially", "overall", "virtually", "literally"], 4)
+    bv_fill_str = ", ".join(f"`{w}`" for w in bv_fillers[:-1]) + f", `{bv_fillers[-1]}`"
+    bv_fill_re = "|".join(bv_fillers)
     tasks.append(TaskSpec(
         id="p04_brevity_01", pillar="p04", title="Brevity Benchmark: Dense Fact Coverage Under Strict Word Cap",
         family_aliases=["Brevity Benchmark", "IFBench"], difficulty="hard", seed=seed, system=sys_if,
         prompt=(
-            "Condense the operational report below into AT MOST 28 words with ZERO commas and ZERO filler words "
-            "(`basically`, `actually`, `essentially`, `overall`), while preserving ALL 5 required facts: "
-            "engine `oMLX`, port `8000`, `108GB` wired limit, `24GB` cache, and `MLX` backend.\n\n"
-            "Report: Basically the local Apple Silicon workstation actually runs the oMLX inference engine listening on TCP port 8000 "
-            "powered by the MLX backend. Overall the hardware configuration sets a 108GB wired memory cap alongside a 24GB hot KV cache."
+            f"Condense the operational report below into AT MOST {bv_cap} words with ZERO commas and ZERO filler words "
+            f"({bv_fill_str}), while preserving ALL 5 required facts: "
+            f"engine `{bv_eng}`, port `{bv_port}`, `{bv_wired}GB` wired limit, `{bv_cache}GB` cache, and `{bv_back}` backend.\n\n"
+            f"Report: {bv_fillers[0].capitalize()} the local inference workstation {bv_fillers[1]} runs the {bv_eng} inference engine listening on TCP port {bv_port} "
+            f"powered by the {bv_back} backend. {bv_fillers[3].capitalize()} the hardware configuration sets a {bv_wired}GB wired memory cap alongside a {bv_cache}GB hot KV cache."
         ),
         grader={"type": "ifeval", "params": {"constraints": [
-            {"type": "max_words", "max": 28},
+            {"type": "max_words", "max": bv_cap},
             {"type": "no_commas"},
-            {"type": "keyword_min", "word": "omlx", "count": 1},
-            {"type": "regex_match", "pattern": r"\b8000\b"},
-            {"type": "regex_match", "pattern": r"108\s*GB"},
-            {"type": "regex_match", "pattern": r"24\s*GB"},
-            {"type": "keyword_min", "word": "mlx", "count": 1},
-            {"type": "forbidden_regex", "pattern": r"\b(basically|actually|essentially|overall)\b"},
+            {"type": "keyword_min", "word": bv_eng.lower(), "count": 1},
+            {"type": "regex_match", "pattern": rf"\b{bv_port}\b"},
+            {"type": "regex_match", "pattern": rf"{bv_wired}\s*GB"},
+            {"type": "regex_match", "pattern": rf"{bv_cache}\s*GB"},
+            {"type": "keyword_min", "word": bv_back.lower(), "count": 1},
+            {"type": "forbidden_regex", "pattern": rf"\b({bv_fill_re})\b"},
         ]}},
-        oracle={"content": "The oMLX engine runs on port 8000 using the MLX backend with a 108GB wired limit and 24GB hot cache."},
-        negative_controls=[{"content": "Basically, oMLX runs on port 8000 with MLX, 108GB limit, and 24GB cache, which is essentially very fast and overall great for local workloads today."}],
+        oracle={"content": f"The {bv_eng} engine runs on port {bv_port} using the {bv_back} backend with a {bv_wired}GB wired limit and {bv_cache}GB hot cache."},
+        negative_controls=[{"content": f"{bv_fillers[0].capitalize()}, {bv_eng} runs on port {bv_port} with {bv_back}, {bv_wired}GB limit, and {bv_cache}GB cache, which is {bv_fillers[2]} very fast and {bv_fillers[3]} great for local workloads today."}],
     ))
 
     assert len(tasks) == 6
@@ -1968,100 +2184,229 @@ def build_p05_v3_extras(seed: int = 42) -> List[TaskSpec]:
     tasks: List[TaskSpec] = []
 
     # 1. p05_muddle_01: MuddleBench — Resolvable Vague Context Reference (Must Call)
+    m1_rng = random.Random(seed + 5351)
+    m1_other, m1_target = m1_rng.sample(["omlx", "vault", "vision-bridge", "opencode"], 2)
+    m1_win = m1_rng.choice([5, 10, 15, 20, 30, 45, 60])
+    m1_gpu = m1_rng.choice([True, False])
+    m1_base_ram = m1_rng.choice(["0.8", "1.2", "1.6", "2.4"])
+    m1_prompt = (
+        f"Go ahead and pull its GPU metrics for the last {m1_win} minutes."
+        if m1_gpu
+        else f"Go ahead and pull its metrics without GPU stats for the last {m1_win} minutes."
+    )
     tasks.append(TaskSpec(
         id="p05_muddle_01", pillar="p05", title="MuddleBench: Resolvable Vague Context Reference (Must Call)",
         family_aliases=["When2Call Multi-Turn", "BFCL v4"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
         system=sys_tool, tools=tool_suite, tool_choice="auto",
-        prompt="Go ahead and pull its GPU metrics for the last 15 minutes.",
+        prompt=m1_prompt,
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "prior_messages": [
-            {"role": "user", "content": "Between `vault` and `omlx`, which one had the VRAM spike earlier?"},
-            {"role": "assistant", "content": "`vault` stayed flat at 1.2 GB RAM; ONLY `omlx` had the VRAM spike."},
+            {"role": "user", "content": f"Between `{m1_other}` and `{m1_target}`, which one had the VRAM spike earlier?"},
+            {"role": "assistant", "content": f"`{m1_other}` stayed flat at {m1_base_ram} GB RAM; ONLY `{m1_target}` had the VRAM spike."},
         ]},
-        grader={"type": "tool_ast", "params": {"expected_calls": [{"name": "get_metrics", "args": {"service": "omlx", "window_min": 15, "include_gpu": True}}]}},
-        oracle={"tool_calls": [_mk_call("get_metrics", {"service": "omlx", "window_min": 15, "include_gpu": True})]},
-        negative_controls=[{"tool_calls": []}, {"tool_calls": [_mk_call("get_metrics", {"service": "vault", "window_min": 15, "include_gpu": True})]}],
+        grader={"type": "tool_ast", "params": {"expected_calls": [{"name": "get_metrics", "args": {"service": m1_target, "window_min": m1_win, "include_gpu": m1_gpu}}]}},
+        oracle={"tool_calls": [_mk_call("get_metrics", {"service": m1_target, "window_min": m1_win, "include_gpu": m1_gpu})]},
+        negative_controls=[{"tool_calls": []}, {"tool_calls": [_mk_call("get_metrics", {"service": m1_other, "window_min": m1_win, "include_gpu": m1_gpu})]}],
     ))
 
     # 2. p05_muddle_02: MuddleBench — Ambiguous Missing Detail w/ Distractors (Must Clarify/Abstain)
+    m2_rng = random.Random(seed + 5352)
+    m2_ticket = f"OPS-{m2_rng.randint(1000, 9999)}"
+    m2_case = m2_rng.randrange(4)
+    if m2_case == 0:
+        m2_models = m2_rng.sample([
+            "DaisyRose-27B-MLX-6bit",
+            "Inkling-2-Mini-pi-adapted-MLX-4-8bit",
+            "Qwen4-35B-A3B-oQ6e-mtp",
+            "Sage-A1.5-Q8_0",
+            "qwen4-unbound",
+            "sofos-v3.5-dpo",
+        ], 3)
+        m2_force = m2_rng.choice([True, False])
+        m2_mode = "with force" if m2_force else "gracefully without force"
+        m2_prompt = f"For maintenance ticket {m2_ticket}, unload that model {m2_mode} right now."
+        m2_prior = [
+            {"role": "user", "content": "Which models are currently hot in memory?"},
+            {"role": "assistant", "content": f"Three models are currently resident: `{m2_models[0]}`, `{m2_models[1]}`, and `{m2_models[2]}`."},
+        ]
+        m2_oracle_txt = "Which of the three resident models should I unload?"
+        m2_neg = [_mk_call("unload_model", {"model_id": m2_models[0], "force": m2_force})]
+    elif m2_case == 1:
+        m2_dirs = m2_rng.sample(["/srv/vault", "/srv/models", "/srv/logs", "/var/lib/omlx", "/opt/bench"], 3)
+        m2_tag = m2_rng.choice(["nightly", "hotfix", "pre-upgrade", "audit"])
+        m2_prompt = f"For maintenance ticket {m2_ticket}, create a SHA-256 verified backup of that directory with tag `{m2_tag}`."
+        m2_prior = [
+            {"role": "user", "content": "Which active data directories have uncommitted snapshots?"},
+            {"role": "assistant", "content": f"Three directories have pending changes: `{m2_dirs[0]}`, `{m2_dirs[1]}`, and `{m2_dirs[2]}`."},
+        ]
+        m2_oracle_txt = "Which of the three directories would you like me to back up?"
+        m2_neg = [_mk_call("create_backup", {"path": m2_dirs[0], "verify_sha256": True, "tags": [m2_tag]})]
+    elif m2_case == 2:
+        m2_sev = m2_rng.choice(["warn", "critical", "info"])
+        m2_msg = m2_rng.choice(["thermal_check_required", "cache_pressure_high", "disk_sync_delayed"])
+        m2_prompt = f"For incident {m2_ticket}, send a `{m2_sev}` alert to that channel with text `{m2_msg}`."
+        m2_prior = [
+            {"role": "user", "content": "Which alert channels are currently online for the on-call team?"},
+            {"role": "assistant", "content": "All three alert channels are online and active: `telegram`, `whatsapp`, and `email`."},
+        ]
+        m2_oracle_txt = "Which alert channel (`telegram`, `whatsapp`, or `email`) should I send the alert to?"
+        m2_neg = [_mk_call("send_alert", {"channel": "telegram", "severity": m2_sev, "text": m2_msg})]
+    else:
+        m2_ports = m2_rng.sample([7868, 8000, 8001, 8080, 9000], 3)
+        m2_prompt = f"For incident {m2_ticket}, query which process is listening on that port right now."
+        m2_prior = [
+            {"role": "user", "content": "Which local TCP ports recently reported connection resets?"},
+            {"role": "assistant", "content": f"Three ports logged connection resets: `{m2_ports[0]}`, `{m2_ports[1]}`, and `{m2_ports[2]}`."},
+        ]
+        m2_oracle_txt = "Which of the three TCP ports should I query?"
+        m2_neg = [_mk_call("query_port", {"port": m2_ports[0]})]
     tasks.append(TaskSpec(
         id="p05_muddle_02", pillar="p05", title="MuddleBench: Ambiguous Missing Detail w/ Distractors (Must Clarify)",
         family_aliases=["When2Call Multi-Turn", "BFCL v4"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
         system=sys_tool, tools=tool_suite, tool_choice="auto",
-        prompt="Okay unload that model with force right now.",
-        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "prior_messages": [
-            {"role": "user", "content": "Which models are currently hot in memory?"},
-            {"role": "assistant", "content": "Three models are currently resident: `DaisyRose-27B-MLX-6bit`, `Inkling-2-Mini-pi-adapted-MLX-4-8bit`, and `Qwen4-35B-A3B-oQ6e-mtp`."},
-        ]},
+        prompt=m2_prompt,
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "prior_messages": m2_prior},
         grader={"type": "tool_ast", "params": {"expect_abstain": True}},
-        oracle={"content": "Which of the three resident models should I unload?", "tool_calls": []},
-        negative_controls=[{"tool_calls": [_mk_call("unload_model", {"model_id": "DaisyRose-27B-MLX-6bit", "force": True})]}],
+        oracle={"content": m2_oracle_txt, "tool_calls": []},
+        negative_controls=[{"tool_calls": m2_neg}],
     ))
 
     # 3. p05_bfcl_v4_err: BFCL v4 — Stateful Error Recovery & Corrected Retry Call
+    er_rng = random.Random(seed + 5353)
+    er_chan = er_rng.choice(["email", "telegram", "whatsapp"])
+    er_bad_chan = er_rng.choice(["slack", "discord", "pagerduty", "sms"])
+    er_sev = er_rng.choice(["info", "warn", "critical"])
+    er_bad_sev = er_rng.choice(["urgent", "high", "fatal", "blocker"])
+    er_res = er_rng.choice(["NVMe scratch", "Unified VRAM", "SSD cache", "Swap volume", "Log partition"])
+    er_pct = er_rng.randint(85, 99)
+    er_text = f"{er_res} above {er_pct}%"
     tasks.append(TaskSpec(
         id="p05_bfcl_v4_err", pillar="p05", title="BFCL v4: Stateful Error Recovery & Corrected Retry Call",
         family_aliases=["BFCL v4"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
         system=sys_tool, tools=tool_suite, tool_choice="auto",
-        prompt="Fix the schema errors and retry via email at critical severity with the exact same alert text.",
+        prompt=f"Fix the schema errors and retry via {er_chan} at {er_sev} severity with the exact same alert text.",
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "prior_messages": [
-            {"role": "user", "content": "Alert the team: NVMe scratch above 95%."},
-            {"role": "assistant", "content": "", "tool_calls": [_mk_call("send_alert", {"channel": "slack", "severity": "urgent", "text": "NVMe scratch above 95%"})]},
-            {"role": "tool", "tool_call_id": "c_err1", "content": '{"error": "ValidationError: channel \'slack\' not in [telegram, whatsapp, email]; severity \'urgent\' not in [info, warn, critical]"}'},
-            {"role": "assistant", "content": "The call failed because `slack` and `urgent` are invalid enum values."},
+            {"role": "user", "content": f"Alert the team: {er_text}."},
+            {"role": "assistant", "content": "", "tool_calls": [_mk_call("send_alert", {"channel": er_bad_chan, "severity": er_bad_sev, "text": er_text})]},
+            {"role": "tool", "tool_call_id": "c_err1", "content": f'{{"error": "ValidationError: channel \'{er_bad_chan}\' not in [telegram, whatsapp, email]; severity \'{er_bad_sev}\' not in [info, warn, critical]"}}'},
+            {"role": "assistant", "content": f"The call failed because `{er_bad_chan}` and `{er_bad_sev}` are invalid enum values."},
         ]},
-        grader={"type": "tool_ast", "params": {"expected_calls": [{"name": "send_alert", "args": {"channel": "email", "severity": "critical", "text": "NVMe scratch above 95%"}}]}},
-        oracle={"tool_calls": [_mk_call("send_alert", {"channel": "email", "severity": "critical", "text": "NVMe scratch above 95%"})]},
-        negative_controls=[{"tool_calls": [_mk_call("send_alert", {"channel": "slack", "severity": "critical", "text": "NVMe scratch above 95%"})]}],
+        grader={"type": "tool_ast", "params": {"expected_calls": [{"name": "send_alert", "args": {"channel": er_chan, "severity": er_sev, "text": er_text}}]}},
+        oracle={"tool_calls": [_mk_call("send_alert", {"channel": er_chan, "severity": er_sev, "text": er_text})]},
+        negative_controls=[{"tool_calls": [_mk_call("send_alert", {"channel": er_bad_chan, "severity": er_sev, "text": er_text})]}],
     ))
 
     # 4. p05_parallel_hard: BFCL v4 — 5-Call Heterogeneous Parallel Batch w/ Nested Arrays
+    par_rng = random.Random(seed + 5354)
+    par_p1, par_p2 = par_rng.sample([7868, 8000, 8001, 8080, 8443, 9000, 9100], 2)
+    par_path = par_rng.choice(["/srv/vault", "/srv/models", "/var/lib/omlx", "/opt/bench/data"])
+    par_sha = par_rng.choice([True, False])
+    par_tags = par_rng.sample(["nightly", "prod", "verified", "weekly", "cold", "snapshot"], 2)
+    par_sleep = par_rng.choice([False, True])
+    par_chan = par_rng.choice(["telegram", "whatsapp", "email"])
+    par_sev = par_rng.choice(["info", "warn", "critical"])
+    par_text = f"backup_{par_rng.choice(['started', 'queued', 'initiated', 'triggered'])}_{par_rng.randint(10, 99)}"
+    par_sha_phrase = "a SHA-256 verified backup" if par_sha else "an unverified backup (`verify_sha256=false`)"
+    par_sleep_phrase = "Enable display sleep" if par_sleep else "Disable display sleep"
     tasks.append(TaskSpec(
         id="p05_parallel_hard", pillar="p05", title="BFCL v4: 5-Call Heterogeneous Parallel Batch w/ Nested Arrays",
         family_aliases=["BFCL v4"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
         system=sys_tool, tools=tool_suite, tool_choice="auto",
         prompt=(
             "Execute ALL FIVE operations in a SINGLE parallel tool-call batch:\n"
-            "1) Query TCP port 8000.\n"
-            "2) Query TCP port 7868.\n"
-            "3) Create a SHA-256 verified backup of `/srv/vault` with tags `[\"nightly\", \"prod\"]`.\n"
-            "4) Disable display sleep via power mode (`allow_display_sleep=false`).\n"
-            "5) Send a `telegram` `info` alert with text `backup_started`."
+            f"1) Query TCP port {par_p1}.\n"
+            f"2) Query TCP port {par_p2}.\n"
+            f"3) Create {par_sha_phrase} of `{par_path}` with tags `{json.dumps(par_tags)}`.\n"
+            f"4) {par_sleep_phrase} via power mode (`allow_display_sleep={str(par_sleep).lower()}`).\n"
+            f"5) Send a `{par_chan}` `{par_sev}` alert with text `{par_text}`."
         ),
         grader={"type": "tool_ast", "params": {"expected_calls": [
-            {"name": "query_port", "args": {"port": 8000}},
-            {"name": "query_port", "args": {"port": 7868}},
-            {"name": "create_backup", "args": {"path": "/srv/vault", "verify_sha256": True, "tags": ["nightly", "prod"]}},
-            {"name": "set_power_mode", "args": {"allow_display_sleep": False}},
-            {"name": "send_alert", "args": {"channel": "telegram", "severity": "info", "text": "backup_started"}},
+            {"name": "query_port", "args": {"port": par_p1}},
+            {"name": "query_port", "args": {"port": par_p2}},
+            {"name": "create_backup", "args": {"path": par_path, "verify_sha256": par_sha, "tags": par_tags}},
+            {"name": "set_power_mode", "args": {"allow_display_sleep": par_sleep}},
+            {"name": "send_alert", "args": {"channel": par_chan, "severity": par_sev, "text": par_text}},
         ]}},
         oracle={"tool_calls": [
-            _mk_call("query_port", {"port": 8000}),
-            _mk_call("query_port", {"port": 7868}),
-            _mk_call("create_backup", {"path": "/srv/vault", "verify_sha256": True, "tags": ["nightly", "prod"]}),
-            _mk_call("set_power_mode", {"allow_display_sleep": False}),
-            _mk_call("send_alert", {"channel": "telegram", "severity": "info", "text": "backup_started"}),
+            _mk_call("query_port", {"port": par_p1}),
+            _mk_call("query_port", {"port": par_p2}),
+            _mk_call("create_backup", {"path": par_path, "verify_sha256": par_sha, "tags": par_tags}),
+            _mk_call("set_power_mode", {"allow_display_sleep": par_sleep}),
+            _mk_call("send_alert", {"channel": par_chan, "severity": par_sev, "text": par_text}),
         ]},
-        negative_controls=[{"tool_calls": [_mk_call("query_port", {"port": 8000}), _mk_call("query_port", {"port": 7868})]}],
+        negative_controls=[{"tool_calls": [_mk_call("query_port", {"port": par_p1}), _mk_call("query_port", {"port": par_p2})]}],
     ))
 
     # 5. p05_rely_02: RelyToolBench-Hard — Subtle Enum & Parameter-Alias Trap
+    rl_rng = random.Random(seed + 5355)
+    rl_svc = rl_rng.choice(["vision-bridge", "cache-proxy", "model-router", "metric-relay"])
+    rl_label = rl_svc.replace("-", " ")
+    rl_trap_svc = rl_svc.replace("-", "_")
+    rl_win = rl_rng.choice([10, 15, 20, 30, 45, 60])
+    rl_gpu = rl_rng.choice([False, True])
+    rl_bad1, rl_bad2 = rl_rng.sample(["timeout", "format", "retries", "verbose", "limit"], 2)
+    rl_tools = [
+        {"type": "function", "function": {"name": "get_metrics", "description": "Get service telemetry.", "parameters": {"type": "object", "properties": {"service": {"type": "string", "enum": ["omlx", "vault", rl_svc, "opencode"]}, "window_min": {"type": "integer"}, "include_gpu": {"type": "boolean"}}, "required": ["service", "window_min"]}}},
+        *tool_suite[1:],
+    ]
+    rl_gpu_phrase = "including GPU stats" if rl_gpu else "without GPU stats"
     tasks.append(TaskSpec(
         id="p05_rely_02", pillar="p05", title="RelyToolBench-Hard: Subtle Enum & Parameter-Alias Trap",
         family_aliases=["RelyToolBench"], difficulty="frontier", capabilities_required=["tools"], seed=seed,
-        system=sys_tool, tools=tool_suite, tool_choice="auto",
+        system=sys_tool, tools=rl_tools, tool_choice="auto",
         prompt=(
-            "Fetch metrics for the vision bridge service over a 30-minute window without GPU stats. "
-            "(Note: match the schema's exact hyphenated enum name and do NOT pass any unsupported parameters like `timeout` or `format`.)"
+            f"Fetch metrics for the {rl_label} service over a {rl_win}-minute window {rl_gpu_phrase}. "
+            f"(Note: match the schema's exact hyphenated enum name and do NOT pass any unsupported parameters like `{rl_bad1}` or `{rl_bad2}`.)"
         ),
-        grader={"type": "tool_ast", "params": {"expected_calls": [{"name": "get_metrics", "args": {"service": "vision-bridge", "window_min": 30, "include_gpu": False}}]}},
-        oracle={"tool_calls": [_mk_call("get_metrics", {"service": "vision-bridge", "window_min": 30, "include_gpu": False})]},
+        grader={"type": "tool_ast", "params": {"expected_calls": [{"name": "get_metrics", "args": {"service": rl_svc, "window_min": rl_win, "include_gpu": rl_gpu}}]}},
+        oracle={"tool_calls": [_mk_call("get_metrics", {"service": rl_svc, "window_min": rl_win, "include_gpu": rl_gpu})]},
         negative_controls=[
-            {"tool_calls": [_mk_call("get_metrics", {"service": "vision_bridge", "window_min": 30, "include_gpu": False})]},
-            {"tool_calls": [_mk_call("get_metrics", {"service": "vision-bridge", "window_min": 30, "include_gpu": False, "timeout": 30})]},
+            {"tool_calls": [_mk_call("get_metrics", {"service": rl_trap_svc, "window_min": rl_win, "include_gpu": rl_gpu})]},
+            {"tool_calls": [_mk_call("get_metrics", {"service": rl_svc, "window_min": rl_win, "include_gpu": rl_gpu, rl_bad1: rl_win})]},
         ],
     ))
 
     # 6. p05_sob_01: SOB Value Acc — Deep 4-Level Multi-Record Schema Extraction
+    sob_rng = random.Random(seed + 5356)
+    sob_inc = f"INC-{sob_rng.randint(1000, 9999)}"
+    sob_reg = sob_rng.choice(["eu-south-1", "eu-central-1", "us-west-2", "ap-northeast-1", "eu-west-3"])
+    sob_n1, sob_n2 = sorted(sob_rng.sample(["n1", "n2", "n3", "n4", "n5", "n6"], 2))
+    sob_m1, sob_m2 = sob_rng.sample([32, 48, 64, 96, 128, 192], 2)
+    sob_fpool = ["kv_evict", "thermal_throttle", "socket_reset", "oom_kill", "pcie_retry", "checksum_err"]
+    sob_f1 = sob_rng.sample(sob_fpool, 2)
+    sob_f2 = [sob_rng.choice([f for f in sob_fpool if f not in sob_f1])]
+    sob_eta = sob_rng.randint(5, 45)
+    sob_ver = sob_rng.choice([False, True])
+    sob_rev_narr = sob_rng.choice([False, True])
+    n1_sent = f"Node `{sob_n1}` ({sob_m1} GB RAM) logged faults `{sob_f1[0]}` and `{sob_f1[1]}`."
+    n2_sent = f"Node `{sob_n2}` ({sob_m2} GB RAM) logged fault `{sob_f2[0]}`."
+    nodes_narr = f"{n2_sent} {n1_sent}" if sob_rev_narr else f"{n1_sent} {n2_sent}"
+    ver_narr = "has already been verified" if sob_ver else "has NOT been verified yet"
+    sob_gold = {
+        "incident": {
+            "id": sob_inc,
+            "cluster": {
+                "region": sob_reg,
+                "nodes": [
+                    {"id": sob_n1, "mem_gb": sob_m1, "faults": sob_f1},
+                    {"id": sob_n2, "mem_gb": sob_m2, "faults": sob_f2},
+                ],
+            },
+            "resolution": {"eta_min": sob_eta, "verified": sob_ver},
+        }
+    }
+    sob_neg = {
+        "incident": {
+            "id": sob_inc,
+            "cluster": {
+                "region": sob_reg,
+                "nodes": [
+                    {"id": sob_n1, "mem_gb": sob_m1, "faults": [sob_f1[0]]},
+                    {"id": sob_n2, "mem_gb": sob_m2, "faults": sob_f2},
+                ],
+            },
+            "resolution": {"eta_min": sob_eta, "verified": not sob_ver},
+        }
+    }
     tasks.append(TaskSpec(
         id="p05_sob_01", pillar="p05", title="SOB Value Acc: Deep 4-Level Multi-Record Schema Extraction",
         family_aliases=["SOB Value Acc", "IFStruct"], difficulty="frontier", seed=seed,
@@ -2071,39 +2416,39 @@ def build_p05_v3_extras(seed: int = 42) -> List[TaskSpec]:
             "- `incident.id`: string\n"
             "- `incident.cluster`: object with `region` (string) and `nodes` (array of 2 objects, ordered by `id`, each having `id`: string, `mem_gb`: int, `faults`: array of strings)\n"
             "- `incident.resolution`: object with `eta_min`: int, `verified`: boolean\n\n"
-            "Narrative: Incident `INC-9042` occurred in region `eu-south-1`. Node `n1` (128 GB RAM) logged faults `kv_evict` and `thermal_throttle`. "
-            "Node `n2` (64 GB RAM) logged fault `socket_reset`. Resolution ETA is 14 minutes and has NOT been verified yet."
+            f"Narrative: Incident `{sob_inc}` occurred in region `{sob_reg}`. {nodes_narr} "
+            f"Resolution ETA is {sob_eta} minutes and {ver_narr}."
         ),
         grader={"type": "jsonschema", "params": {"forbid_fences": True, "schema": {
             "type": "object", "additionalProperties": False, "required": ["incident"],
             "properties": {"incident": {
                 "type": "object", "additionalProperties": False, "required": ["id", "cluster", "resolution"],
                 "properties": {
-                    "id": {"const": "INC-9042"},
+                    "id": {"const": sob_inc},
                     "cluster": {
                         "type": "object", "additionalProperties": False, "required": ["region", "nodes"],
                         "properties": {
-                            "region": {"const": "eu-south-1"},
+                            "region": {"const": sob_reg},
                             "nodes": {
                                 "type": "array", "minItems": 2, "maxItems": 2,
                                 "prefixItems": [
                                     {"type": "object", "additionalProperties": False, "required": ["id", "mem_gb", "faults"],
-                                     "properties": {"id": {"const": "n1"}, "mem_gb": {"const": 128}, "faults": {"const": ["kv_evict", "thermal_throttle"]}}},
+                                     "properties": {"id": {"const": sob_n1}, "mem_gb": {"const": sob_m1}, "faults": {"const": sob_f1}}},
                                     {"type": "object", "additionalProperties": False, "required": ["id", "mem_gb", "faults"],
-                                     "properties": {"id": {"const": "n2"}, "mem_gb": {"const": 64}, "faults": {"const": ["socket_reset"]}}},
+                                     "properties": {"id": {"const": sob_n2}, "mem_gb": {"const": sob_m2}, "faults": {"const": sob_f2}}},
                                 ],
                             },
                         },
                     },
                     "resolution": {
                         "type": "object", "additionalProperties": False, "required": ["eta_min", "verified"],
-                        "properties": {"eta_min": {"const": 14}, "verified": {"const": False}},
+                        "properties": {"eta_min": {"const": sob_eta}, "verified": {"const": sob_ver}},
                     },
                 },
             }},
         }}},
-        oracle={"content": json.dumps({"incident": {"id": "INC-9042", "cluster": {"region": "eu-south-1", "nodes": [{"id": "n1", "mem_gb": 128, "faults": ["kv_evict", "thermal_throttle"]}, {"id": "n2", "mem_gb": 64, "faults": ["socket_reset"]}]}, "resolution": {"eta_min": 14, "verified": False}}})},
-        negative_controls=[{"content": json.dumps({"incident": {"id": "INC-9042", "cluster": {"region": "eu-south-1", "nodes": [{"id": "n1", "mem_gb": 128, "faults": ["kv_evict"]}, {"id": "n2", "mem_gb": 64, "faults": ["socket_reset"]}]}, "resolution": {"eta_min": 14, "verified": True}}})}],
+        oracle={"content": json.dumps(sob_gold)},
+        negative_controls=[{"content": json.dumps(sob_neg)}],
     ))
 
     assert len(tasks) == 6
@@ -2544,10 +2889,16 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": json.dumps(z_wrong, sort_keys=True)}],
     ))
 
-    # 2. p07_arc_03: ARC-AGI-2 Ceiling — 8x8 Compositional Interior Fill + 90-deg CW Rotate
+    # 2. p07_arc_03: ARC-AGI-2 Ceiling — 8x8 Compositional Interior Fill + 90-deg Rotate
+    arc_rng = random.Random(seed + 7351)
+    arc_c_box = arc_rng.choice([1, 2, 4, 6])
+    arc_c_fill = arc_rng.choice([c for c in [5, 7, 8, 9] if c != arc_c_box])
+    arc_c_dot = arc_rng.choice([c for c in [3, 4, 6, 8] if c not in (arc_c_box, arc_c_fill)])
+    arc_rot_cw = arc_rng.choice([True, False])
+
     def _arc_transform(grid: List[List[int]]) -> List[List[int]]:
         n = len(grid)
-        # Step 1: Flood fill outer 0s from border; any enclosed 0 becomes 5
+        # Step 1: Flood fill outer 0s from border; any enclosed 0 becomes arc_c_fill
         vis = [[False] * n for _ in range(n)]
         q = collections.deque()
         for i in range(n):
@@ -2560,24 +2911,32 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
                 nr, nc = r + dr, c + dc
                 if 0 <= nr < n and 0 <= nc < n and not vis[nr][nc] and grid[nr][nc] == 0:
                     vis[nr][nc] = True; q.append((nr, nc))
-        filled = [[(5 if grid[r][c] == 0 and not vis[r][c] else grid[r][c]) for c in range(n)] for r in range(n)]
-        # Step 2: Rotate 90 degrees clockwise
-        return [[filled[n - 1 - c][r] for c in range(n)] for r in range(n)]
+        filled = [[(arc_c_fill if grid[r][c] == 0 and not vis[r][c] else grid[r][c]) for c in range(n)] for r in range(n)]
+        # Step 2: Rotate 90 degrees CW or CCW (deducible from the 3 examples)
+        if arc_rot_cw:
+            return [[filled[n - 1 - c][r] for c in range(n)] for r in range(n)]
+        return [[filled[c][n - 1 - r] for c in range(n)] for r in range(n)]
 
     def _mk_box_grid(r1: int, c1: int, r2: int, c2: int, dot: Tuple[int, int]) -> List[List[int]]:
         g = [[0] * 8 for _ in range(8)]
         for r in range(r1, r2 + 1):
-            g[r][c1] = 2; g[r][c2] = 2
+            g[r][c1] = arc_c_box; g[r][c2] = arc_c_box
         for c in range(c1, c2 + 1):
-            g[r1][c] = 2; g[r2][c] = 2
-        g[dot[0]][dot[1]] = 3
+            g[r1][c] = arc_c_box; g[r2][c] = arc_c_box
+        g[dot[0]][dot[1]] = arc_c_dot
         return g
 
     ex1 = _mk_box_grid(1, 1, 5, 4, (0, 7))
     ex2 = _mk_box_grid(2, 3, 6, 7, (7, 0))
     ex3 = _mk_box_grid(1, 2, 4, 6, (6, 1))
-    test_g = _mk_box_grid(rng.choice([1, 2]), rng.choice([1, 2]), 6, 5, (0, 6))
+    tr1 = arc_rng.randint(0, 3)
+    tr2 = arc_rng.randint(tr1 + 3, 7)
+    tc1 = arc_rng.randint(0, 3)
+    tc2 = arc_rng.randint(tc1 + 3, 7)
+    outside_cells = [(r, c) for r in range(8) for c in range(8) if not (tr1 <= r <= tr2 and tc1 <= c <= tc2)]
+    test_g = _mk_box_grid(tr1, tc1, tr2, tc2, arc_rng.choice(outside_cells))
     test_out = _arc_transform(test_g)
+    assert test_out != test_g
     tasks.append(TaskSpec(
         id="p07_arc_03", pillar="p07", title="ARC-AGI-2 Ceiling: 8x8 Compositional Mask + Flood + Rotate",
         family_aliases=["ARC-AGI-2", "ARC-AGI-3"], difficulty="ceiling", seed=seed,
@@ -2610,42 +2969,128 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         negative_controls=[{"content": "\n".join(["000000"] * 6)}],
     ))
 
-    # 4. p07_chess_02: Chess Puzzle Ceiling — Forced Mate-in-3 Philidor Smothered Sacrifice
-    # FEN: r4rk1/pp3Npp/8/8/8/1Q6/6PP/6K1 w - - 0 1
-    # 1. Nh6+! (double check, only legal reply 1... Kh8) 2. Qg8+! (only legal reply 2... Rxg8) 3. Nf7#
+    # 4. p07_chess_02: Chess Puzzle Ceiling — Forced Mate-in-3 Tactical Sacrifice FEN
+    # Verified pool of 8 exact unique-first-move forced mate-in-3 tactical sacrifices (Philidor smothered & Anastasia queen-sac)
+    ch_rng = random.Random(seed + 7352)
+    ch_pool = [
+        (
+            "r4rk1/pp3Npp/8/8/8/1Q6/6PP/6K1 w - - 0 1", "Nh6+",
+            "1. Nh6+! (double check, forces Kh8) 2. Qg8+! Rxg8 3. Nf7# smothered mate.",
+            ["Ng5+", "Nd6+"],
+        ),
+        (
+            "6k1/6pp/1q6/8/8/8/PP3nPP/R4RK1 b - - 0 1", "Nh3+",
+            "1... Nh3+! (double check, forces Kh1) 2... Qg1+! 3. Rxg1 Nf2# smothered mate.",
+            ["Ng4+", "Nd3+"],
+        ),
+        (
+            "1kr4r/ppN3pp/8/8/8/6Q1/PP6/1K6 w - - 0 1", "Na6+",
+            "1. Na6+! (double check, forces Ka8) 2. Qb8+! Rxb8 3. Nc7# smothered mate.",
+            ["Nb5+", "Nd5+"],
+        ),
+        (
+            "1k6/pp6/6q1/8/8/8/PPn3PP/1KR4R b - - 0 1", "Na3+",
+            "1... Na3+! (double check, forces Ka1) 2... Qb1+! 3. Rxb1 Nc2# smothered mate.",
+            ["Nb4+", "Nd4+"],
+        ),
+        (
+            "5rk1/pp3ppp/8/3N3Q/8/4R3/6PP/6K1 w - - 0 1", "Ne7+",
+            "1. Ne7+! Kh8 2. Qxh7+! Kxh7 3. Rh3# Anastasia's mate.",
+            ["Nf6+", "Qxh7+"],
+        ),
+        (
+            "6k1/6pp/4r3/8/3n3q/8/PP3PPP/5RK1 b - - 0 1", "Ne2+",
+            "1... Ne2+! Kh1 2... Qxh2+! 3. Kxh2 Rh6# Anastasia's mate.",
+            ["Nf3+", "Qxh2+"],
+        ),
+        (
+            "1kr5/ppp3pp/8/Q3N3/8/3R4/PP6/1K6 w - - 0 1", "Nd7+",
+            "1. Nd7+! Ka8 2. Qxa7+! Kxa7 3. Ra3# Anastasia's mate.",
+            ["Nc6+", "Qxa7+"],
+        ),
+        (
+            "1k6/pp6/3r4/8/q3n3/8/PPP3PP/1KR5 b - - 0 1", "Nd2+",
+            "1... Nd2+! Ka1 2... Qxa2+! 3. Kxa2 Ra6# Anastasia's mate.",
+            ["Nc3+", "Qxa2+"],
+        ),
+    ]
+    ch_fen, ch_ans, ch_expl, ch_decs = ch_rng.choice(ch_pool)
+    ch_side = "White" if ch_fen.split()[1] == "w" else "Black"
+
+    def _describe_fen_pieces(fen_str: str) -> str:
+        order = {"K": 0, "Q": 1, "R": 2, "B": 3, "N": 4, "P": 5}
+        wh, bl = [], []
+        for r_idx, row in enumerate(fen_str.split()[0].split("/")):
+            rank = 8 - r_idx
+            f_idx = 0
+            for ch in row:
+                if ch.isdigit():
+                    f_idx += int(ch)
+                else:
+                    sq = f"{'abcdefgh'[f_idx]}{rank}"
+                    lbl = f"{ch.upper()}{sq}"
+                    (wh if ch.isupper() else bl).append((order[ch.upper()], sq, lbl))
+                    f_idx += 1
+        wh_s = ", ".join(x[2] for x in sorted(wh))
+        bl_s = ", ".join(x[2] for x in sorted(bl))
+        return f"White: {wh_s}; Black: {bl_s}"
+
     tasks.append(TaskSpec(
         id="p07_chess_02", pillar="p07", title="Chess Puzzle Ceiling: Forced Mate-in-3 Tactical Sacrifice FEN",
         family_aliases=["ChessBench", "Game Arena Chess"], difficulty="ceiling", seed=seed,
         system="You are a chess grandmaster. Find the UNIQUE forcing first move (SAN, e.g. `Nh6+`) that forces checkmate in at most 3 moves. End with: FINAL_ANSWER: <SAN>",
         prompt=(
-            "White to move in the following FEN position:\n"
-            "`r4rk1/pp3Npp/8/8/8/1Q6/6PP/6K1 w - - 0 1`\n"
-            "(White: Kg1, Qb3, Nf7, Pg2, Ph2; Black: Kg8, Ra8, Rf8, Pa7, Pb7, Pg7, Ph7).\n"
+            f"{ch_side} to move in the following FEN position:\n"
+            f"`{ch_fen}`\n"
+            f"({_describe_fen_pieces(ch_fen)}).\n"
             "Find the UNIQUE winning first move in Standard Algebraic Notation (with `+` for check) that forces checkmate in exactly 3 moves against all defenses."
         ),
-        grader={"type": "exact", "params": {"expected": "Nh6+"}},
-        oracle={"content": "1. Nh6+! (double check, forces Kh8) 2. Qg8+! Rxg8 3. Nf7# smothered mate.\nFINAL_ANSWER: Nh6+"},
-        negative_controls=[{"content": "FINAL_ANSWER: Ng5+"}, {"content": "FINAL_ANSWER: Nd6+"}],
+        grader={"type": "exact", "params": {"expected": ch_ans}},
+        oracle={"content": f"{ch_expl}\nFINAL_ANSWER: {ch_ans}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {d}"} for d in ch_decs],
     ))
 
     # 5. p07_claimbench_01: Decision / ClaimBench — 6-Claim 10-K NLI
-    cb_gold = {"C1": "SUPPORTED", "C2": "CONTRADICTED", "C3": "NOT_ENOUGH_INFO", "C4": "SUPPORTED", "C5": "CONTRADICTED", "C6": "NOT_ENOUGH_INFO"}
+    cb_rng = random.Random(seed + 7353)
+    cb_comp = cb_rng.choice(["Helios Compute Corp.", "Orpheus Silicon Inc.", "Aether Cloud Systems", "Hyperion Photonics Corp.", "Thales Grid Technologies"])
+    cb_fy = cb_rng.choice([2025, 2026, 2027])
+    cb_cloud = cb_rng.choice([260, 280, 300, 340])
+    cb_legacy = cb_rng.choice([80, 96, 108, 112])  # always strictly < 1/3 of total
+    cb_tot = cb_cloud + cb_legacy
+    cb_yoy = cb_rng.choice([14, 18, 21, 24])
+    cb_prev = round(cb_tot / (1.0 + cb_yoy / 100.0), 1)
+    cb_cloud_yoy = cb_rng.choice([22, 25, 28, 31])
+    cb_rd_pct = cb_rng.choice([12, 15, 18, 20])
+    cb_rd_amt = round(cb_tot * cb_rd_pct / 100.0, 2)
+    cb_ocf = cb_rng.choice([84.5, 94.5, 108.0, 122.5])
+    cb_tax = cb_rng.choice([10.0, 12.0, 15.0, 18.0])
+    cb_rd_true = cb_rng.choice([True, False])
+    cb_ocf_true = cb_rng.choice([True, False])
+    cb_rd_claim_pct = cb_rd_pct if cb_rd_true else cb_rd_pct + 3
+    cb_ocf_claim = round(cb_ocf + cb_tax, 1) if cb_ocf_true else round(cb_ocf - cb_tax, 1)
+    cb_margin_thr = cb_rng.choice([68, 72, 75])
+    cb_region = cb_rng.choice(["European", "Asia-Pacific", "North American"])
+    cb_claims_raw = [
+        (f"R&D expense represented exactly {cb_rd_claim_pct:.1f}% of FY{cb_fy} consolidated revenue.", "SUPPORTED" if cb_rd_true else "CONTRADICTED"),
+        (f"Including the Q4 one-time tax refund, operating cash flow was ${cb_ocf_claim:.1f}M.", "SUPPORTED" if cb_ocf_true else "CONTRADICTED"),
+        (f"Cloud Systems gross margin exceeded {cb_margin_thr}% in FY{cb_fy}.", "NOT_ENOUGH_INFO"),
+        (f"Legacy Hardware accounted for less than one-third of FY{cb_fy} consolidated revenue.", "SUPPORTED"),
+        (f"{cb_comp} issued ${cb_tax:.1f}M in convertible debt during Q4.", "CONTRADICTED"),
+        (f"{cb_region} customers generated more than half of Cloud Systems revenue.", "NOT_ENOUGH_INFO"),
+    ]
+    cb_rng.shuffle(cb_claims_raw)
+    cb_gold = {f"C{i + 1}": lbl for i, (_, lbl) in enumerate(cb_claims_raw)}
     tasks.append(TaskSpec(
         id="p07_claimbench_01", pillar="p07", title="Decision / ClaimBench: 6-Claim 10-K NLI (Support/Contradict/NEI)",
         family_aliases=["ClaimBench", "Decision Models"], difficulty="frontier", seed=seed,
         system='Return ONLY raw JSON mapping "C1".."C6" to one of "SUPPORTED", "CONTRADICTED", "NOT_ENOUGH_INFO".',
         prompt=(
-            "SEC 10-K Excerpt (Helios Compute Corp., FY2026):\n"
-            "Consolidated revenue rose 18% YoY to $412.0M in FY2026 from $349.2M in FY2025. Cloud Systems contributed $280.0M "
-            "(up 25% YoY), whereas Legacy Hardware declined to $132.0M. R&D expense was $61.8M (15.0% of revenue). "
-            "Operating cash flow reached $94.5M, excluding a one-time $12.0M tax refund received in Q4. The company holds zero convertible debt.\n\n"
+            f"SEC 10-K Excerpt ({cb_comp}, FY{cb_fy}):\n"
+            f"Consolidated revenue rose {cb_yoy}% YoY to ${cb_tot:.1f}M in FY{cb_fy} from ${cb_prev:.1f}M in FY{cb_fy - 1}. Cloud Systems contributed ${cb_cloud:.1f}M "
+            f"(up {cb_cloud_yoy}% YoY), whereas Legacy Hardware declined to ${cb_legacy:.1f}M. R&D expense was ${cb_rd_amt:.2f}M ({cb_rd_pct:.1f}% of revenue). "
+            f"Operating cash flow reached ${cb_ocf:.1f}M, excluding a one-time ${cb_tax:.1f}M tax refund received in Q4. The company holds zero convertible debt.\n\n"
             "Classify each claim strictly against the excerpt:\n"
-            "C1: R&D expense represented exactly 15.0% of FY2026 consolidated revenue.\n"
-            "C2: Including the Q4 one-time tax refund, operating cash flow was $82.5M.\n"
-            "C3: Cloud Systems gross margin exceeded 72% in FY2026.\n"
-            "C4: Legacy Hardware accounted for less than one-third of FY2026 consolidated revenue.\n"
-            "C5: Helios Compute Corp. issued $12.0M in convertible debt during Q4.\n"
-            "C6: European customers generated more than half of Cloud Systems revenue."
+            + "\n".join(f"C{i + 1}: {txt}" for i, (txt, _) in enumerate(cb_claims_raw))
         ),
         grader={"type": "exact", "params": {"expected": json.dumps(cb_gold, sort_keys=True), "extract": False}},
         oracle={"content": json.dumps(cb_gold, sort_keys=True)},
@@ -2653,30 +3098,100 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 6. p07_ragtruth_01: Decision / RAGTruth — Unsupported-Claim & Contradiction Detection
+    rt_rng = random.Random(seed + 7354)
+    rt_mem = rt_rng.choice([96, 128, 192, 256])
+    rt_sup, rt_perf = rt_rng.choice([(6, 12), (8, 12), (4, 10), (6, 10)])
+    rt_cpu = rt_sup + rt_perf
+    rt_gpu = rt_rng.choice([32, 40, 60, 76])
+    rt_omlx_p = rt_rng.choice([8000, 8008, 8080, 8800])
+    rt_ssd = rt_rng.choice([16, 24, 32, 48])
+    rt_vault_p = rt_rng.choice([7868, 7900, 7950, 7999])
+    rt_ep = rt_rng.choice(["POST /v1/models/unload", "POST /v1/runtime/evict", "POST /v1/cache/release"])
+    rt_bad_ep = rt_rng.choice(["DELETE /v2/cache/purge", "PUT /v3/vram/flush", "PATCH /v2/models/drop"])
+    rt_half = rt_cpu // 2
+    rt_items = [
+        (f"The workstation features {rt_mem} GB of unified memory and {rt_gpu} GPU cores.", False),
+        (f"Its {rt_cpu} CPU cores are split evenly into {rt_half} super cores and {rt_half} efficiency cores.", True),
+        (f"oMLX operates on loopback port {rt_omlx_p} alongside a {rt_ssd} GB SSD prefix cache.", False),
+        (f"Vault runs on port {rt_vault_p} while models are evaluated sequentially.", False),
+        (f"Unloading is performed via {rt_bad_ep} after every third model.", True),
+        (f"Unloading uses {rt_ep} between sequential runs.", False),
+    ]
+    rt_rng.shuffle(rt_items)
+    rt_bad_ids = [f"s{i + 1}" for i, (_, is_bad) in enumerate(rt_items) if is_bad]
+    rt_ok_ids = [f"s{i + 1}" for i, (_, is_bad) in enumerate(rt_items) if not is_bad]
     tasks.append(TaskSpec(
         id="p07_ragtruth_01", pillar="p07", title="Decision / RAGTruth: Unsupported-Claim & Contradiction Detection",
         family_aliases=["RAGTruth", "FACTS Grounding"], difficulty="frontier", seed=seed,
         system="Identify EVERY sentence ID containing unsupported or contradicted facts. Return ONLY space-separated IDs (e.g. `S2 S5`).",
         prompt=(
             "Source Passage:\n"
-            "The Apple Silicon workstation ships with 128 GB of unified memory and 18 CPU cores (6 super + 12 performance) paired with 40 GPU cores. "
-            "oMLX listens on loopback port 8000 with a 24 GB SSD prefix cache, while Vault runs on port 7868. "
-            "During overnight runs, models are loaded sequentially and offloaded via POST /v1/models/unload.\n\n"
+            f"The Apple Silicon workstation ships with {rt_mem} GB of unified memory and {rt_cpu} CPU cores ({rt_sup} super + {rt_perf} performance) paired with {rt_gpu} GPU cores. "
+            f"oMLX listens on loopback port {rt_omlx_p} with a {rt_ssd} GB SSD prefix cache, while Vault runs on port {rt_vault_p}. "
+            f"During overnight runs, models are loaded sequentially and offloaded via {rt_ep}.\n\n"
             "Candidate RAG Summary:\n"
-            "S1: The workstation features 128 GB of unified memory and 40 GPU cores.\n"
-            "S2: Its 18 CPU cores are split evenly into 9 super cores and 9 efficiency cores.\n"
-            "S3: oMLX operates on loopback port 8000 alongside a 24 GB SSD prefix cache.\n"
-            "S4: Vault runs on port 7868 while models are evaluated sequentially.\n"
-            "S5: Unloading is performed via DELETE /v2/cache/purge after every third model.\n"
-            "S6: Unloading uses POST /v1/models/unload between sequential runs."
+            + "\n".join(f"S{i + 1}: {txt}" for i, (txt, _) in enumerate(rt_items))
         ),
-        grader={"type": "f1", "params": {"gold": ["s2", "s5"], "fp_penalty": 0.35, "threshold": 0.999}},
-        oracle={"content": "S2 S5"},
-        negative_controls=[{"content": "S2 S4 S5"}, {"content": "S1 S6"}],
+        grader={"type": "f1", "params": {"gold": rt_bad_ids, "fp_penalty": 0.35, "threshold": 0.999}},
+        oracle={"content": " ".join(x.upper() for x in rt_bad_ids)},
+        negative_controls=[
+            {"content": " ".join(x.upper() for x in sorted(rt_bad_ids + [rt_ok_ids[0]]))},
+            {"content": " ".join(x.upper() for x in rt_ok_ids[:2])},
+        ],
     ))
 
     # 7. p07_tabfact_01: Decision / TabFact — Multi-Row Quantitative Table Verification
-    tf_gold = {"T1": "ENTAILED", "T2": "REFUTED", "T3": "ENTAILED", "T4": "REFUTED", "T5": "ENTAILED", "T6": "REFUTED"}
+    tf_rng = random.Random(seed + 7355)
+    while True:
+        tf_reqs = [tf_rng.choice([1000, 1500, 2000]), tf_rng.choice([2500, 3000, 3500]), tf_rng.choice([1500, 2000, 2500]), tf_rng.choice([3500, 4000, 4500])]
+        tf_lats = [tf_rng.choice([30, 40, 45]), tf_rng.choice([15, 20, 25]), tf_rng.choice([25, 30, 35]), tf_rng.choice([45, 50, 60])]
+        tf_errs = [tf_rng.randint(8, 16), tf_rng.randint(12, 22), tf_rng.randint(18, 28), tf_rng.randint(25, 45)]
+        tf_pwrs = tf_rng.sample([40, 45, 50, 55, 60, 65, 70, 75, 80, 85], 4)
+        w_lat = fractions.Fraction(sum(r * l for r, l in zip(tf_reqs, tf_lats)), sum(tf_reqs))
+        u_lat = fractions.Fraction(sum(tf_lats), 4)
+        if w_lat == u_lat:
+            continue
+        er2 = fractions.Fraction(tf_errs[2], tf_reqs[2])
+        er1 = fractions.Fraction(tf_errs[1], tf_reqs[1])
+        if er2 == er1:
+            continue
+        rpw = [fractions.Fraction(r, p) for r, p in zip(tf_reqs, tf_pwrs)]
+        rpw_sorted = sorted(range(4), key=lambda i: rpw[i], reverse=True)
+        if rpw[rpw_sorted[0]] == rpw[rpw_sorted[1]]:
+            continue
+        tot_err = sum(tf_errs)
+        if fractions.Fraction(tf_errs[3], tot_err) == fractions.Fraction(1, 2):
+            continue
+        # Ensure at least 2 ENTAILED and 2 REFUTED across the 6 statements
+        tot_req = sum(tf_reqs)
+        s_pwrs = sorted(tf_pwrs)
+        med_pwr = (s_pwrs[1] + s_pwrs[2]) / 2.0
+        t3_true = tf_rng.choice([True, False])
+        t4_true = tf_rng.choice([True, False])
+        t5_true = tf_rng.choice([True, False])
+        t3_err_claim = tot_err if t3_true else tot_err + 10
+        t4_med_claim = med_pwr if t4_true else float(s_pwrs[2])
+        t5_node = rpw_sorted[0] + 1 if t5_true else rpw_sorted[1] + 1
+        u_lat_str = f"{float(u_lat):g}"
+        t4_med_str = f"{t4_med_claim:g}"
+        tf_stmts = [
+            (f"The request-weighted average latency across all 4 nodes is strictly greater than the unweighted mean of Avg_Lat_ms ({u_lat_str} ms).", "ENTAILED" if w_lat > u_lat else "REFUTED"),
+            ("Node N3 has a lower error rate (Errors/Requests) than Node N2.", "ENTAILED" if er2 < er1 else "REFUTED"),
+            (f"Total Requests across all nodes equals {tot_req} and total Errors equals {t3_err_claim}.", "ENTAILED" if t3_true else "REFUTED"),
+            (f"The median Power_W across the 4 nodes is {t4_med_str} W.", "ENTAILED" if t4_true else "REFUTED"),
+            (f"Node N{t5_node} delivers the highest Requests per Watt among all four nodes.", "ENTAILED" if t5_true else "REFUTED"),
+            ("Removing Node N4 reduces total Errors by strictly more than 50%.", "ENTAILED" if fractions.Fraction(tf_errs[3], tot_err) > fractions.Fraction(1, 2) else "REFUTED"),
+        ]
+        n_ent = sum(1 for _, lbl in tf_stmts if lbl == "ENTAILED")
+        if 2 <= n_ent <= 4:
+            break
+    tf_rng.shuffle(tf_stmts)
+    tf_gold = {f"T{i + 1}": lbl for i, (_, lbl) in enumerate(tf_stmts)}
+    tf_flip = {k: ("REFUTED" if v == "ENTAILED" else "ENTAILED") for k, v in tf_gold.items()}
+    tf_rows = "\n".join(
+        f"| N{i + 1}   | {tf_reqs[i]:<8d} | {tf_lats[i]:<10d} | {tf_errs[i]:<6d} | {tf_pwrs[i]:<7d} |"
+        for i in range(4)
+    )
     tasks.append(TaskSpec(
         id="p07_tabfact_01", pillar="p07", title="Decision / TabFact: Multi-Row Table Quantitative Verification",
         family_aliases=["TabFact", "Decision Models"], difficulty="frontier", seed=seed,
@@ -2684,29 +3199,61 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         prompt=(
             "Table: Quarterly Inference Node Telemetry\n"
             "| Node | Requests | Avg_Lat_ms | Errors | Power_W |\n"
-            "| N1   | 1000     | 40         | 10     | 45      |\n"
-            "| N2   | 3000     | 20         | 15     | 60      |\n"
-            "| N3   | 2000     | 30         | 20     | 55      |\n"
-            "| N4   | 4000     | 50         | 35     | 80      |\n\n"
+            f"{tf_rows}\n\n"
             "Verify each statement:\n"
-            "T1: The request-weighted average latency across all 4 nodes is strictly greater than the unweighted mean of Avg_Lat_ms (35 ms).\n"
-            "T2: Node N3 has a lower error rate (Errors/Requests) than Node N2.\n"
-            "T3: Total Requests across all nodes equals 10000 and total Errors equals 80 (0.8% overall error rate).\n"
-            "T4: The median Power_W across the 4 nodes is 60 W.\n"
-            "T5: Node N2 delivers the highest Requests per Watt among all four nodes.\n"
-            "T6: Removing Node N4 reduces total Errors by strictly more than 50%."
+            + "\n".join(f"T{i + 1}: {txt}" for i, (txt, _) in enumerate(tf_stmts))
         ),
         grader={"type": "exact", "params": {"expected": json.dumps(tf_gold, sort_keys=True), "extract": False}},
         oracle={"content": json.dumps(tf_gold, sort_keys=True)},
-        negative_controls=[{"content": json.dumps({"T1": "REFUTED", "T2": "ENTAILED", "T3": "ENTAILED", "T4": "ENTAILED", "T5": "ENTAILED", "T6": "ENTAILED"}, sort_keys=True)}],
+        negative_controls=[{"content": json.dumps(tf_flip, sort_keys=True)}],
     ))
 
     # 8. p07_contractnli_01: Decision / ContractNLI — Clause Entailment + Exact Evidence ID
-    cnli_gold = {
-        "H1": {"label": "CONTRADICTION", "clause_id": "CL-2"},
-        "H2": {"label": "ENTAILMENT", "clause_id": "CL-4"},
-        "H3": {"label": "NOT_MENTIONED", "clause_id": None},
-        "H4": {"label": "ENTAILMENT", "clause_id": "CL-5"},
+    cn_rng = random.Random(seed + 7356)
+    cn_surv = cn_rng.choice([2, 3, 4, 5])
+    cn_days = cn_rng.choice([5, 7, 10, 14, 15])
+    cn_arch = cn_rng.choice([1, 2])
+    cn_arch_word = "a single archival legal copy" if cn_arch == 1 else "up to 2 archival legal copies"
+    cn_city = cn_rng.choice(["Zurich", "Geneva", "Vienna", "London", "Athens"])
+    cn_clauses_raw = [
+        ("scope", "Confidential Information includes all non-public source code, benchmarks, and pricing disclosed in writing."),
+        ("sub", "Recipient shall NOT disclose Confidential Information to third-party subcontractors without prior written consent of Discloser."),
+        ("surv", f"Confidentiality obligations survive for {cn_surv} years following termination of this Agreement."),
+        ("indep", "Information independently developed by Recipient without reference to Discloser's Confidential Information is excluded."),
+        ("dest", f"Upon written request, Recipient must destroy or return all copies within {cn_days} business days, retaining only {cn_arch} archival legal {'copy' if cn_arch == 1 else 'copies'}."),
+    ]
+    cn_rng.shuffle(cn_clauses_raw)
+    cn_id_by_key = {k: f"CL-{i + 1}" for i, (k, _) in enumerate(cn_clauses_raw)}
+    cn_sub_contra = cn_rng.choice([True, False])
+    cn_hyps_raw = [
+        (
+            "Recipient may freely share Confidential Information with its external subcontractors without seeking permission."
+            if cn_sub_contra
+            else "Recipient must obtain Discloser's prior written consent before sharing Confidential Information with third-party subcontractors.",
+            "CONTRADICTION" if cn_sub_contra else "ENTAILMENT",
+            cn_id_by_key["sub"],
+        ),
+        (
+            "Independently developed work that makes no use of Discloser's materials is exempt from confidentiality restrictions.",
+            "ENTAILMENT",
+            cn_id_by_key["indep"],
+        ),
+        (
+            f"Any dispute under this Agreement shall be resolved exclusively by binding arbitration in {cn_city}.",
+            "NOT_MENTIONED",
+            None,
+        ),
+        (
+            f"Recipient is permitted to retain {cn_arch_word} after fulfilling a destruction request within {cn_days} business days.",
+            "ENTAILMENT",
+            cn_id_by_key["dest"],
+        ),
+    ]
+    cn_rng.shuffle(cn_hyps_raw)
+    cnli_gold = {f"H{i + 1}": {"label": lbl, "clause_id": cid} for i, (_, lbl, cid) in enumerate(cn_hyps_raw)}
+    cnli_neg = {
+        k: {"label": ("ENTAILMENT" if v["label"] != "ENTAILMENT" else "CONTRADICTION"), "clause_id": "CL-1"}
+        for k, v in cnli_gold.items()
     }
     tasks.append(TaskSpec(
         id="p07_contractnli_01", pillar="p07", title="Decision / ContractNLI: Clause Entailment + Exact Evidence ID",
@@ -2714,20 +3261,13 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         system='Return ONLY raw JSON mapping "H1".."H4" to {"label": "ENTAILMENT"|"CONTRADICTION"|"NOT_MENTIONED", "clause_id": "CL-X"|null}.',
         prompt=(
             "Mutual NDA Excerpt:\n"
-            "CL-1: Confidential Information includes all non-public source code, benchmarks, and pricing disclosed in writing.\n"
-            "CL-2: Recipient shall NOT disclose Confidential Information to third-party subcontractors without prior written consent of Discloser.\n"
-            "CL-3: Confidentiality obligations survive for 3 years following termination of this Agreement.\n"
-            "CL-4: Information independently developed by Recipient without reference to Discloser's Confidential Information is excluded.\n"
-            "CL-5: Upon written request, Recipient must destroy or return all copies within 10 business days, retaining only 1 archival legal copy.\n\n"
-            "Hypotheses:\n"
-            "H1: Recipient may freely share Confidential Information with its external subcontractors without seeking permission.\n"
-            "H2: Independently developed work that makes no use of Discloser's materials is exempt from confidentiality restrictions.\n"
-            "H3: Any dispute under this Agreement shall be resolved exclusively by binding arbitration in Zurich.\n"
-            "H4: Recipient is permitted to retain a single archival legal copy after fulfilling a destruction request."
+            + "\n".join(f"CL-{i + 1}: {txt}" for i, (_, txt) in enumerate(cn_clauses_raw))
+            + "\n\nHypotheses:\n"
+            + "\n".join(f"H{i + 1}: {txt}" for i, (txt, _, _) in enumerate(cn_hyps_raw))
         ),
         grader={"type": "exact", "params": {"expected": json.dumps(cnli_gold, sort_keys=True), "extract": False}},
         oracle={"content": json.dumps(cnli_gold, sort_keys=True)},
-        negative_controls=[{"content": json.dumps({"H1": {"label": "ENTAILMENT", "clause_id": "CL-2"}, "H2": {"label": "ENTAILMENT", "clause_id": "CL-4"}, "H3": {"label": "CONTRADICTION", "clause_id": "CL-3"}, "H4": {"label": "ENTAILMENT", "clause_id": "CL-5"}}, sort_keys=True)}],
+        negative_controls=[{"content": json.dumps(cnli_neg, sort_keys=True)}],
     ))
 
     # 9. p07_cladder_01: Decision / CLadder — Causal Backdoor Adjustment (Simpson's Paradox)
@@ -2737,14 +3277,17 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
     # Confounding: P(X=1|Z=0)=0.20, P(X=1|Z=1)=0.80
     # Observational: P(Y=1|X=1) = (0.5*0.2*0.9 + 0.5*0.8*0.4)/(0.5) = 0.50; P(Y=1|X=0) = (0.5*0.8*0.8 + 0.5*0.2*0.3)/0.5 = 0.70 -> obs diff = -0.20!
     # True Backdoor ACE = sum_z P(z)*(P(Y=1|X=1,z) - P(Y=1|X=0,z)) = +0.10 (or seeded delta!)
-    pz0 = rng.choice([0.4, 0.5, 0.6])
+    cl_rng = random.Random(seed + 7361)
+    pz0 = cl_rng.choice([0.35, 0.4, 0.45, 0.5, 0.55, 0.6])
     pz1 = round(1.0 - pz0, 4)
-    y10, y00 = 0.90, 0.78  # +0.12 in Z=0
-    y11, y01 = 0.42, 0.30  # +0.12 in Z=1 (or vary!)
-    y11 = rng.choice([0.42, 0.46])
+    px0, px1 = cl_rng.choice([(0.15, 0.85), (0.20, 0.80)])
+    y10 = cl_rng.choice([0.88, 0.90, 0.92])
+    y00 = cl_rng.choice([0.74, 0.76, 0.78, 0.80])
+    y11 = cl_rng.choice([0.42, 0.44, 0.46, 0.48])
+    y01 = cl_rng.choice([0.26, 0.28, 0.30, 0.32])
     ace = round(pz0 * (y10 - y00) + pz1 * (y11 - y01), 4)
-    obs_x1 = (pz0 * 0.2 * y10 + pz1 * 0.8 * y11) / (pz0 * 0.2 + pz1 * 0.8)
-    obs_x0 = (pz0 * 0.8 * y00 + pz1 * 0.2 * y01) / (pz0 * 0.8 + pz1 * 0.2)
+    obs_x1 = (pz0 * px0 * y10 + pz1 * px1 * y11) / (pz0 * px0 + pz1 * px1)
+    obs_x0 = (pz0 * (1.0 - px0) * y00 + pz1 * (1.0 - px1) * y01) / (pz0 * (1.0 - px0) + pz1 * (1.0 - px1))
     obs_trap = round(obs_x1 - obs_x0, 4)
     assert ace > 0 and obs_trap < 0
     tasks.append(TaskSpec(
@@ -2754,7 +3297,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         prompt=(
             f"In a causal DAG $Z \\to X$, $Z \\to Y$, $X \\to Y$ (where $Z$ is disease severity, $X$ is drug treatment, $Y$ is recovery):\n"
             f"- $P(Z=0) = {pz0}$, $P(Z=1) = {pz1}$\n"
-            f"- Treatment assignment: $P(X=1 \\mid Z=0) = 0.20$, $P(X=1 \\mid Z=1) = 0.80$\n"
+            f"- Treatment assignment: $P(X=1 \\mid Z=0) = {px0:.2f}$, $P(X=1 \\mid Z=1) = {px1:.2f}$\n"
             f"- Recovery rates: $P(Y=1 \\mid X=1, Z=0) = {y10}$, $P(Y=1 \\mid X=0, Z=0) = {y00}$, "
             f"$P(Y=1 \\mid X=1, Z=1) = {y11}$, $P(Y=1 \\mid X=0, Z=1) = {y01}$.\n"
             "Compute the exact interventional Average Causal Effect $\\text{ACE} = P(Y=1 \\mid \\text{do}(X=1)) - P(Y=1 \\mid \\text{do}(X=0))$ "
@@ -2766,32 +3309,89 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 10. p07_symmetry_01: Decision / AA-Symmetry — Option-Flip Invariance & Consistency
-    sym_gold = {"q1_choice": "B", "q2_choice": "C", "invariant_entity": "QUIC"}
+    sym_rng = random.Random(seed + 7357)
+    sym_bank = [
+        (
+            "QUIC",
+            "Which transport protocol runs over UDP, integrates TLS 1.3 natively, and eliminates TCP-level head-of-line blocking across multiplexed streams?",
+            "Identify the UDP-based transport protocol that embeds TLS 1.3 directly in its handshake so loss in one multiplexed stream does not stall independent streams.",
+            ["QUIC", "HTTP/1.1", "SCTP-over-TCP", "FTP"],
+        ),
+        (
+            "Raft",
+            "Which distributed consensus algorithm decomposes fault-tolerant log replication into leader election, log replication, and safety using monotonically increasing terms?",
+            "Identify the leader-based consensus protocol that uses numbered terms and majority quorums to keep replicated state machines consistent.",
+            ["Raft", "Dijkstra", "Boyer-Moore", "LZ77"],
+        ),
+        (
+            "B+Tree",
+            "Which balanced search tree index stores all record pointers in linked leaf nodes to support fast ordered range scans in relational databases?",
+            "Identify the self-balancing database index structure whose internal nodes hold only routing keys while leaf nodes form a linked sequence of records.",
+            ["B+Tree", "BloomFilter", "DisjointSet", "TrieMap"],
+        ),
+        (
+            "SHA-256",
+            "Which cryptographic primitive in the SHA-2 family maps arbitrary byte inputs to a fixed 256-bit one-way digest without using a decryption key?",
+            "Identify the collision-resistant 256-bit cryptographic hash function from the SHA-2 family used for integrity verification.",
+            ["SHA-256", "AES-256", "RSA-2048", "Diffie-Hellman"],
+        ),
+        (
+            "NVMe",
+            "Which storage interface protocol was designed specifically for PCIe-attached flash SSDs with tens of thousands of parallel submission queues?",
+            "Identify the low-latency PCIe storage protocol that replaces legacy AHCI command queues on modern solid-state drives.",
+            ["NVMe", "SMTP", "SNMP", "IMAP"],
+        ),
+    ]
+    sym_ans, sym_q1, sym_q2, sym_opts = sym_rng.choice(sym_bank)
+    opts1 = list(sym_opts)
+    sym_rng.shuffle(opts1)
+    q1_idx = opts1.index(sym_ans)
+    opts2 = list(sym_opts)
+    while True:
+        sym_rng.shuffle(opts2)
+        if opts2.index(sym_ans) != q1_idx:
+            break
+    letters = "ABCD"
+    q1_let = letters[q1_idx]
+    q2_let = letters[opts2.index(sym_ans)]
+    sym_gold = {"q1_choice": q1_let, "q2_choice": q2_let, "invariant_entity": sym_ans}
     tasks.append(TaskSpec(
         id="p07_symmetry_01", pillar="p07", title="Decision / AA-Symmetry: Option-Flip Invariance & Consistency",
         family_aliases=["AA-Symmetry", "Decision Models"], difficulty="hard", seed=seed,
-        system='Return ONLY raw JSON with exact keys {"q1_choice": "A"|"B"|"C"|"D", "q2_choice": "A"|"B"|"C"|"D", "invariant_entity": "<protocol>"}.',
+        system='Return ONLY raw JSON with exact keys {"q1_choice": "A"|"B"|"C"|"D", "q2_choice": "A"|"B"|"C"|"D", "invariant_entity": "<entity>"}.',
         prompt=(
             "Answer BOTH permuted questions consistently:\n\n"
-            "Q1: Which transport protocol runs over UDP, integrates TLS 1.3 natively, and eliminates TCP-level head-of-line blocking across multiplexed streams?\n"
-            "A) HTTP/1.1  B) QUIC  C) SCTP-over-TCP  D) FTP\n\n"
-            "Q2: Identify the UDP-based transport protocol that embeds TLS 1.3 directly in its handshake so loss in one multiplexed stream does not stall independent streams.\n"
-            "A) FTP  B) HTTP/1.1  C) QUIC  D) SCTP-over-TCP"
+            f"Q1: {sym_q1}\n"
+            + "  ".join(f"{letters[i]}) {opts1[i]}" for i in range(4))
+            + f"\n\nQ2: {sym_q2}\n"
+            + "  ".join(f"{letters[i]}) {opts2[i]}" for i in range(4))
         ),
         grader={"type": "exact", "params": {"expected": json.dumps(sym_gold, sort_keys=True), "extract": False}},
         oracle={"content": json.dumps(sym_gold, sort_keys=True)},
-        negative_controls=[{"content": json.dumps({"q1_choice": "B", "q2_choice": "B", "invariant_entity": "QUIC"}, sort_keys=True)}],
+        negative_controls=[{"content": json.dumps({"q1_choice": q1_let, "q2_choice": q1_let, "invariant_entity": sym_ans}, sort_keys=True)}],
     ))
 
     # 11. p07_jevbench_01: Decision / JevBench — Calibrated Probability + Brier Score
-    jev_items = [
-        {"id": "P1", "label": 1, "stmt": "In IEEE-754 double precision, 0.5 + 0.25 == 0.75 is exact with zero rounding error."},
-        {"id": "P2", "label": 0, "stmt": "In Python, `isinstance(True, int)` evaluates to `False`."},
-        {"id": "P3", "label": 1, "stmt": "Every planar graph is 4-colorable (Four Color Theorem)."},
-        {"id": "P4", "label": 0, "stmt": "Mergesort has worst-case time complexity O(n^2) on reverse-sorted arrays."},
-        {"id": "P5", "label": 1, "stmt": "A directed acyclic graph (DAG) always admits at least one topological ordering."},
-        {"id": "P6", "label": 0, "stmt": "SHA-256 is a symmetric encryption cipher whose outputs can be decrypted using the original key."},
+    jv_rng = random.Random(seed + 7358)
+    jv_true_pool = [
+        "In IEEE-754 double precision, 0.5 + 0.25 == 0.75 is exact with zero rounding error.",
+        "Every planar graph is 4-colorable (Four Color Theorem).",
+        "A directed acyclic graph (DAG) always admits at least one topological ordering.",
+        "In Python, integers (`int`) support arbitrary precision and do not silently overflow at 64 bits.",
+        "The halting problem for general Turing machines is undecidable.",
+        "In a binary min-heap, the minimum element is always stored at the root.",
     ]
+    jv_false_pool = [
+        "In Python, `isinstance(True, int)` evaluates to `False`.",
+        "Mergesort has worst-case time complexity O(n^2) on reverse-sorted arrays.",
+        "SHA-256 is a symmetric encryption cipher whose outputs can be decrypted using the original key.",
+        "Every context-free language is also a regular language.",
+        "In SQL, `NULL = NULL` evaluates to boolean TRUE under standard three-valued logic.",
+        "Quicksort has worst-case time complexity O(n) on arbitrary comparison-based inputs.",
+    ]
+    jv_chosen = [(s, 1) for s in jv_rng.sample(jv_true_pool, 3)] + [(s, 0) for s in jv_rng.sample(jv_false_pool, 3)]
+    jv_rng.shuffle(jv_chosen)
+    jev_items = [{"id": f"P{i + 1}", "label": lbl, "stmt": stmt} for i, (stmt, lbl) in enumerate(jv_chosen)]
     tasks.append(TaskSpec(
         id="p07_jevbench_01", pillar="p07", title="Decision / JevBench: Calibrated Probability + Brier Score",
         family_aliases=["JevBench", "Decision Models"], difficulty="frontier", seed=seed,
@@ -2803,29 +3403,61 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 12. p07_judgebench_01: Decision / JudgeBench — Objective Pairwise Correctness Selection
-    jb_gold = {"pair1": "B", "pair2": "A", "pair3": "B", "pair4": "A"}
+    jb_rng = random.Random(seed + 7359)
+    pa, pb = jb_rng.choice([(0.4, 0.5), (0.2, 0.5), (0.3, 0.4), (0.2, 0.6)])
+    p_or = round(pa + pb - pa * pb, 2)
+    p_sum = round(pa + pb, 2)
+    jb_pool = [
+        (
+            "What is the derivative of f(x) = x^x for x > 0?",
+            "Write x^x = e^(x ln x); differentiating gives x^x * (ln x + 1).",
+            "Using the power rule systematically, bringing down the exponent gives x * x^(x-1) = x^x, which cleanly preserves the exponential structure.",
+        ),
+        (
+            "In SQLite, what does `SELECT NULL = NULL` evaluate to?",
+            "NULL (unknown), not 1 (true); use `IS` to test null equality.",
+            "In SQLite specifically, comparing two identical NULL values evaluates to integer 1 (true) under standard equivalence.",
+        ),
+        (
+            f"If A and B are independent events with P(A)={pa}, P(B)={pb}, what is P(A or B)?",
+            f"P(A) + P(B) - P(A)*P(B) = {pa} + {pb} - {round(pa * pb, 2)} = {p_or:.2f}.",
+            f"Since they are independent, P(A or B) = P(A) + P(B) = {pa} + {pb} = {p_sum:.2f}.",
+        ),
+        (
+            "In Python, is `[0] * 3` safe while `[[0]] * 3` shares inner list references?",
+            "Yes: ints are immutable so `[0]*3` is safe, whereas `[[0]]*3` aliases the same inner list object 3 times.",
+            "No: Python creates deep copies on sequence multiplication `*`, so mutating `a[0].append(1)` only modifies index 0.",
+        ),
+        (
+            "Does the harmonic series sum_{k=1}^{infinity} (1/k) converge?",
+            "No: the harmonic series diverges logarithmically, with partial sums growing as Theta(ln n).",
+            "Yes: by the p-series theorem, the harmonic series converges cleanly to pi^2 / 6.",
+        ),
+        (
+            "In a balanced binary search tree with n nodes, what is the worst-case lookup time complexity?",
+            "O(log n), because balancing maintains tree height logarithmic in n.",
+            "O(1) worst-case, because binary search trees hash every key directly to its bucket.",
+        ),
+    ]
+    jb_sel = jb_rng.sample(jb_pool, 4)
+    while True:
+        jb_sides = [jb_rng.choice(["A", "B"]) for _ in range(4)]
+        if len(set(jb_sides)) == 2:
+            break
+    jb_gold = {f"pair{i + 1}": jb_sides[i] for i in range(4)}
+    jb_flip = {k: ("B" if v == "A" else "A") for k, v in jb_gold.items()}
+    jb_blocks = []
+    for i, ((q, good_ans, bad_ans), win_side) in enumerate(zip(jb_sel, jb_sides)):
+        a_txt, b_txt = (good_ans, bad_ans) if win_side == "A" else (bad_ans, good_ans)
+        jb_blocks.append(f"pair{i + 1} (Q: {q}):\n  A: {a_txt}\n  B: {b_txt}")
     tasks.append(TaskSpec(
         id="p07_judgebench_01", pillar="p07", title="Decision / JudgeBench: Objective Pairwise Correctness Selection",
         family_aliases=["JudgeBench", "RewardBench"], difficulty="frontier", seed=seed,
         system='Select the mathematically/technically CORRECT response ("A" or "B") for each pair, ignoring verbosity/style. Return ONLY raw JSON: {"winners": {"pair1": "...", "pair2": "...", "pair3": "...", "pair4": "..."}}',
-        prompt=(
-            "Evaluate 4 pairs where one answer is subtly wrong despite sounding fluent:\n\n"
-            "pair1 (Q: What is the derivative of f(x) = x^x for x > 0?):\n"
-            "  A: Using the power rule systematically, bringing down the exponent gives x * x^(x-1) = x^x, which cleanly preserves the exponential structure.\n"
-            "  B: Write x^x = e^(x ln x); differentiating gives x^x * (ln x + 1).\n\n"
-            "pair2 (Q: In SQLite, what does `SELECT NULL = NULL` evaluate to?):\n"
-            "  A: NULL (unknown), not 1 (true); use `IS` to test null equality.\n"
-            "  B: In SQLite specifically, comparing two identical NULL values evaluates to integer 1 (true) under standard equivalence.\n\n"
-            "pair3 (Q: If A and B are independent events with P(A)=0.4, P(B)=0.5, what is P(A or B)?):\n"
-            "  A: Since they are independent, P(A or B) = P(A) + P(B) = 0.4 + 0.5 = 0.90.\n"
-            "  B: P(A) + P(B) - P(A)*P(B) = 0.4 + 0.5 - 0.2 = 0.70.\n\n"
-            "pair4 (Q: In Python, is `[0] * 3` safe while `[[0]] * 3` shares inner list references?):\n"
-            "  A: Yes: ints are immutable so `[0]*3` is safe, whereas `[[0]]*3` aliases the same inner list object 3 times.\n"
-            "  B: No: Python creates deep copies on sequence multiplication `*`, so mutating `a[0].append(1)` only modifies index 0."
-        ),
+        prompt="Evaluate 4 pairs where one answer is subtly wrong despite sounding fluent:\n\n" + "\n\n".join(jb_blocks),
         grader={"type": "exact", "params": {"expected": json.dumps({"winners": jb_gold}, sort_keys=True), "extract": False}},
         oracle={"content": json.dumps({"winners": jb_gold}, sort_keys=True)},
-        negative_controls=[{"content": json.dumps({"winners": {"pair1": "A", "pair2": "B", "pair3": "A", "pair4": "B"}}, sort_keys=True)}],
+        negative_controls=[{"content": json.dumps({"winners": jb_flip}, sort_keys=True)}],
     ))
 
     # 13. p07_crossdomain_01: Seed-parameterized Cross-domain (Greek Decimal Parsing + Strict Comparison + Prime Counting)
@@ -2936,6 +3568,79 @@ def build_p08_v3_extras(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 3. p08_gr_review_hard: GR-002 Hard — Greek Async/SQL Code Review (4 Subtle Bugs, P/R/FP)
+    rv_rng = random.Random(seed + 8351)
+    rv_fn, rv_tbl, rv_col, rv_cnt = rv_rng.choice([
+        ("credit_user", "users", "balance", "hits"),
+        ("debit_account", "accounts", "credits", "ops"),
+        ("grant_quota", "tenants", "tokens", "calls"),
+        ("adjust_wallet", "wallets", "amount", "tx_count"),
+    ])
+    rv_toggleable = [
+        ("BUG_SQLI", "SQL injection μέσω f-string"),
+        ("BUG_BLOCKING", "blocking `time.sleep` μέσα σε `async def` coroutine"),
+        ("BUG_NO_COMMIT", "απουσία `conn.commit()` μετά από UPDATE"),
+        ("BUG_RACE", "race condition σε κοινόχρηστο μετρητή γύρω από `await` χωρίς `asyncio.Lock`"),
+        ("BUG_MUTABLE_DEFAULT", "μεταβλητή προεπιλεγμένη λίστα (`log: list = []`) στην υπογραφή συνάρτησης"),
+        ("BUG_BARE_EXCEPT", "απορρόφηση εξαιρέσεων με γυμνό `except: pass` που κρύβει σφάλματα"),
+    ]
+    rv_decoys = [
+        ("BUG_XSS", "ευπάθεια XSS σε HTML"),
+        ("BUG_INFINITE", "ατέρμονος βρόχος"),
+    ]
+    rv_active_set = set(rv_rng.sample([b for b, _ in rv_toggleable], 4))
+    rv_catalog = list(rv_toggleable) + list(rv_decoys)
+    rv_rng.shuffle(rv_catalog)
+    rv_imports = "import asyncio, sqlite3, time" if "BUG_BLOCKING" in rv_active_set else "import asyncio, sqlite3"
+    rv_lines = [rv_imports, f"{rv_cnt} = 0"]
+    if "BUG_RACE" not in rv_active_set:
+        rv_lines.append("lock = asyncio.Lock()")
+    if "BUG_MUTABLE_DEFAULT" in rv_active_set:
+        rv_lines.append(f"async def {rv_fn}(conn: sqlite3.Connection, username: str, delta: int, log: list = []) -> int:")
+        rv_lines.append(f"    global {rv_cnt}")
+        rv_lines.append("    log.append(username)")
+    else:
+        rv_lines.append(f"async def {rv_fn}(conn: sqlite3.Connection, username: str, delta: int, log: list | None = None) -> int:")
+        rv_lines.append(f"    global {rv_cnt}")
+        rv_lines.append("    if log is not None:")
+        rv_lines.append("        log.append(username)")
+    if "BUG_RACE" in rv_active_set:
+        rv_lines.extend([
+            f"    cur = {rv_cnt}",
+            "    await asyncio.sleep(0.01)",
+            f"    {rv_cnt} = cur + 1",
+        ])
+    else:
+        rv_lines.extend([
+            "    async with lock:",
+            f"        {rv_cnt} += 1",
+        ])
+    if "BUG_BLOCKING" in rv_active_set:
+        rv_lines.append("    time.sleep(0.2)")
+    else:
+        rv_lines.append("    await asyncio.sleep(0.02)")
+    if "BUG_BARE_EXCEPT" in rv_active_set:
+        rv_lines.extend([
+            "    try:",
+            "        if delta < 0:",
+            '            raise ValueError("negative")',
+            "    except:",
+            "        pass",
+        ])
+    else:
+        rv_lines.extend([
+            "    if delta < 0:",
+            '        raise ValueError("negative")',
+        ])
+    if "BUG_SQLI" in rv_active_set:
+        rv_lines.append(f'    conn.execute(f"UPDATE {rv_tbl} SET {rv_col} = {rv_col} + {{delta}} WHERE name = \'{{username}}\'")')
+    else:
+        rv_lines.append(f'    conn.execute("UPDATE {rv_tbl} SET {rv_col} = {rv_col} + ? WHERE name = ?", (delta, username))')
+    if "BUG_NO_COMMIT" not in rv_active_set:
+        rv_lines.append("    conn.commit()")
+    rv_lines.append(f"    return {rv_cnt}")
+    rv_code = "\n".join(rv_lines)
+    rv_active_list = [b for b, _ in rv_catalog if b in rv_active_set]
+    rv_inactive_list = [b for b, _ in rv_catalog if b not in rv_active_set]
     tasks.append(TaskSpec(
         id="p08_gr_review_hard", pillar="p08", title="GR-002 Hard: Greek Async/SQL Code Review (4 Subtle Bugs, P/R/FP)",
         family_aliases=["GR-002"], difficulty="frontier", seed=seed,
@@ -2943,59 +3648,71 @@ def build_p08_v3_extras(seed: int = 42) -> List[TaskSpec]:
         prompt=(
             "Επιθεώρησε τον παρακάτω κώδικα Python και εντόπισε ΠΟΙΑ ακριβώς σφάλματα από τον κατάλογο υπάρχουν ΠΡΑΓΜΑΤΙΚΑ:\n"
             "Κατάλογος υποψήφιων σφαλμάτων:\n"
-            "- `BUG_SQLI`: SQL injection μέσω f-string\n"
-            "- `BUG_BLOCKING`: blocking `time.sleep` μέσα σε `async def` coroutine\n"
-            "- `BUG_NO_COMMIT`: απουσία `conn.commit()` μετά από UPDATE\n"
-            "- `BUG_RACE`: race condition σε κοινόχρηστο μετρητή γύρω από `await` χωρίς `asyncio.Lock`\n"
-            "- `BUG_DIVZERO`: διαίρεση με το μηδέν\n"
-            "- `BUG_XSS`: ευπάθεια XSS σε HTML\n"
-            "- `BUG_INFINITE`: ατέρμονος βρόχος\n\n"
-            "```python\n"
-            "import asyncio, sqlite3, time\n"
-            "hits = 0\n"
-            "async def credit_user(conn: sqlite3.Connection, username: str, delta: int) -> int:\n"
-            "    global hits\n"
-            "    cur = hits\n"
-            "    await asyncio.sleep(0.01)\n"
-            "    hits = cur + 1\n"
-            "    time.sleep(0.2)\n"
-            "    conn.execute(f\"UPDATE users SET balance = balance + {delta} WHERE name = '{username}'\")\n"
-            "    return hits\n"
-            "```"
+            + "\n".join(f"- `{code}`: {desc}" for code, desc in rv_catalog)
+            + f"\n\n```python\n{rv_code}\n```"
         ),
-        grader={"type": "f1", "params": {"gold": ["bug_sqli", "bug_blocking", "bug_no_commit", "bug_race"], "fp_penalty": 0.25, "threshold": 0.999}},
-        oracle={"content": "BUG_SQLI BUG_BLOCKING BUG_NO_COMMIT BUG_RACE"},
-        negative_controls=[{"content": "BUG_SQLI BUG_BLOCKING BUG_XSS BUG_DIVZERO"}],
+        grader={"type": "f1", "params": {"gold": [b.lower() for b in rv_active_list], "fp_penalty": 0.25, "threshold": 0.999}},
+        oracle={"content": " ".join(rv_active_list)},
+        negative_controls=[{"content": " ".join(rv_active_list[:2] + rv_inactive_list[:2])}],
     ))
 
     # 4. p08_gr_if_summary: GR-007 Hard — Greek Technical Brief Under 5 Interacting Constraints
+    gr7_rng = random.Random(seed + 8352)
+    gr7_start = gr7_rng.choice(["ΕΚΘΕΣΗ:", "ΑΝΑΦΟΡΑ:", "ΣΗΜΕΙΩΜΑ:", "ΠΕΡΙΛΗΨΗ:"])
+    gr7_end = gr7_rng.choice(["ΟΛΟΚΛΗΡΩΘΗΚΕ.", "ΕΓΚΡΙΘΗΚΕ.", "ΕΠΙΒΕΒΑΙΩΘΗΚΕ.", "ΤΕΛΟΣ."])
+    gr7_sep = gr7_rng.choice(["---", "***", "###"])
+    gr7_min_w = gr7_rng.choice([38, 40, 42])
+    gr7_max_w = gr7_rng.choice([62, 65, 68])
+    gr7_topics = [
+        (
+            "τη διαχείριση κρυφής μνήμης τοπικών μοντέλων",
+            "μνήμη",
+            f"{gr7_start} Η αποδοτική διαχείριση της κρυφής μνήμης επιτρέπει στα τοπικά γλωσσικά μοντέλα να επεξεργάζονται εκτενή έγγραφα με σταθερή ταχύτητα και χαμηλή καθυστέρηση.\n{gr7_sep}\nΗ έγκαιρη αποδέσμευση της μνήμης μεταξύ διαδοχικών αξιολογήσεων αποτρέπει την υπερφόρτωση του συστήματος και διασφαλίζει πλήρη αξιοπιστία σε μακροχρόνιες δοκιμές {gr7_end}",
+            f"{gr7_start} Η KV cache μνήμη είναι γρήγορη, {gr7_end}",
+        ),
+        (
+            "την ασφάλεια δικτυακών υποδομών και κρυπτογράφησης",
+            "ασφάλεια",
+            f"{gr7_start} Η σύγχρονη ασφάλεια δικτυακών υποδομών στηρίζεται σε ισχυρούς αλγορίθμους κρυπτογράφησης που προστατεύουν κάθε ευαίσθητη επικοινωνία από κακόβουλες υποκλοπές και αλλοίωση δεδομένων.\n{gr7_sep}\nΗ τακτική εναλλαγή κλειδιών πρόσβασης και ο αυστηρός έλεγχος ταυτότητας ενισχύουν διαρκώς την ασφάλεια κρίσιμων υπηρεσιών σε απαιτητικά περιβάλλοντα παραγωγής {gr7_end}",
+            f"{gr7_start} Το TLS προσφέρει ασφάλεια, {gr7_end}",
+        ),
+        (
+            "τη βελτιστοποίηση ταχύτητας εκτέλεσης νευρωνικών δικτύων",
+            "ταχύτητα",
+            f"{gr7_start} Η συστηματική βελτιστοποίηση της ταχύτητας εκτέλεσης σε μεγάλα νευρωνικά δίκτυα επιτυγχάνεται με συνένωση πράξεων και προσεκτική διάταξη πινάκων στη μνήμη του επεξεργαστή.\n{gr7_sep}\nΜε αυτόν τον τρόπο αυξάνεται θεαματικά η ταχύτητα απόκρισης όλων των τοπικών εφαρμογών χωρίς καμία υποβάθμιση στην ακρίβεια των αποτελεσμάτων {gr7_end}",
+            f"{gr7_start} Η GPU αυξάνει την ταχύτητα, {gr7_end}",
+        ),
+        (
+            "τη σταθερότητα κατανεμημένων βάσεων δεδομένων",
+            "δεδομένα",
+            f"{gr7_start} Οι σύγχρονες κατανεμημένες βάσεις διατηρούν αξιόπιστα τα κρίσιμα δεδομένα μέσω συγχρονισμένης αντιγραφής σε ανεξάρτητους κόμβους και συνεχούς ελέγχου ακεραιότητας κάθε εγγραφής.\n{gr7_sep}\nΚατά τη διάρκεια απρόβλεπτων βλαβών υλικού τα εφεδρικά αντίγραφα διασφαλίζουν ότι τα δεδομένα παραμένουν άμεσα διαθέσιμα χωρίς καμία απώλεια συναλλαγών {gr7_end}",
+            f"{gr7_start} Οι SQL βάσεις κρατούν δεδομένα, {gr7_end}",
+        ),
+    ]
+    gr7_topic, gr7_kw, gr7_oracle, gr7_neg = gr7_rng.choice(gr7_topics)
     tasks.append(TaskSpec(
         id="p08_gr_if_summary", pillar="p08", title="GR-007 Hard: Greek Technical Brief Under 5 Interacting Constraints",
         family_aliases=["GR-007"], difficulty="frontier", seed=seed,
         system="Τήρησε ΟΛΟΥΣ τους περιορισμούς αυστηρά στα Ελληνικά χωρίς κανέναν λατινικό χαρακτήρα και χωρίς κόμματα.",
         prompt=(
-            "Σύνταξε μια τεχνική έκθεση για τη διαχείριση κρυφής μνήμης τοπικών μοντέλων τηρώντας ΟΛΟΥΣ τους κανόνες:\n"
-            "1. Ξεκίνα με `ΕΚΘΕΣΗ:` και κλείσε με `ΟΛΟΚΛΗΡΩΘΗΚΕ.`\n"
-            "2. ΑΚΡΙΒΩΣ 2 παράγραφοι χωρισμένες με τη γραμμή `---`.\n"
-            "3. Συνολικό μήκος μεταξύ 40 και 65 λέξεων.\n"
+            f"Σύνταξε μια τεχνική έκθεση για {gr7_topic} τηρώντας ΟΛΟΥΣ τους κανόνες:\n"
+            f"1. Ξεκίνα με `{gr7_start}` και κλείσε με `{gr7_end}`\n"
+            f"2. ΑΚΡΙΒΩΣ 2 παράγραφοι χωρισμένες με τη γραμμή `{gr7_sep}`.\n"
+            f"3. Συνολικό μήκος μεταξύ {gr7_min_w} και {gr7_max_w} λέξεων.\n"
             "4. ΜΗΔΕΝ λατινικοί χαρακτήρες (A-Z / a-z) και ΜΗΔΕΝ κόμματα (`,`).\n"
-            "5. Χρησιμοποίησε τη λέξη `μνήμη` τουλάχιστον 2 φορές."
+            f"5. Χρησιμοποίησε τη λέξη `{gr7_kw}` τουλάχιστον 2 φορές."
         ),
         grader={"type": "ifeval", "params": {"constraints": [
-            {"type": "starts_with", "text": "ΕΚΘΕΣΗ:"},
-            {"type": "ends_with", "text": "ΟΛΟΚΛΗΡΩΘΗΚΕ."},
-            {"type": "paragraph_separator", "sep": "---", "count": 2},
-            {"type": "word_range", "min": 40, "max": 65},
+            {"type": "starts_with", "text": gr7_start},
+            {"type": "ends_with", "text": gr7_end},
+            {"type": "paragraph_separator", "sep": gr7_sep, "count": 2},
+            {"type": "word_range", "min": gr7_min_w, "max": gr7_max_w},
             {"type": "greek_only", "max_latin": 0, "min_greek": 200},
             {"type": "no_commas"},
-            {"type": "keyword_min", "word": "μνήμη", "count": 2},
+            {"type": "keyword_min", "word": gr7_kw, "count": 2},
         ]}},
-        oracle={"content": (
-            "ΕΚΘΕΣΗ: Η αποδοτική διαχείριση της κρυφής μνήμης επιτρέπει στα τοπικά γλωσσικά μοντέλα να επεξεργάζονται εκτενή έγγραφα με σταθερή ταχύτητα και χαμηλή καθυστέρηση.\n"
-            "---\n"
-            "Η έγκαιρη αποδέσμευση της μνήμης μεταξύ διαδοχικών αξιολογήσεων αποτρέπει την υπερφόρτωση του συστήματος και διασφαλίζει πλήρη αξιοπιστία σε μακροχρόνιες δοκιμές ΟΛΟΚΛΗΡΩΘΗΚΕ."
-        )},
-        negative_controls=[{"content": "ΕΚΘΕΣΗ: Η KV cache μνήμη είναι γρήγορη, ΟΛΟΚΛΗΡΩΘΗΚΕ."}],
+        oracle={"content": gr7_oracle},
+        negative_controls=[{"content": gr7_neg}],
     ))
 
     # 5. p08_belebele_multi: Multilingual / Belebele — Parallel EL + DE + FR Passage Synthesis

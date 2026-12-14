@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """
-bench-tc v3 — Wave 6: Tier C Multimodal, Master Scoring, HTML Radar Report & Runner
-===================================================================================
-Completes 100% of bench-tc v3 (267/267 standard tasks across 16 pillars):
-tasks across all 16 pillars + 873/873 coverage verification):
+bench-tc v4.0.0 — Tier C Multimodal, Master Scoring, Pareto/Radar Report & Runner
+=================================================================================
+Runs and grades all 267 tasks across 16 pillars (100% MIT taxonomy coverage):
   - M9  (P15 Multimodal & Grounded, 12 capability-gated tasks):
         OCR (CER), Chart QA, Invoice Extraction (F1), Multi-Page Doc QA,
         Visual Geometry Math, Exact Shape Counting, RefCOCO BBox (IoU >= 0.5),
@@ -21,9 +20,9 @@ tasks across all 16 pillars + 873/873 coverage verification):
         verify-p15 | verify-all (160/160 + 873/873) | smoke | run-all | report
 
 CLI:
-  python3.11 tcbs_wave6.py verify-all --source benchmarks_source.md
-  python3.11 tcbs_wave6.py smoke --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
-  python3.11 tcbs_wave6.py run-all --models all --profile standard --samples 1 --resume afmbs-20261211
+  bench-tc verify --seed 42
+  bench-tc smoke --model Inkling-2-Mini-pi-adapted-MLX-4-8bit
+  bench-tc run --models all --profile standard --samples 1 --resume bench-tc-run
 """
 
 from __future__ import annotations
@@ -54,15 +53,18 @@ import zlib
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import tcbs_wave1 as w1  # noqa: E402
-import tcbs_wave2 as w2  # noqa: E402
-import tcbs_wave3 as w3  # noqa: E402
-import tcbs_wave4 as w4  # noqa: E402
-import tcbs_wave5 as w5  # noqa: E402
-import tcbs_v3_tier_a as v3a  # noqa: E402
-import tcbs_v3_tier_b as v3b  # noqa: E402
-import tcbs_v3_tier_c as v3c  # noqa: E402
-from tcbs_wave1 import (  # noqa: E402
+from bench_tc.core import engine as w1
+from bench_tc.core.packs import load_external_pack
+from bench_tc.core.stats import pairwise_significance_matrix
+from bench_tc.reports.pareto import render_significance_html, render_significance_md, svg_pareto_chart  # noqa: E402
+from bench_tc.pillars import tier_a_reasoning as w2  # noqa: E402
+from bench_tc.pillars import tier_a_coding as w3  # noqa: E402
+from bench_tc.agents import envs_p09_p11 as w4  # noqa: E402
+from bench_tc.agents import envs_p12_p16 as w5  # noqa: E402
+from bench_tc.pillars import tier_a_v3 as v3a  # noqa: E402
+from bench_tc.agents import envs_v3 as v3b  # noqa: E402
+from bench_tc.pillars import multimodal_v3 as v3c  # noqa: E402
+from bench_tc.core.engine import (  # noqa: E402
     AFMBS_VERSION,
     COMPOSITE_WEIGHTS,
     DEFAULT_MODELS_ORDERED,
@@ -85,7 +87,7 @@ from tcbs_wave1 import (  # noqa: E402
     probe_host_tools,
     probe_model_capabilities,
 )
-from tcbs_wave4 import AgentHarness, EpisodeResult, run_trajectory  # noqa: E402
+from bench_tc.agents.envs_p09_p11 import AgentHarness, EpisodeResult, run_trajectory  # noqa: E402
 
 try:
     from PIL import Image, ImageDraw, ImageFont  # type: ignore
@@ -188,20 +190,33 @@ class MiniCanvas:
 
 
 def _synthesize_macos_wav_b64(text: str, voice: Optional[str] = None) -> Optional[str]:
-    """Synthesize clean mono 16kHz WAV speech using macOS `say` + `afconvert` if available."""
-    if shutil.which("say") is None or shutil.which("afconvert") is None:
-        return None
-    with tempfile.TemporaryDirectory(prefix="afmbs_aud_") as td:
-        aiff = pathlib.Path(td) / "speech.aiff"
+    """Cross-platform 16kHz mono WAV synthesizer: macOS `say` -> Linux `espeak-ng`/`espeak` -> pure-Python PCM fallback."""
+    with tempfile.TemporaryDirectory(prefix="bench_tc_aud_") as td:
         wav = pathlib.Path(td) / "speech.wav"
-        cmd = ["say"] + (["-v", voice] if voice else []) + ["-o", str(aiff), text]
-        r1 = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        if r1.returncode != 0 or not aiff.exists():
-            return None
-        r2 = subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(aiff), str(wav)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
-        if r2.returncode != 0 or not wav.exists():
-            return None
-        return base64.b64encode(wav.read_bytes()).decode("ascii")
+        if shutil.which("say") and shutil.which("afconvert"):
+            aiff = pathlib.Path(td) / "speech.aiff"
+            cmd = ["say"] + (["-v", voice] if voice else []) + ["-o", str(aiff), text]
+            r1 = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if r1.returncode == 0 and aiff.exists():
+                r2 = subprocess.run(["afconvert", "-f", "WAVE", "-d", "LEI16@16000", str(aiff), str(wav)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                if r2.returncode == 0 and wav.exists():
+                    return base64.b64encode(wav.read_bytes()).decode("ascii")
+        espeak = shutil.which("espeak-ng") or shutil.which("espeak")
+        if espeak:
+            r = subprocess.run([espeak, "-w", str(wav), text], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+            if r.returncode == 0 and wav.exists():
+                return base64.b64encode(wav.read_bytes()).decode("ascii")
+        # Pure-Python deterministic 16kHz mono 16-bit PCM WAV fallback (enables Linux headless CI verification)
+        sr, dur_s = 16000, 0.25
+        n_samples = int(sr * dur_s)
+        freq = 440.0 + (sum(ord(c) for c in text) % 220)
+        pcm = bytearray()
+        for i in range(n_samples):
+            v = int(8000 * math.sin(2.0 * math.pi * freq * i / sr))
+            pcm.extend(struct.pack("<h", v))
+        data_sz = len(pcm)
+        hdr = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data_sz, b"WAVE", b"fmt ", 16, 1, 1, sr, sr * 2, 2, 16, b"data", data_sz)
+        return base64.b64encode(hdr + bytes(pcm)).decode("ascii")
 
 
 # =============================================================================
@@ -405,10 +420,14 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 7. p15_refcoco_01: RefCOCO / GroundingME (Referring bbox IoU >= 0.5 on 400x300 image)
-    gx1, gy1, gx2, gy2 = 240, 140, 340, 240
+    gx1, gy1, gx2, gy2, rx1, ry1, rx2, ry2 = rng.choice([
+        (240, 140, 340, 240, 40, 40, 120, 120),
+        (230, 30, 330, 130, 40, 160, 120, 240),
+        (50, 160, 150, 260, 250, 40, 330, 120),
+    ])
     c7 = MiniCanvas(400, 300, bg=(245, 245, 245))
-    c7.fill_rect(40, 40, 120, 120, (220, 38, 38))    # top-left red square
-    c7.fill_rect(gx1, gy1, gx2, gy2, (22, 163, 74))  # bottom-right green square (target)
+    c7.fill_rect(rx1, ry1, rx2, ry2, (220, 38, 38))  # red distractor
+    c7.fill_rect(gx1, gy1, gx2, gy2, (22, 163, 74))  # green target
     tasks.append(TaskSpec(
         id="p15_refcoco_01", pillar="p15", title="RefCOCO / GroundingME: Referring BBox (IoU >= 0.5)",
         family_aliases=["RefCOCO (avg)", "GroundingME"], difficulty="frontier", capabilities_required=["vision"], seed=seed,
@@ -416,96 +435,116 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
         prompt="Locate the GREEN square in the 400x300 image and return its bounding box `[x1, y1, x2, y2]`.",
         grader={"type": "bbox_iou", "params": {"target_bbox": [gx1, gy1, gx2, gy2], "iou_threshold": 0.5}},
         oracle={"content": json.dumps({"bbox": [gx1, gy1, gx2, gy2]})},
-        negative_controls=[{"content": json.dumps({"bbox": [40, 40, 120, 120]})}],
+        negative_controls=[{"content": json.dumps({"bbox": [rx1, ry1, rx2, ry2]})}],
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content('Locate the GREEN square in this 400x300 image. Return ONLY JSON: {"bbox": [x1, y1, x2, y2]}.', [c7.to_data_uri()])},
     ))
 
-    # 8. p15_screenspot_01: ScreenSpot Pro (2560x1440 synthetic UI click target -> scaled 640x360 w/ normalized coords or exact 2560x1440)
-    # Render crisp 640x360 (1/4 scale of 2560x1440) or full 2560x1440 if PIL installed; report exact pixel coords
+    # 8. p15_screenspot_01: ScreenSpot Pro (synthetic UI click target)
     sw, sh = (1280, 720) if HAS_PIL else (640, 360)
-    bx1, by1, bx2, by2 = int(sw * 0.70), int(sh * 0.78), int(sw * 0.90), int(sh * 0.90)
+    btn_lbl = rng.choice(["DEPLOY", "PUBLISH", "LAUNCH", "SUBMIT"])
+    fx1, fy1 = rng.choice([(0.70, 0.78), (0.62, 0.68), (0.12, 0.74)])
+    bx1, by1, bx2, by2 = int(sw * fx1), int(sh * fy1), int(sw * (fx1 + 0.20)), int(sh * (fy1 + 0.12))
     c8 = MiniCanvas(sw, sh, bg=(241, 245, 249))
     c8.fill_rect(0, 0, sw - 1, int(sh * 0.12), (15, 23, 42))
     c8.fill_rect(bx1, by1, bx2, by2, (37, 99, 235))
-    c8.draw_text(bx1 + 14, by1 + 14, "DEPLOY", (255, 255, 255), scale=2)
+    c8.draw_text(bx1 + 14, by1 + 14, btn_lbl, (255, 255, 255), scale=2)
     tasks.append(TaskSpec(
         id="p15_screenspot_01", pillar="p15", title="ScreenSpot Pro: High-Res GUI Click Grounding",
         family_aliases=["ScreenSpot Pro", "TIR-Bench"], difficulty="frontier", capabilities_required=["vision"], seed=seed,
-        system=f'Screenshot resolution is {sw}x{sh}. Return ONLY JSON: {{"x": int, "y": int}} for the center of the blue DEPLOY button.',
-        prompt=f"Click the blue DEPLOY button in this {sw}x{sh} UI screenshot.",
+        system=f'Screenshot resolution is {sw}x{sh}. Return ONLY JSON: {{"x": int, "y": int}} for the center of the blue {btn_lbl} button.',
+        prompt=f"Click the blue {btn_lbl} button in this {sw}x{sh} UI screenshot.",
         grader={"type": "bbox_iou", "params": {"mode": "point", "target_bbox": [bx1, by1, bx2, by2]}},
         oracle={"content": json.dumps({"x": (bx1 + bx2) // 2, "y": (by1 + by2) // 2})},
         negative_controls=[{"content": json.dumps({"x": 20, "y": 20})}],
-        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content(f'Find the blue DEPLOY button in this {sw}x{sh} UI. Return ONLY JSON: {{"x": int, "y": int}}.', [c8.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content(f'Find the blue {btn_lbl} button in this {sw}x{sh} UI. Return ONLY JSON: {{"x": int, "y": int}}.', [c8.to_data_uri()])},
     ))
 
     # 9. p15_design2code_01: Design2Code (Screenshot -> HTML verified by SSIM + text recall)
+    hdr_txt = rng.choice(["BENCH CLOUD", "NEXUS ENGINE", "PULSE STUDIO", "VECTOR LAB"])
+    card_txt = rng.choice(["FAST LOCAL AI", "ZERO CLOUD EVAL", "CLEAN METRICS"])
+    cta_txt = rng.choice(["START", "LAUNCH", "BEGIN"])
     c9 = MiniCanvas(320, 200, bg=(245, 247, 250))
     c9.fill_rect(0, 0, 319, 44, (30, 41, 59))
-    c9.draw_text(16, 14, "L4NE CLOUD", (255, 255, 255), scale=2)
+    c9.draw_text(16, 14, hdr_txt, (255, 255, 255), scale=2)
     c9.fill_rect(24, 60, 296, 118, (255, 255, 255))
-    c9.draw_text(40, 80, "FAST LOCAL AI", (15, 23, 42), scale=2)
+    c9.draw_text(40, 80, card_txt, (15, 23, 42), scale=2)
     c9.fill_rect(100, 130, 220, 168, (37, 99, 235))
-    c9.draw_text(122, 142, "START", (255, 255, 255), scale=2)
+    c9.draw_text(122, 142, cta_txt, (255, 255, 255), scale=2)
     ref_gray = c9.downsample_gray(16, 16)
     tasks.append(TaskSpec(
         id="p15_design2code_01", pillar="p15", title="Design2Code: Screenshot -> HTML (SSIM + Text Recall)",
         family_aliases=["Design2Code", "Vision2Web"], difficulty="frontier", capabilities_required=["vision"], seed=seed,
-        system="Recreate the attached webpage screenshot as a single clean HTML document inside a ```html``` block with dark header, white main card, and blue START button.",
+        system=f"Recreate the attached webpage screenshot as a single clean HTML document inside a ```html``` block with dark header, white main card, and blue {cta_txt} button.",
         prompt="Turn the attached UI screenshot into working HTML/CSS matching the header, card text, and blue button.",
-        grader={"type": "design2code", "params": {"ref_gray": ref_gray, "required_text": ["L4NE CLOUD", "FAST LOCAL AI", "START"], "ssim_thr": 0.85, "text_thr": 0.99}},
-        oracle={"content": "```html\n<html><body style='background:#f5f7fa'><header style='background:#1e293b;color:#fff'>L4NE CLOUD</header><main class='card'>FAST LOCAL AI</main><button style='background:#2563eb'>START</button></body></html>\n```"},
+        grader={"type": "design2code", "params": {"ref_gray": ref_gray, "required_text": [hdr_txt, card_txt, cta_txt], "ssim_thr": 0.85, "text_thr": 0.99}},
+        oracle={"content": f"```html\n<html><body style='background:#f5f7fa'><header style='background:#1e293b;color:#fff'>{hdr_txt}</header><main class='card'>{card_txt}</main><button style='background:#2563eb'>{cta_txt}</button></body></html>\n```"},
         negative_controls=[{"content": "```html\n<html><body>Empty page</body></html>\n```"}],
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Recreate this screenshot as a single HTML document inside ```html```.", [c9.to_data_uri()])},
     ))
 
-    # 10. p15_arc_img_01: Visual ARC-AGI Grid (3x3 horizontal mirror rule rendered visually)
+    # 10. p15_arc_img_01: Visual ARC-AGI Grid (3x3 horizontal/vertical mirror rule rendered visually)
     c10 = MiniCanvas(320, 140, bg=(255, 255, 255))
-    # Draw Demo: [1,0,0] -> [0,0,1]; Test: [[1,0,0],[0,1,0],[1,1,0]] -> horizontal flip [[0,0,1],[0,1,0],[0,1,1]]
-    test_g = [[1, 0, 0], [0, 1, 0], [1, 1, 0]]
-    exp_g = [list(reversed(r)) for r in test_g]
+    arc_grids = [
+        [[1, 0, 0], [0, 1, 0], [1, 1, 0]],
+        [[1, 1, 0], [1, 0, 0], [0, 0, 1]],
+        [[0, 1, 1], [0, 0, 1], [1, 0, 0]],
+        [[1, 0, 1], [1, 1, 0], [0, 0, 1]],
+    ]
+    test_g = arc_grids[seed % len(arc_grids)]
+    flip_mode = "FLIP_H" if ((seed // len(arc_grids)) % 2 == 0) else "FLIP_V"
+    exp_g = [list(reversed(r)) for r in test_g] if flip_mode == "FLIP_H" else list(reversed([list(r) for r in test_g]))
+    if exp_g == test_g:
+        flip_mode = "FLIP_H"
+        exp_g = [list(reversed(r)) for r in test_g]
     for r in range(3):
         for col in range(3):
             col_rgb = (37, 99, 235) if test_g[r][col] == 1 else (226, 232, 240)
             c10.fill_rect(20 + col * 32, 20 + r * 32, 48 + col * 32, 48 + r * 32, col_rgb)
-    c10.draw_text(135, 55, "FLIP_H -> ?", (0, 0, 0), scale=2)
+    c10.draw_text(135, 55, f"{flip_mode} -> ?", (0, 0, 0), scale=2)
+    flip_desc = "horizontal mirror (FLIP_H)" if flip_mode == "FLIP_H" else "vertical mirror (FLIP_V)"
     tasks.append(TaskSpec(
         id="p15_arc_img_01", pillar="p15", title="ARC-AGI Visual Grid: Rendered Matrix Transform",
         family_aliases=["ARC-AGI-1", "ZeroBench"], difficulty="ceiling", capabilities_required=["vision"], seed=seed,
-        system="Blue cell = 1, gray cell = 0. Apply the horizontal mirror (FLIP_H) shown to the 3x3 grid and return ONLY the resulting 3x3 JSON integer array.",
-        prompt="Read the 3x3 visual grid (blue=1, gray=0) and return the horizontally mirrored 3x3 JSON array.",
+        system=f"Blue cell = 1, gray cell = 0. Apply the {flip_desc} shown to the 3x3 grid and return ONLY the resulting 3x3 JSON integer array.",
+        prompt=f"Read the 3x3 visual grid (blue=1, gray=0) and return the {flip_desc} 3x3 JSON array.",
         grader={"type": "arc_grid", "params": {"expected_grid": exp_g}},
         oracle={"content": json.dumps(exp_g)},
         negative_controls=[{"content": json.dumps(test_g)}],
-        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Read the 3x3 blue/gray grid (blue=1, gray=0) and output its horizontal mirror as a JSON 2D array.", [c10.to_data_uri()])},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content(f"Read the 3x3 blue/gray grid (blue=1, gray=0) and output its {flip_desc} as a JSON 2D array.", [c10.to_data_uri()])},
     ))
 
-    # 11. p15_video_frames_01: Video-MME / MLVU (4 ordered frames showing object moving LEFT -> RIGHT)
+    # 11. p15_video_frames_01: Video-MME / MLVU (4 ordered frames showing object moving LEFT <-> RIGHT)
+    ltr = rng.choice([True, False])
+    exp_dir = "LEFT_TO_RIGHT" if ltr else "RIGHT_TO_LEFT"
+    opp_dir = "RIGHT_TO_LEFT" if ltr else "LEFT_TO_RIGHT"
     frame_uris = []
     for f_idx in range(4):
         cf = MiniCanvas(320, 100, bg=(255, 255, 255))
         cf.draw_text(8, 8, f"FRAME {f_idx+1}", (100, 100, 100), scale=1)
-        cf.draw_circle(45 + f_idx * 75, 55, 18, (220, 38, 38))
+        x_pos = (45 + f_idx * 75) if ltr else (270 - f_idx * 75)
+        cf.draw_circle(x_pos, 55, 18, (220, 38, 38))
         frame_uris.append(cf.to_data_uri())
     tasks.append(TaskSpec(
         id="p15_video_frames_01", pillar="p15", title="Video-MME / MLVU: 4-Frame Temporal Motion QA",
         family_aliases=["Video-MME", "MLVU (M-Avg)", "LVBench"], difficulty="frontier", capabilities_required=["vision", "multi_image"], seed=seed,
         system="Observe the 4 chronological frames (1 to 4). End with: FINAL_ANSWER: <LEFT_TO_RIGHT or RIGHT_TO_LEFT>",
         prompt="In which direction does the red circle move from Frame 1 to Frame 4?",
-        grader={"type": "exact", "params": {"expected": "LEFT_TO_RIGHT"}},
-        oracle={"content": "FINAL_ANSWER: LEFT_TO_RIGHT"},
-        negative_controls=[{"content": "FINAL_ANSWER: RIGHT_TO_LEFT"}],
+        grader={"type": "exact", "params": {"expected": exp_dir}},
+        oracle={"content": f"FINAL_ANSWER: {exp_dir}"},
+        negative_controls=[{"content": f"FINAL_ANSWER: {opp_dir}"}],
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("From Frame 1 to Frame 4, does the red circle move LEFT_TO_RIGHT or RIGHT_TO_LEFT? End with FINAL_ANSWER: <direction>", frame_uris)},
     ))
 
-    # 12. p15_audio_wer_01: VoxPopuli / VoiceCodeBench (macOS `say` WAV -> WER; audio-gated)
-    audio_ref = "Server port eight thousand is healthy with twenty four gigabytes hot cache"
+    # 12. p15_audio_wer_01: VoxPopuli / VoiceCodeBench (cross-platform synthesized WAV -> WER; audio-gated)
+    port_w = rng.choice(["eight thousand", "eight thousand one", "nine thousand", "seven thousand two"])
+    gb_w = rng.choice(["twenty four", "thirty two", "forty eight", "sixty four"])
+    audio_ref = f"Server port {port_w} is healthy with {gb_w} gigabytes hot cache"
     wav_b64 = _synthesize_macos_wav_b64(audio_ref)
     audio_parts: List[Dict[str, Any]] = [{"type": "text", "text": "Transcribe the attached spoken audio clip verbatim."}]
     if wav_b64:
         audio_parts.append({"type": "input_audio", "input_audio": {"data": wav_b64, "format": "wav"}})
     tasks.append(TaskSpec(
-        id="p15_audio_wer_01", pillar="p15", title="VoxPopuli / VoiceCodeBench: macOS `say` Speech WER",
+        id="p15_audio_wer_01", pillar="p15", title="VoxPopuli / VoiceCodeBench: Speech WER",
         family_aliases=["VoxPopuli WER", "VoiceCodeBench"], difficulty="hard", capabilities_required=["audio"], seed=seed,
         system="Transcribe the audio verbatim with zero extra commentary.",
         prompt="Transcribe the spoken audio clip.",
@@ -686,6 +725,13 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
         "skillsbench_lift_pct": round(sum(skill_lifts) / len(skill_lifts), 2) if skill_lifts else None,
     }
 
+    # Cost, token totals & partial-credit mean
+    costs = [float(r["estimated_cost_usd"]) for r in scored_rows if r.get("estimated_cost_usd") is not None]
+    ptok_tot = sum(int(r.get("prompt_tokens") or 0) for r in scored_rows)
+    ctok_tot = sum(int(r.get("completion_tokens") or 0) for r in scored_rows)
+    partials = [float(r.get("partial_score", r["pass_at_1"])) for r in scored_rows]
+    mean_partial = round(100.0 * sum(partials) / len(partials), 2) if partials else None
+
     return {
         "indices": {
             "composite": composite,
@@ -694,6 +740,7 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "coding": coding_idx,
             "multimodal": mm_idx,
             "pass_pow_k": pass_pow_k_mean,
+            "partial_score_mean": mean_partial,
             "composite_weights_used": renorm_cw,
         },
         "pillar_scores": pillar_means,
@@ -719,6 +766,9 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "prefix_cache_hit_rate_p50": percentile(cache_rates, 50),
             "prefix_cache_hit_rate_mean": round(sum(cache_rates) / len(cache_rates), 4) if cache_rates else None,
             "cached_tokens_total": int(sum(cached_toks)) if cached_toks else 0,
+            "total_prompt_tokens": ptok_tot,
+            "total_completion_tokens": ctok_tot,
+            "total_cost_usd": round(sum(costs), 4),
         },
     }
 
@@ -766,8 +816,8 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         "",
         "## 1. Composite & Domain Indices (0–100)",
         "",
-        "| Rank | Model | Backend | Composite | Intel | Agentic | Coding | Multimodal | pass^k | TTFT p50/p90 | Decode p50 | Prefill p50 | Peak VRAM | Trunc% | Scored/Skip |",
-        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Model | Backend | Composite | Intel | Agentic | Coding | Multimodal | pass^k | TTFT p50/p90 | Decode p50 | Prefill p50 | Peak VRAM | Est. Cost | Trunc% | Scored/Skip |",
+        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     def fmt(v: Optional[float]) -> str:
         return f"{v:.1f}" if v is not None else "N/A"
@@ -775,11 +825,13 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         ind = mr["summary"]["indices"]
         tel = mr["summary"]["telemetry"]
         ttft_str = f"{tel.get('ttft_p50_s') or 'N/A'}/{tel.get('ttft_p90_s') or 'N/A'}"
+        cost_usd = float(tel.get("total_cost_usd") or 0.0)
+        cost_str = f"${cost_usd:.3f}" if cost_usd > 0 else "$0 (local)"
         md.append(
             f"| {idx} | `{mr['model']}` | {mr['backend']} | **{fmt(ind['composite'])}** | {fmt(ind['intelligence'])} | "
             f"{fmt(ind['agentic'])} | {fmt(ind['coding'])} | {fmt(ind['multimodal'])} | {fmt(ind.get('pass_pow_k'))} | "
             f"{ttft_str} | {fmt(tel.get('decode_tps_p50'))} | {fmt(tel.get('prefill_tps_p50'))} | "
-            f"{tel['peak_vram_gb']:.1f}G | {tel['thinking_truncation_rate']:.1f}% | {mr['summary']['scored_tasks']}/{mr['summary']['skipped_tasks']} |"
+            f"{tel['peak_vram_gb']:.1f}G | {cost_str} | {tel['thinking_truncation_rate']:.1f}% | {mr['summary']['scored_tasks']}/{mr['summary']['skipped_tasks']} |"
         )
 
     md.extend(["", "## 2. 16-Pillar Breakdown (pass@1, 0–100)", ""])
@@ -809,22 +861,43 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
             s_str = f"{pd['skillsbench_lift_pct']:+.1f}" if pd.get("skillsbench_lift_pct") is not None else "N/A"
             md.append(f"| `{mr['model']}` | {g_str} | {s_str} |")
 
+    # Section 5: Pairwise Statistical Significance (McNemar Exact & Paired Bootstrap)
+    sig_pairs = pairwise_significance_matrix(ranked) if len(ranked) >= 2 else []
+    md.extend(render_significance_md(sig_pairs))
+
     md_text = "\n".join(md) + "\n"
 
     # --- HTML ---
     rows_html = []
+    cost_pts: List[Tuple[str, float, float]] = []
+    speed_pts: List[Tuple[str, float, float]] = []
     for idx, mr in enumerate(ranked, 1):
         ind = mr["summary"]["indices"]
         tel = mr["summary"]["telemetry"]
+        cost_usd = float(tel.get("total_cost_usd") or 0.0)
+        cost_str = f"${cost_usd:.3f}" if cost_usd > 0 else "$0.00"
+        if ind.get("composite") is not None:
+            cost_pts.append((mr["model"], cost_usd, float(ind["composite"])))
+            if tel.get("decode_tps_p50"):
+                speed_pts.append((mr["model"], float(tel["decode_tps_p50"]), float(ind["composite"])))
         rows_html.append(
             f"<tr><td>{idx}</td><td><code>{html_lib.escape(mr['model'])}</code></td><td>{html_lib.escape(mr['backend'])}</td>"
             f"<td><b>{fmt(ind['composite'])}</b></td><td>{fmt(ind['intelligence'])}</td><td>{fmt(ind['agentic'])}</td>"
             f"<td>{fmt(ind['coding'])}</td><td>{fmt(ind['multimodal'])}</td><td>{fmt(ind.get('pass_pow_k'))}</td>"
             f"<td>{fmt(tel.get('ttft_p50_s'))}s / {fmt(tel.get('ttft_p99_s'))}s</td>"
             f"<td>{fmt(tel.get('decode_tps_p50'))}</td><td>{fmt(tel.get('prefill_tps_p50'))}</td>"
-            f"<td>{tel['peak_vram_gb']:.1f} GB</td><td>{tel['thinking_truncation_rate']:.1f}%</td></tr>"
+            f"<td>{tel['peak_vram_gb']:.1f} GB</td><td>{cost_str}</td><td>{tel['thinking_truncation_rate']:.1f}%</td></tr>"
         )
     radars = "".join(_svg_radar_chart(mr["model"], mr["summary"]["pillar_scores"]) for mr in ranked)
+    pareto_html = ""
+    if cost_pts or speed_pts:
+        charts = []
+        if cost_pts:
+            charts.append(svg_pareto_chart(cost_pts, title="Pareto Frontier: Quality vs Estimated Run Cost", x_label="Estimated Run Cost ($ USD, lower is better)", lower_x_better=True))
+        if speed_pts:
+            charts.append(svg_pareto_chart(speed_pts, title="Pareto Frontier: Quality vs Decode Speed", x_label="Median Decode Speed (tok/s, higher is better)", lower_x_better=False))
+        pareto_html = f'<h2>Efficiency Pareto Frontiers (Quality vs Cost &amp; Speed)</h2><div class="radars">{"".join(charts)}</div>'
+    sig_html = render_significance_html(sig_pairs)
     html_text = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>bench-tc v{html_lib.escape(AFMBS_VERSION)} Leaderboard — {html_lib.escape(run_id)}</title>
 <style>
@@ -837,10 +910,12 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 .meta{{color:#94a3b8;font-size:13px;}}
 </style></head><body>
 <h1>bench-tc v{html_lib.escape(AFMBS_VERSION)} — Frontier LLM Benchmark Leaderboard</h1>
-<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 267 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, macOS {html_lib.escape(str(hw.get('macos_version')))})</p>
+<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 267 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, {html_lib.escape(str(hw.get('macos_version')))})</p>
 <h2>Overall &amp; Domain Indices</h2>
-<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Trunc%</th></tr></thead>
+<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Est. Cost</th><th>Trunc%</th></tr></thead>
 <tbody>{"".join(rows_html)}</tbody></table>
+{pareto_html}
+{sig_html}
 <h2>16-Pillar Radar Profiles</h2>
 <div class="radars">{radars}</div>
 </body></html>"""
@@ -856,12 +931,18 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 
 
 def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
-    print(f"================ bench-tc v{AFMBS_VERSION} MASTER VERIFICATION (267 TASKS + 873 COVERAGE, seed={seed}) ================")
+    print(f"================ bench-tc v{AFMBS_VERSION} MASTER VERIFICATION (267 TASKS + TAXONOMY, seed={seed}) ================")
     rc = 0
     if source_md and source_md.exists():
-        cov = generate_coverage_artifacts(source_md, source_md.parent)
-        assert cov["total_entries"] == 873 and cov["unmapped_count"] == 0
-        print(f"  [PASS] M0 Coverage Matrix: {cov['total_entries']}/873 entries, {cov['total_families']} families, 0 unmapped.")
+        out_dir = w1.ROOT_DIR if (w1.ROOT_DIR / "pyproject.toml").exists() else source_md.parent
+        cov = generate_coverage_artifacts(source_md, out_dir)
+        assert cov["unmapped_count"] == 0
+        if source_md.suffix.lower() in (".yaml", ".yml"):
+            assert cov["total_tasks_covered"] == len(w1.STANDARD_TASK_INVENTORY)
+            print(f"  [PASS] M0 MIT Taxonomy: {cov['total_entries']} capabilities, {cov['total_tasks_covered']}/{len(w1.STANDARD_TASK_INVENTORY)} tasks covered, 0 unmapped.")
+        else:
+            assert cov["total_entries"] == 873
+            print(f"  [PASS] M0 External Catalogue: {cov['total_entries']}/873 entries, {cov['total_families']} families, 0 unmapped.")
     rc |= w3.verify_pillars(w3.TIER_A_PILLARS, seed=seed, label="Tier A (P1–P8, 162 Tasks)")
     rc |= w5.verify_agentic_builders(w5.TIER_B_BUILDERS, seed=seed, label="Tier B (P9–P14 + P16, 87 Envs)")
     rc |= w3.verify_pillars(["p15"], seed=seed, label="Tier C (P15 Multimodal, 18 Tasks)")
@@ -924,24 +1005,41 @@ def _eval_single_turn_task(
             timeout=float(task.budgets.get("wall_s", 300)),
         )
         out = GraderRegistry.grade(resp, task.grader, telemetry=tel)
-        trials.append({"passed": out.passed, "score": out.score, "failure_reason": out.failure_reason.value, "details": out.details, "tel": dataclasses.asdict(tel)})
+        trials.append({
+            "passed": out.passed,
+            "score": out.score,
+            "failure_reason": out.failure_reason.value,
+            "details": out.details,
+            "content": (resp.get("content") or "")[:1200],
+            "thinking": (resp.get("reasoning") or "")[:800],
+            "tool_calls": resp.get("tool_calls") or [],
+            "tel": dataclasses.asdict(tel),
+        })
 
     p1 = round(sum(1 for t in trials if t["passed"]) / len(trials), 4)
     pk = 1.0 if all(t["passed"] for t in trials) else 0.0
+    partial_mean = round(sum(float(t["score"]) for t in trials) / len(trials), 4)
     t0 = trials[0]["tel"]
     row: Dict[str, Any] = {
         "task_id": task.id,
         "pillar": task.pillar,
         "task_hash": task.task_hash(),
         "pass_at_1": p1,
+        "partial_score": partial_mean,
         f"pass_pow_{samples}": pk,
         "failure_reason": trials[0]["failure_reason"],
         "details": trials[0]["details"],
+        "content": trials[0]["content"],
+        "thinking": trials[0]["thinking"],
+        "tool_calls": trials[0]["tool_calls"],
         "ttft_s": t0["ttft_s"],
         "prefill_tps": t0["prefill_tps"],
         "decode_tps": t0["decode_tps"],
         "wall_s": t0["wall_s"],
         "peak_footprint_gb": t0["peak_footprint_gb"],
+        "prompt_tokens": t0.get("prompt_tokens", 0),
+        "completion_tokens": t0.get("completion_tokens", 0),
+        "estimated_cost_usd": round(sum(float(t["tel"].get("estimated_cost_usd") or 0.0) for t in trials), 6),
         "thinking_tokens_est": t0.get("thinking_tokens_est"),
         "answer_tokens_est": t0.get("answer_tokens_est"),
         "token_count_method": t0.get("token_count_method"),
@@ -1010,11 +1108,15 @@ def _eval_agentic_task(
         trials.append(ep)
     p1 = round(sum(1 for t in trials if t.passed) / len(trials), 4)
     pk = 1.0 if all(t.passed for t in trials) else 0.0
+    partial_mean = round(sum(float(t.score) for t in trials) / len(trials), 4)
     e0 = trials[0]
+    tot_in = sum(int(getattr(t, "tokens_in", 0) or 0) for t in trials)
+    tot_out = sum(int(getattr(t, "tokens_out", 0) or 0) for t in trials)
     row: Dict[str, Any] = {
         "task_id": sp["id"],
         "pillar": sp["pillar"],
         "pass_at_1": p1,
+        "partial_score": partial_mean,
         f"pass_pow_{samples}": pk,
         "failure_reason": e0.failure_reason,
         "details": e0.details,
@@ -1023,6 +1125,9 @@ def _eval_agentic_task(
         "decode_tps": e0.decode_tps if e0.decode_tps is not None else (round(e0.tokens_out / max(e0.wall_s, 0.1), 1) if e0.tokens_out else None),
         "wall_s": e0.wall_s,
         "peak_footprint_gb": e0.peak_footprint_gb,
+        "prompt_tokens": tot_in,
+        "completion_tokens": tot_out,
+        "estimated_cost_usd": w1.estimate_cost_usd(model, tot_in, tot_out, w1.MODELS_CONFIG),
         "avg_turns": round(sum(t.turns for t in trials) / len(trials), 2),
         "truncated_thinking_turns": e0.truncated_thinking_turns,
         "context_tokens_per_turn": e0.context_tokens_per_turn,
@@ -1060,44 +1165,70 @@ def run_master_suite(
     desktop_report: Optional[pathlib.Path],
     task_filter: Optional[List[str]] = None,
     max_tokens_override: Optional[int] = None,
-    concurrency: int = 1,
+    concurrency: int = 0,
     dry_run: bool = False,
     enable_powermetrics: bool = False,
+    tool_mode: str = "native",
+    pack_path: Optional[pathlib.Path] = None,
+    pack_only: bool = False,
 ) -> int:
     seeds_to_run = [seed, seed + 100, seed + 200] if profile == "full" else [seed]
     filter_set = set(task_filter) if task_filter else None
+    diff_by_id = {t["id"]: t.get("difficulty", "frontier") for t in w1.STANDARD_TASK_INVENTORY}
+    ceiling_set = {"hard", "ceiling"} if profile == "ceiling" else None
 
-    # Build unified worklist across selected pillars
+    # Build unified worklist across selected pillars (+ optional external holdout pack)
     worklist: List[Tuple[str, Any]] = []  # ("single", TaskSpec) | ("agentic", spec_dict)
     for s_cur in seeds_to_run:
-        for pid in pillars:
-            if pid in w5.TIER_B_BUILDERS:
-                items = w5.TIER_B_BUILDERS[pid](s_cur)
-                if profile == "quick" and not filter_set:
-                    items = items[:2]
-                for sp in items:
-                    if filter_set and sp["id"] not in filter_set:
-                        continue
-                    sp_copy = dict(sp)
-                    sp_copy["seed"] = s_cur
-                    if len(seeds_to_run) > 1:
-                        sp_copy["id"] = f"{sp['id']}_s{s_cur}"
-                    worklist.append(("agentic", sp_copy))
-            elif pid in PILLAR_REGISTRY:
-                items_t = PILLAR_REGISTRY[pid](s_cur)
-                if profile == "quick" and not filter_set:
-                    items_t = items_t[:3]
-                for t in items_t:
-                    if filter_set and t.id not in filter_set:
-                        continue
-                    if len(seeds_to_run) > 1:
-                        t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
-                    worklist.append(("single", t))
+        if not pack_only:
+            for pid in pillars:
+                if pid in w5.TIER_B_BUILDERS:
+                    items = w5.TIER_B_BUILDERS[pid](s_cur)
+                    if profile == "quick" and not filter_set:
+                        items = items[:2]
+                    for sp in items:
+                        if filter_set and sp["id"] not in filter_set:
+                            continue
+                        if ceiling_set and diff_by_id.get(sp["id"], "frontier") not in ceiling_set:
+                            continue
+                        sp_copy = dict(sp)
+                        sp_copy["seed"] = s_cur
+                        if len(seeds_to_run) > 1:
+                            sp_copy["id"] = f"{sp['id']}_s{s_cur}"
+                        worklist.append(("agentic", sp_copy))
+                elif pid in PILLAR_REGISTRY:
+                    items_t = PILLAR_REGISTRY[pid](s_cur)
+                    if profile == "quick" and not filter_set:
+                        items_t = items_t[:3]
+                    for t in items_t:
+                        if filter_set and t.id not in filter_set:
+                            continue
+                        if ceiling_set and t.difficulty not in ceiling_set and diff_by_id.get(t.id, "frontier") not in ceiling_set:
+                            continue
+                        if len(seeds_to_run) > 1:
+                            t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
+                        worklist.append(("single", t))
+        if pack_path:
+            p_single, p_agent = load_external_pack(pack_path, seed=s_cur)
+            for t in p_single:
+                if filter_set and t.id not in filter_set:
+                    continue
+                if len(seeds_to_run) > 1:
+                    t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
+                worklist.append(("single", t))
+            for sp in p_agent:
+                if filter_set and sp["id"] not in filter_set:
+                    continue
+                sp_copy = dict(sp)
+                sp_copy["seed"] = s_cur
+                if len(seeds_to_run) > 1:
+                    sp_copy["id"] = f"{sp['id']}_s{s_cur}"
+                worklist.append(("agentic", sp_copy))
 
     if dry_run:
-        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency}")
+        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency or 'auto'} | tool_mode={tool_mode}")
         for m in models:
-            print(f"  Model: {m}")
+            print(f"  Model: {m} (protocol={w1.resolve_model_protocol(m)}, concurrency={w1.resolve_model_concurrency(m, concurrency or None)})")
         counts = collections.Counter(obj.pillar if k == "single" else obj["pillar"] for k, obj in worklist)
         print("  Task counts by pillar:", dict(sorted(counts.items())))
         return 0
@@ -1108,10 +1239,9 @@ def run_master_suite(
     traces_path = run_dir / "traces.jsonl"
 
     for m_idx, model in enumerate(models, 1):
-        # Per-model endpoint: local backends (omlx/splash) and frontier backends both resolve
-        # from models.yaml; API keys come from the environment, never hardcoded. An explicit
-        # --base-url (Engine A/B, custom backend) overrides the URL while preserving env auth.
         m_base, m_auth, eff_backend = w1.resolve_model_endpoint(model)
+        eff_proto = w1.resolve_model_protocol(model)
+        eff_conc = w1.resolve_model_concurrency(model, concurrency if concurrency > 0 else None)
         explicit_override = bool(base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"))
         if explicit_override:
             same_as_cfg = base_url.rstrip("/") == m_base.rstrip("/")
@@ -1119,17 +1249,18 @@ def run_master_suite(
             if not same_as_cfg:
                 prev_backend = eff_backend
                 eff_backend = backend_name
+                eff_proto = "openai"
                 if eff_backend == "omlx":
                     m_auth = w1.load_omlx_api_key()
                 elif prev_backend in ("omlx", "splash"):
-                    m_auth = ""  # never leak local oMLX key to an unrelated custom/splash URL
+                    m_auth = ""
         else:
             missing_env = w1.model_missing_api_key_env(model)
             if missing_env:
                 print(f"\n  [SKIP] {model} ({eff_backend}): required env var `{missing_env}` is unset (set it to run this frontier model).", flush=True)
                 continue
-        client = OpenAICompatClient(m_base, m_auth)
-        if not explicit_override and eff_backend not in ("omlx",):
+        client = OpenAICompatClient(m_base, m_auth, protocol=eff_proto, tool_mode=tool_mode)
+        if not explicit_override and eff_backend not in ("omlx",) and eff_proto == "openai":
             st_chk, _ = client.list_models()
             if st_chk != 200:
                 print(f"\n  [SKIP] {model} ({eff_backend} @ {m_base}): endpoint unreachable or unauthorized (HTTP {st_chk}).", flush=True)
@@ -1145,14 +1276,16 @@ def run_master_suite(
                     done_map[d["task_id"]] = d
 
         pending = [(kind, obj) for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) not in done_map]
-        print(f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({len(pending)} pending / {len(worklist)} total) ====================", flush=True)
+        print(f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({eff_backend}/{eff_proto}, conc={eff_conc}, {len(pending)} pending / {len(worklist)} total) ====================", flush=True)
 
         cap: Optional[CapabilityProfile] = None
         if pending:
             pre = vram.offload_all() if vram else {"clean": True, "footprint_gb": 0.0}
             print(f"  [PRE-UNLOAD] clean={pre['clean']} footprint={pre['footprint_gb']} GB", flush=True)
             cap = probe_model_capabilities(client, model, backend_name=eff_backend)
-            print(f"  [PROBE] ctx={cap.max_context} tools={cap.tools} vision={cap.vision} multi_img={cap.multi_image} audio={cap.audio}", flush=True)
+            print(f"  [PROBE] ctx={cap.max_context} tools={cap.tools}({cap.tool_mode}) vision={cap.vision} multi_img={cap.multi_image} audio={cap.audio}", flush=True)
+            if cap.diagnostics:
+                print(f"  [PROBE-DIAG] {cap.diagnostics}", flush=True)
 
             def _run_one(item: Tuple[str, Any]) -> Dict[str, Any]:
                 kind, obj = item
@@ -1161,8 +1294,8 @@ def run_master_suite(
                     return _eval_single_turn_task(client, model, obj, cap, samples, temperature, max_tokens_override=max_tokens_override)
                 return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override)
 
-            if concurrency > 1:
-                with concurrent.futures.ThreadPoolExecutor(max_workers=concurrency) as pool:
+            if eff_conc > 1:
+                with concurrent.futures.ThreadPoolExecutor(max_workers=eff_conc) as pool:
                     for idx, row in enumerate(pool.map(_run_one, pending), 1):
                         done_map[row["task_id"]] = row
                         with ckpt_path.open("a", encoding="utf-8") as cf:
@@ -1218,31 +1351,34 @@ def main(argv: Optional[List[str]] = None) -> int:
     vp = sub.add_parser("verify-p15", help="Verify all 18 P15 multimodal tasks")
     vp.add_argument("--seed", type=int, default=42)
 
-    va = sub.add_parser("verify-all", help="Verify ALL 267 tasks across all 16 pillars + 873 coverage matrix")
-    va.add_argument("--source", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "benchmarks_source.md")
+    va = sub.add_parser("verify-all", help="Verify ALL 267 tasks across all 16 pillars + MIT taxonomy")
+    va.add_argument("--source", type=pathlib.Path, default=w1.CONFIG_DIR / "taxonomy.yaml")
     va.add_argument("--seed", type=int, default=42)
 
     sm = sub.add_parser("smoke", help="M11 live smoke test on 1 model (quick profile, 1 sample) to check 0 harness errors")
     sm.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
     sm.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
-    sm.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "runs/smoke")
+    sm.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / "runs/smoke")
 
     ra = sub.add_parser("run-all", help="Run bench-tc sequentially across models with VRAM offload & HTML radar report")
     ra.add_argument("--models", default="all")
     ra.add_argument("--pillars", default=",".join(ALL_16_PILLARS))
     ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs to run")
-    ra.add_argument("--profile", choices=["quick", "standard", "full"], default="standard")
+    ra.add_argument("--profile", choices=["quick", "ceiling", "standard", "full"], default="standard")
     ra.add_argument("--samples", type=int, default=1)
     ra.add_argument("--seed", type=int, default=42)
     ra.add_argument("--temperature", type=float, default=0.2)
     ra.add_argument("--max-tokens", type=int, default=None)
-    ra.add_argument("--concurrency", type=int, default=1)
+    ra.add_argument("--concurrency", type=int, default=0)
+    ra.add_argument("--tool-mode", choices=["native", "prompted"], default="native")
+    ra.add_argument("--pack", type=pathlib.Path, default=None)
+    ra.add_argument("--pack-only", action="store_true")
     ra.add_argument("--dry-run", action="store_true")
     ra.add_argument("--powermetrics", action="store_true")
     ra.add_argument("--backend", default="omlx")
     ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     ra.add_argument("--resume", default=None)
-    ra.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parent / "runs")
+    ra.add_argument("--out-dir", type=pathlib.Path, default=pathlib.Path(__file__).resolve().parents[2] / "runs")
     ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/bench_tc_leaderboard.md").expanduser())
 
     args = p.parse_args(argv)
@@ -1268,6 +1404,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         backend_name=args.backend, run_dir=args.out_dir / run_id, desktop_report=args.report_out,
         task_filter=t_filter, max_tokens_override=args.max_tokens, concurrency=args.concurrency,
         dry_run=args.dry_run, enable_powermetrics=args.powermetrics,
+        tool_mode=args.tool_mode, pack_path=args.pack, pack_only=args.pack_only,
     )
 
 
