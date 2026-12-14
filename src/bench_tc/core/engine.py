@@ -95,6 +95,7 @@ from bench_tc.core.hardware import (
     MemorySampler,
     _run_cmd_out,
     detect_host_hardware,
+    fingerprint_model_metadata,
     sample_inference_tree_memory_gb,
     sample_macos_footprint_gb,
     sample_nvidia_vram_gb,
@@ -111,7 +112,7 @@ from bench_tc.core.providers import (
 from bench_tc.core.sandbox import SandboxExecutor, SandboxResult
 from bench_tc.core.taxonomy import generate_taxonomy_coverage
 
-BENCH_TC_VERSION = "4.0.0"
+BENCH_TC_VERSION = "5.0.0"
 AFMBS_VERSION = BENCH_TC_VERSION  # backwards-compatible alias
 def _resolve_workspace_root() -> pathlib.Path:
     """Return repo root when running from a source checkout, else cwd for wheel/tool installs."""
@@ -161,6 +162,53 @@ def load_yaml_config(filename: Any) -> Dict[str, Any]:
 DEFAULT_CONFIG: Dict[str, Any] = load_yaml_config("default.yaml")
 MODELS_CONFIG: Dict[str, Any] = load_yaml_config("models.yaml")
 PROFILES_CONFIG: Dict[str, Any] = load_yaml_config("profiles.yaml")
+
+DEFAULT_PRESETS: Dict[str, Dict[str, Any]] = {
+    "coding": {"description": "Software engineering, algorithms, autonomous terminal & code security", "pillars": ["p01", "p09", "p13"], "profile": "standard"},
+    "agentic": {"description": "Multi-turn tool calling, MCP, offline browsing, planning & memory", "pillars": ["p05", "p09", "p10", "p11", "p14", "p16"], "profile": "standard"},
+    "reasoning": {"description": "Competition math, graduate STEM, logic puzzles & calibration", "pillars": ["p02", "p03", "p07"], "profile": "standard"},
+    "long-context": {"description": "Long-context 8K–256K needles, offline corpus search & continual memory", "pillars": ["p06", "p11", "p16"], "profile": "standard"},
+    "greek": {"description": "Greek technical fidelity, bilingual QA, instruction following & Greek tools/tax", "pillars": ["p04", "p05", "p08", "p12"], "profile": "standard"},
+    "local-assistant": {"description": "Balanced daily-driver slice for local Apple Silicon / CUDA assistants", "pillars": ["p01", "p04", "p05", "p07", "p08", "p09", "p10", "p13"], "profile": "quick"},
+}
+
+
+def list_presets() -> Dict[str, Dict[str, Any]]:
+    """Return built-in + config/profiles.yaml domain presets (ID-25)."""
+    merged = {k: dict(v) for k, v in DEFAULT_PRESETS.items()}
+    for k, v in (PROFILES_CONFIG.get("presets") or {}).items():
+        if isinstance(v, dict) and v.get("pillars"):
+            merged[str(k)] = dict(v)
+    return merged
+
+
+def resolve_preset(name: str) -> Dict[str, Any]:
+    """Resolve a named domain preset (coding|agentic|reasoning|long-context|greek|local-assistant)."""
+    presets = list_presets()
+    key = (name or "").strip().lower()
+    if key not in presets:
+        raise ValueError(f"Unknown preset '{name}'. Available: {', '.join(sorted(presets))}")
+    return presets[key]
+
+
+def resolve_seed(raw: Any) -> Tuple[int, str]:
+    """Resolve integer seed, 'weekly' (current ISO week), or 'YYYY-Www' into (seed_int, label) (ID-28)."""
+    if isinstance(raw, int):
+        return raw, str(raw)
+    s = str(raw or "42").strip()
+    if s.lstrip("-").isdigit():
+        return int(s), s
+    low = s.lower()
+    if low == "weekly":
+        iso = datetime.date.today().isocalendar()
+        week_id = f"{iso.year}-W{iso.week:02d}"
+    elif re.match(r"^\d{4}-w\d{2}$", low):
+        week_id = s.upper()
+    else:
+        raise ValueError(f"Invalid seed '{raw}'. Use an integer (e.g. 42), 'weekly', or 'YYYY-Www' (e.g. 2026-W50).")
+    digest = hashlib.sha256(f"bench-tc-weekly:{week_id}".encode("utf-8")).hexdigest()
+    seed_int = (int(digest[:8], 16) % 900_000) + 100_000
+    return seed_int, f"{week_id} (Uncontaminated Weekly)"
 
 DEFAULT_MODELS_ORDERED: List[str] = [
     m["id"] for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict) and m.get("id")
@@ -305,6 +353,21 @@ class TelemetryRecord:
     cached_tokens: int = 0
     prefix_cache_hit_rate: Optional[float] = None
     estimated_cost_usd: float = 0.0
+    itl_ms_p50: Optional[float] = None
+    itl_ms_p95: Optional[float] = None
+    itl_ms_p99: Optional[float] = None
+    stutter_count: int = 0
+
+
+def _itl_summary(gaps_ms: List[float], stutter_thresh_ms: float = 250.0) -> Tuple[Optional[float], Optional[float], Optional[float], int]:
+    if not gaps_ms:
+        return None, None, None, 0
+    sg = sorted(gaps_ms)
+    def _pct(p: float) -> float:
+        idx = min(len(sg) - 1, max(0, int(round((p / 100.0) * (len(sg) - 1)))))
+        return round(sg[idx], 2)
+    stutters = sum(1 for g in sg if g >= stutter_thresh_ms)
+    return _pct(50), _pct(95), _pct(99), stutters
 
 
 @dataclasses.dataclass
@@ -1843,12 +1906,12 @@ class OpenAICompatClient:
                 if self.protocol == "anthropic":
                     raw_res, ttft_v = call_anthropic_chat(
                         self.base_url, self.api_key, model, eff_messages,
-                        tools=eff_tools, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+                        tools=eff_tools, temperature=temperature, max_tokens=max_tokens, timeout=timeout, stream=stream,
                     )
                 else:
                     raw_res, ttft_v = call_gemini_chat(
                         self.base_url, self.api_key, model, eff_messages,
-                        tools=eff_tools, temperature=temperature, max_tokens=max_tokens, timeout=timeout,
+                        tools=eff_tools, temperature=temperature, max_tokens=max_tokens, timeout=timeout, stream=stream,
                     )
             except urllib.error.HTTPError as e:
                 err_msg = f"HTTP {e.code}: {e.read().decode('utf-8', errors='replace')[:300]}"
@@ -1867,7 +1930,12 @@ class OpenAICompatClient:
             cached = int(u.get("cached_tokens") or 0)
             fin = str(raw_res.get("finish_reason") or "stop")
             cost = estimate_cost_usd(model, pt, ct, MODELS_CONFIG, cached_tokens=cached)
-            dec_tps = round(ct / wall_s, 1) if (ct > 0 and wall_s > 1e-3) else None
+            gen_window = max(wall_s - (ttft_v or 0.0), 1e-4) if raw_res.get("streamed") else max(wall_s, 1e-4)
+            dec_tps = round(ct / gen_window, 1) if ct > 0 else None
+            itl50, itl95, itl99, stut = _itl_summary(list(raw_res.get("itl_ms") or []))
+            tot_c = max(len(full_th) + len(clean_c), 1)
+            th_tok = int(round(ct * (len(full_th) / tot_c))) if ct else max(0, len(full_th) // 4)
+            ans_tok = max(0, ct - th_tok) if ct else max(0, len(clean_c) // 4)
             tel = TelemetryRecord(
                 wall_s=round(wall_s, 4),
                 ttft_s=round(ttft_v, 4) if ttft_v is not None else None,
@@ -1877,8 +1945,10 @@ class OpenAICompatClient:
                 decode_tps=dec_tps, finish_reason=fin,
                 truncated_thinking=(fin == "length" and (len(clean_c) == 0 or unclosed) and len(tcs) == 0),
                 tool_calls=len(tcs), cached_tokens=cached,
+                thinking_tokens_est=th_tok, answer_tokens_est=ans_tok,
                 prefix_cache_hit_rate=(round(cached / pt, 4) if pt > 0 else None),
                 estimated_cost_usd=cost,
+                itl_ms_p50=itl50, itl_ms_p95=itl95, itl_ms_p99=itl99, stutter_count=stut,
             )
             return {
                 "content": clean_c, "raw_content": raw_c, "reasoning": full_th,
@@ -1938,6 +2008,7 @@ class OpenAICompatClient:
         t0_ns = time.perf_counter_ns()
         t_first_ns: Optional[int] = None
         t_last_ns: Optional[int] = None
+        chunk_gaps_ms: List[float] = []
 
         sampler = MemorySampler() if sample_memory else None
         if sampler:
@@ -1994,6 +2065,8 @@ class OpenAICompatClient:
                             now_ns = time.perf_counter_ns()
                             if t_first_ns is None:
                                 t_first_ns = now_ns
+                            elif t_last_ns is not None:
+                                chunk_gaps_ms.append((now_ns - t_last_ns) / 1e6)
                             t_last_ns = now_ns
                         if rc:
                             reasoning_parts.append(str(rc))
@@ -2068,6 +2141,7 @@ class OpenAICompatClient:
             "finish_reason": finish_reason,
             "error": error,
         }
+        itl50, itl95, itl99, stut = _itl_summary(chunk_gaps_ms)
         tel = TelemetryRecord(
             wall_s=round(wall_s, 4),
             ttft_s=round(ttft_s, 4) if ttft_s is not None else None,
@@ -2090,6 +2164,10 @@ class OpenAICompatClient:
             cached_tokens=cached_tokens,
             prefix_cache_hit_rate=(round(cached_tokens / prompt_tokens, 4) if prompt_tokens > 0 else None),
             estimated_cost_usd=est_cost,
+            itl_ms_p50=itl50,
+            itl_ms_p95=itl95,
+            itl_ms_p99=itl99,
+            stutter_count=stut,
         )
         return response, tel
 

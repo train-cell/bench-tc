@@ -1,5 +1,5 @@
 # bench-tc v4 — Default Configuration
-version: "4.0.0"
+version: "5.0.0"
 suite_name: "bench-tc v4"
 
 execution:

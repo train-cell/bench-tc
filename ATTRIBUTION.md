@@ -2,7 +2,7 @@
 
 ## 100% Original MIT Work
 
-All code, configurations, taxonomy definitions, and benchmark tasks in this repository are **100% original work** written for **bench-tc** (`v4.0.0`) and released under the [MIT License](LICENSE):
+All code, configurations, taxonomy definitions, and benchmark tasks in this repository are **100% original work** written for **bench-tc** (`v5.0.0`) and released under the [MIT License](LICENSE):
 
 - **Core harness (`src/bench_tc/`):** multi-provider streaming client (OpenAI-compatible, native Anthropic Messages, native Google Gemini), 429 exponential-backoff retry, live local model discovery, macOS Seatbelt + Docker sandbox, cross-platform macOS Apple Silicon + Linux/CUDA hardware & VRAM telemetry, 18 deterministic graders, ReAct agent harness, stdio JSON-RPC MCP bridge, paired McNemar significance + item discrimination stats, Pareto SVG reports, failure inspector (`bench-tc inspect`), CLI, and interactive TUI.
 - **267 Original Contamination-Resistant Tasks:** hand-authored or procedurally parameterized from a seed — never copied from public benchmark datasets. Every task ships a 100% passing oracle and at least one failing negative control verified continuously in CI across multiple seeds.

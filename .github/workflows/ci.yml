@@ -36,10 +36,16 @@ jobs:
       - name: Run Wave 1 core selftests (graders, SSE, sandbox)
         run: uv run bench-tc selftest
 
-      - name: Verify all 267 tasks (seed 42 & seed 99)
+      - name: Lint & type-check (ruff + mypy)
+        run: |
+          uv run ruff check src/ tests/
+          uv run mypy src/bench_tc/analysis src/bench_tc/automation src/bench_tc/integrations src/bench_tc/core/bundles.py src/bench_tc/core/planner.py src/bench_tc/core/packs.py src/bench_tc/core/stats.py src/bench_tc/core/hardware.py src/bench_tc/agents/chaos.py src/bench_tc/agents/external_agent.py src/bench_tc/reports/social_cards.py src/bench_tc/reports/share_pack.py src/bench_tc/reports/server.py src/bench_tc/reports/pages_builder.py src/bench_tc/reports/interactive_spa.py
+
+      - name: Verify all 267 tasks (seed 42 & seed 99) + v5 extensions
         run: |
           uv run bench-tc verify --seed 42
           uv run bench-tc verify --seed 99
+          uv run bench-tc verify-v5 --seed 42
 
-      - name: Run pytest acceptance suite
-        run: uv run pytest -v tests/test_bench_tc.py
+      - name: Run full pytest acceptance suite
+        run: uv run pytest -v

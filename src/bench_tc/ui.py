@@ -121,6 +121,10 @@ HELP_TEXT = """\
 
   @G@inspect@/G@    Inspect failed tasks, thinking, tool traces & grader diffs.
 
+  @G@export@/G@     Export retina 1600x900 PNG/SVG social cards for X/Twitter.
+
+  @G@share@/G@      Build turnkey share pack (tweet, thread, Reddit MD, badge & PNGs).
+
   @G@docs@/G@       Browse every benchmark Markdown document (colored pager).
 
   @G@vault save@/G@ Save latest run results into the Vault (benchmarks/bench-tc/).
@@ -418,6 +422,20 @@ def main(base_url: str, out_dir: pathlib.Path, vault_dir: Optional[pathlib.Path]
             parts = cmd.split()
             tid = parts[1] if len(parts) > 1 else None
             cmd_inspect(out_dir, out_dir, task_id=tid)
+        elif low.startswith("export"):
+            cands = sorted(out_dir.rglob("results.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not cands:
+                print(yellow("  no results.json found yet — run first"))
+            else:
+                from bench_tc.reports.social_cards import cmd_export_social
+                cmd_export_social(cands[0].parent)
+        elif low.startswith("share"):
+            cands = sorted(out_dir.rglob("results.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            if not cands:
+                print(yellow("  no results.json found yet — run first"))
+            else:
+                from bench_tc.reports.share_pack import cmd_share
+                cmd_share(cands[0].parent)
         elif low.startswith("doc"):
             _act_docs()
         elif low.startswith("vault save"):

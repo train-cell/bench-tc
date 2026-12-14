@@ -138,8 +138,9 @@ def call_anthropic_chat(
     temperature: float = 0.0,
     max_tokens: int = 2048,
     timeout: float = 180.0,
+    stream: bool = True,
 ) -> Tuple[Dict[str, Any], float]:
-    """Call native Anthropic /v1/messages and return unified OpenAI-style response dict + TTFT."""
+    """Call native Anthropic /v1/messages with true SSE streaming (falling back cleanly to JSON) + TTFT & ITL."""
     sys_prompt, ant_msgs = _openai_msgs_to_anthropic(messages)
     payload: Dict[str, Any] = {
         "model": model,
@@ -147,6 +148,8 @@ def call_anthropic_chat(
         "max_tokens": max(64, int(max_tokens)),
         "temperature": temperature,
     }
+    if stream:
+        payload["stream"] = True
     if sys_prompt:
         payload["system"] = sys_prompt
     if tools:
@@ -155,18 +158,101 @@ def call_anthropic_chat(
     url = base_url.rstrip("/") + "/messages"
     headers = {
         "Content-Type": "application/json",
+        "Accept": "text/event-stream, application/json",
         "x-api-key": api_key,
         "anthropic-version": "2023-06-01",
     }
     req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
     t0 = time.perf_counter()
     with urlopen_with_retry(req, timeout=timeout) as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" in ctype:
+            text_parts: List[str] = []
+            think_parts: List[str] = []
+            tool_builders: Dict[int, Dict[str, Any]] = {}
+            chunk_times: List[float] = []
+            ttft: Optional[float] = None
+            in_tok = 0
+            out_tok = 0
+            cached_tok = 0
+            stop = "end_turn"
+            for raw_ln in resp:
+                ln = raw_ln.decode("utf-8", errors="replace").strip()
+                if not ln.startswith("data:"):
+                    continue
+                data_s = ln[5:].strip()
+                if not data_s or data_s == "[DONE]":
+                    continue
+                try:
+                    ev = json.loads(data_s)
+                except Exception:
+                    continue
+                et = ev.get("type")
+                now = time.perf_counter()
+                if et == "message_start":
+                    u = (ev.get("message") or {}).get("usage") or {}
+                    in_tok = int(u.get("input_tokens") or in_tok)
+                    cached_tok = int(u.get("cache_read_input_tokens") or cached_tok)
+                elif et == "content_block_start":
+                    idx = int(ev.get("index", 0))
+                    cb = ev.get("content_block") or {}
+                    if cb.get("type") == "tool_use":
+                        if ttft is None:
+                            ttft = now - t0
+                        tool_builders[idx] = {
+                            "id": str(cb.get("id") or f"call_{idx}"),
+                            "name": str(cb.get("name") or ""),
+                            "args_parts": [],
+                            "input": cb.get("input") or {},
+                        }
+                elif et == "content_block_delta":
+                    idx = int(ev.get("index", 0))
+                    delta = ev.get("delta") or {}
+                    dt = delta.get("type")
+                    if dt in ("text_delta", "thinking_delta", "input_json_delta"):
+                        if ttft is None:
+                            ttft = now - t0
+                        chunk_times.append(now)
+                    if dt == "text_delta":
+                        text_parts.append(str(delta.get("text") or ""))
+                    elif dt == "thinking_delta":
+                        think_parts.append(str(delta.get("thinking") or ""))
+                    elif dt == "input_json_delta" and idx in tool_builders:
+                        tool_builders[idx]["args_parts"].append(str(delta.get("partial_json") or ""))
+                elif et == "message_delta":
+                    stop = str((ev.get("delta") or {}).get("stop_reason") or stop)
+                    u = ev.get("usage") or {}
+                    if u.get("output_tokens") is not None:
+                        out_tok = int(u.get("output_tokens") or out_tok)
+            if ttft is None:
+                ttft = max(1e-5, time.perf_counter() - t0)
+            tool_calls: List[Dict[str, Any]] = []
+            for idx in sorted(tool_builders):
+                tb = tool_builders[idx]
+                args_str = "".join(tb["args_parts"]).strip() or json.dumps(tb["input"], ensure_ascii=False)
+                tool_calls.append({
+                    "id": tb["id"],
+                    "type": "function",
+                    "function": {"name": tb["name"], "arguments": args_str},
+                })
+            itl_ms = [round((chunk_times[i] - chunk_times[i - 1]) * 1000.0, 2) for i in range(1, len(chunk_times))]
+            fin = "length" if stop == "max_tokens" else ("tool_calls" if stop == "tool_use" else "stop")
+            return {
+                "content": "".join(text_parts),
+                "reasoning": "".join(think_parts),
+                "tool_calls": tool_calls,
+                "finish_reason": fin,
+                "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok, "cached_tokens": cached_tok},
+                "itl_ms": itl_ms,
+                "streamed": True,
+                "error": None,
+            }, max(1e-5, ttft)
         raw = json.loads(resp.read().decode("utf-8"))
-    ttft = time.perf_counter() - t0
+    ttft = max(1e-5, time.perf_counter() - t0)
 
-    text_parts: List[str] = []
-    think_parts: List[str] = []
-    tool_calls: List[Dict[str, Any]] = []
+    text_parts = []
+    think_parts = []
+    tool_calls = []
     for blk in raw.get("content") or []:
         bt = blk.get("type")
         if bt == "text":
@@ -192,6 +278,8 @@ def call_anthropic_chat(
             "completion_tokens": int(usage.get("output_tokens") or 0),
             "cached_tokens": int(usage.get("cache_read_input_tokens") or 0),
         },
+        "itl_ms": [],
+        "streamed": False,
         "error": None,
     }, ttft
 
@@ -261,8 +349,9 @@ def call_gemini_chat(
     temperature: float = 0.0,
     max_tokens: int = 2048,
     timeout: float = 180.0,
+    stream: bool = True,
 ) -> Tuple[Dict[str, Any], float]:
-    """Call native Google Gemini generateContent endpoint and return unified response dict + TTFT."""
+    """Call native Google Gemini streamGenerateContent?alt=sse (with automatic non-streaming fallback) + TTFT & ITL."""
     sys_inst, contents = _openai_msgs_to_gemini(messages)
     payload: Dict[str, Any] = {
         "contents": contents,
@@ -281,31 +370,105 @@ def call_gemini_chat(
             })
         payload["tools"] = [{"functionDeclarations": decls}]
 
-    url = f"{base_url.rstrip('/')}/models/{model}:generateContent"
-    headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
-    req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+    url = (
+        f"{base_url.rstrip('/')}/models/{model}:streamGenerateContent?alt=sse"
+        if stream else f"{base_url.rstrip('/')}/models/{model}:generateContent"
+    )
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream, application/json", "x-goog-api-key": api_key}
+    body_bytes = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=body_bytes, headers=headers, method="POST")
     t0 = time.perf_counter()
-    with urlopen_with_retry(req, timeout=timeout) as resp:
+
+    def _consume_gemini_parts(parts_list: List[Dict[str, Any]], text_acc: List[str], think_acc: List[str], tc_acc: List[Dict[str, Any]]) -> bool:
+        got = False
+        for p in parts_list:
+            if p.get("thought") and p.get("text"):
+                think_acc.append(str(p["text"]))
+                got = True
+            elif "text" in p:
+                text_acc.append(str(p["text"]))
+                got = True
+            elif "functionCall" in p:
+                fc = p["functionCall"]
+                tc_acc.append({
+                    "id": f"call_{len(tc_acc)}",
+                    "type": "function",
+                    "function": {"name": str(fc.get("name", "")), "arguments": json.dumps(fc.get("args") or {}, ensure_ascii=False)},
+                })
+                got = True
+        return got
+
+    try:
+        resp_cm = urlopen_with_retry(req, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if stream and e.code in (400, 404):
+            req_fb = urllib.request.Request(
+                f"{base_url.rstrip('/')}/models/{model}:generateContent",
+                data=body_bytes, headers=headers, method="POST",
+            )
+            resp_cm = urlopen_with_retry(req_fb, timeout=timeout)
+        else:
+            raise
+
+    with resp_cm as resp:
+        ctype = (resp.headers.get("Content-Type") or "").lower()
+        if "text/event-stream" in ctype:
+            text_parts: List[str] = []
+            think_parts: List[str] = []
+            tool_calls: List[Dict[str, Any]] = []
+            chunk_times: List[float] = []
+            ttft: Optional[float] = None
+            um: Dict[str, Any] = {}
+            fr = "STOP"
+            for raw_ln in resp:
+                ln = raw_ln.decode("utf-8", errors="replace").strip()
+                if not ln.startswith("data:"):
+                    continue
+                data_s = ln[5:].strip()
+                if not data_s or data_s == "[DONE]":
+                    continue
+                try:
+                    ch = json.loads(data_s)
+                except Exception:
+                    continue
+                now = time.perf_counter()
+                if ch.get("usageMetadata"):
+                    um = ch["usageMetadata"]
+                cand = ((ch.get("candidates") or [{}])[0]) or {}
+                if cand.get("finishReason"):
+                    fr = str(cand["finishReason"]).upper()
+                parts = ((cand.get("content") or {}).get("parts")) or []
+                if _consume_gemini_parts(parts, text_parts, think_parts, tool_calls):
+                    if ttft is None:
+                        ttft = now - t0
+                    chunk_times.append(now)
+            if ttft is None:
+                ttft = max(1e-5, time.perf_counter() - t0)
+            itl_ms = [round((chunk_times[i] - chunk_times[i - 1]) * 1000.0, 2) for i in range(1, len(chunk_times))]
+            fin = "length" if "MAX_TOKENS" in fr else ("tool_calls" if tool_calls else "stop")
+            return {
+                "content": "".join(text_parts),
+                "reasoning": "".join(think_parts),
+                "tool_calls": tool_calls,
+                "finish_reason": fin,
+                "usage": {
+                    "prompt_tokens": int(um.get("promptTokenCount") or 0),
+                    "completion_tokens": int(um.get("candidatesTokenCount") or 0),
+                    "cached_tokens": int(um.get("cachedContentTokenCount") or 0),
+                },
+                "itl_ms": itl_ms,
+                "streamed": True,
+                "error": None,
+            }, max(1e-5, ttft)
         raw = json.loads(resp.read().decode("utf-8"))
-    ttft = time.perf_counter() - t0
+    ttft = max(1e-5, time.perf_counter() - t0)
 
     cand = ((raw.get("candidates") or [{}])[0]) or {}
     parts = ((cand.get("content") or {}).get("parts")) or []
-    text_parts: List[str] = []
-    think_parts: List[str] = []
-    tool_calls: List[Dict[str, Any]] = []
-    for p in parts:
-        if p.get("thought") and p.get("text"):
-            think_parts.append(str(p["text"]))
-        elif "text" in p:
-            text_parts.append(str(p["text"]))
-        elif "functionCall" in p:
-            fc = p["functionCall"]
-            tool_calls.append({
-                "id": f"call_{len(tool_calls)}",
-                "type": "function",
-                "function": {"name": str(fc.get("name", "")), "arguments": json.dumps(fc.get("args") or {}, ensure_ascii=False)},
-            })
+    text_parts = []
+    think_parts = []
+    tool_calls = []
+    _consume_gemini_parts(parts, text_parts, think_parts, tool_calls)
     um = raw.get("usageMetadata") or {}
     fr = str(cand.get("finishReason") or "STOP").upper()
     fin = "length" if "MAX_TOKENS" in fr else ("tool_calls" if tool_calls else "stop")
@@ -319,6 +482,8 @@ def call_gemini_chat(
             "completion_tokens": int(um.get("candidatesTokenCount") or 0),
             "cached_tokens": int(um.get("cachedContentTokenCount") or 0),
         },
+        "itl_ms": [],
+        "streamed": False,
         "error": None,
     }, ttft
 

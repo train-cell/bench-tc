@@ -1,0 +1,42 @@
+# Example Declarative YAML Custom Eval Pack for `bench-tc --pack` (ID-05b)
+# Run: bench-tc run --models <model-id> --pack config/custom_pack.example.yaml --pack-only
+version: "1.0"
+name: "Example Domain Custom Pack"
+tasks:
+  - id: "yaml_custom_math_01"
+    pillar: "p02"
+    title: "Declarative YAML Seeded Variant Math"
+    difficulty: "hard"
+    system: "Reply ONLY with FINAL_ANSWER: <integer>."
+    variants:
+      - prompt: "Compute 17 * 23 + 19. Reply with FINAL_ANSWER: <integer>."
+        grader: {type: "math_sympy", params: {expected: "410"}}
+        oracle: {content: "FINAL_ANSWER: 410"}
+        negative_controls: [{content: "FINAL_ANSWER: 411"}]
+      - prompt: "Compute 19 * 29 + 13. Reply with FINAL_ANSWER: <integer>."
+        grader: {type: "math_sympy", params: {expected: "564"}}
+        oracle: {content: "FINAL_ANSWER: 564"}
+        negative_controls: [{content: "FINAL_ANSWER: 565"}]
+      - prompt: "Compute 23 * 31 + 11. Reply with FINAL_ANSWER: <integer>."
+        grader: {type: "math_sympy", params: {expected: "724"}}
+        oracle: {content: "FINAL_ANSWER: 724"}
+        negative_controls: [{content: "FINAL_ANSWER: 725"}]
+
+  - id: "yaml_custom_json_01"
+    pillar: "p05"
+    title: "Declarative YAML Strict JSON Extraction"
+    difficulty: "hard"
+    system: "Return strict JSON matching the requested schema."
+    prompt: 'Extract status="healthy" and port=8000 as JSON {"status": str, "port": int}.'
+    grader:
+      type: "jsonschema"
+      params:
+        schema:
+          type: "object"
+          required: ["status", "port"]
+          additionalProperties: false
+          properties:
+            status: {const: "healthy"}
+            port: {const: 8000}
+    oracle: {content: '{"status": "healthy", "port": 8000}'}
+    negative_controls: [{content: '{"status": "down", "port": 8000}'}]

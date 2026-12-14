@@ -34,7 +34,7 @@ def render_tui_svg() -> None:
     rows.append(f'<rect x="30" y="{box_y}" width="780" height="114" rx="8" fill="#0f172a" stroke="#22d3ee" stroke-width="1.3"/>')
     meta = [
         ("#94a3b8", "bench-tc · deterministic · contamination-resistant · local & frontier"),
-        ("#38bdf8", "version   bench-tc v4.0.0  (MIT · Python 3.11+ · macOS Seatbelt + Linux/CUDA)"),
+        ("#38bdf8", "version   bench-tc v5.0.0  (MIT · Python 3.11+ · Apple Silicon + Linux/CUDA + APIs)"),
         ("#38bdf8", "backends  oMLX :8000 · Splash :8001 · Ollama · vLLM · OpenAI · Anthropic · Gemini"),
         ("#38bdf8", "suite     267 tasks · 16 pillars · 18 deterministic graders · McNemar CI + Pareto"),
     ]

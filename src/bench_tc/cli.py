@@ -645,11 +645,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     p_va = sub.add_parser("verify", help="Verify ALL 267 tasks (oracles=100%%, negative controls=0%%) + taxonomy audit")
     p_va.add_argument("--source", type=pathlib.Path, default=w1.CONFIG_DIR / "taxonomy.yaml")
-    p_va.add_argument("--seed", type=int, default=42)
+    p_va.add_argument("--seed", default="42")
 
     p_rg = sub.add_parser("regen", help="Regenerate procedural tasks with a new seed and verify hash divergence")
-    p_rg.add_argument("--seed", type=int, default=99)
-    p_rg.add_argument("--baseline-seed", type=int, default=42)
+    p_rg.add_argument("--seed", default="99")
+    p_rg.add_argument("--baseline-seed", default="42")
 
     p_sm = sub.add_parser("smoke", help="M11 live smoke test on 1 model against oMLX")
     p_sm.add_argument("--model", default=DEFAULT_MODELS_ORDERED[0])
@@ -661,14 +661,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra.add_argument("--pillars", default=",".join(w6.ALL_16_PILLARS))
     p_ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs")
     p_ra.add_argument("--profile", choices=["quick", "ceiling", "standard", "full"], default="standard")
+    p_ra.add_argument("--preset", default=None, help="Domain preset (coding|agentic|reasoning|long-context|greek|local-assistant)")
     p_ra.add_argument("--samples", type=int, default=1)
-    p_ra.add_argument("--seed", type=int, default=42)
+    p_ra.add_argument("--seed", default="42", help="Integer seed, 'weekly', or 'YYYY-Www' (e.g. 2026-W50)")
     p_ra.add_argument("--temperature", type=float, default=0.2)
     p_ra.add_argument("--max-tokens", type=int, default=None)
     p_ra.add_argument("--concurrency", type=int, default=0, help="0 = auto per-backend (local=1, frontier=6)")
     p_ra.add_argument("--tool-mode", choices=["native", "prompted"], default="native", help="Tool-calling protocol (prompted fallback for models without native tool templates)")
     p_ra.add_argument("--pack", type=pathlib.Path, default=None, help="External private holdout pack .py file")
     p_ra.add_argument("--pack-only", action="store_true", help="Run ONLY tasks from --pack")
+    p_ra.add_argument("--chaos", choices=["light", "medium", "hard"], default=None, help="Deterministic tool-use fault injection profile")
+    p_ra.add_argument("--budget", default=None, help="Wall-time budget (e.g. 5m, 30m, 1h)")
+    p_ra.add_argument("--max-usd", type=float, default=None, help="Maximum USD cost cap")
+    p_ra.add_argument("--adaptive", action="store_true", help="IRT-lite adaptive high-discrimination subset (~3x faster)")
+    p_ra.add_argument("--export-social", action="store_true", help="Auto-export retina 1600x900 PNG+SVG cards for X/Twitter")
+    p_ra.add_argument("--notify", default=None, help="Completion notification (macos | discord:<url> | slack:<url> | telegram)")
     p_ra.add_argument("--dry-run", action="store_true")
     p_ra.add_argument("--powermetrics", action="store_true")
     p_ra.add_argument("--judge", default=None, help="Optional fixed local judge model for separate preference report")
@@ -730,6 +737,148 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ins.add_argument("--all", dest="show_all", action="store_true", help="Include passed tasks, not just failures")
     p_ins.add_argument("--limit", type=int, default=25)
 
+    p_df = sub.add_parser("diff", help="Regression gate: compare two runs (PASS->FAIL regressions, McNemar p-val, overthinking)")
+    p_df.add_argument("run_a", type=pathlib.Path, help="Baseline run dir or results.json")
+    p_df.add_argument("run_b", type=pathlib.Path, help="Candidate run dir or results.json")
+    p_df.add_argument("--model-a", default=None)
+    p_df.add_argument("--model-b", default=None)
+    p_df.add_argument("--fail-on-drop", type=float, default=None, help="Exit 1 if composite drops more than N points")
+    p_df.add_argument("--out", type=pathlib.Path, default=None, help="Write Markdown diff report")
+
+    p_rs = sub.add_parser("route-sim", help="Offline model router & cascade simulator (0 extra API calls)")
+    p_rs.add_argument("results", nargs="+", type=pathlib.Path, help="One or more results.json files / run directories")
+    p_rs.add_argument("--out", type=pathlib.Path, default=None, help="Write Markdown simulation report")
+
+    p_es = sub.add_parser("export-social", help="Export retina PNG+SVG cards for X/Twitter, LinkedIn & Reddit")
+    p_es.add_argument("run_dir", type=pathlib.Path, help="Run directory or results.json")
+    p_es.add_argument("--out-dir", type=pathlib.Path, default=None)
+    p_es.add_argument("--theme", choices=["dark", "light", "obsidian"], default="dark")
+    p_es.add_argument("--aspect", choices=["16x9", "square", "carousel"], default="16x9")
+    p_es.add_argument("--formats", default="png,svg", help="Comma-separated formats (png,svg)")
+    p_es.add_argument("--model", default=None, help="Optional single model filter")
+
+    p_ec = sub.add_parser("export-card", help="Alias for export-social: generate shareable PNG/SVG model card")
+    p_ec.add_argument("run_dir", type=pathlib.Path)
+    p_ec.add_argument("--out-dir", type=pathlib.Path, default=None)
+    p_ec.add_argument("--theme", choices=["dark", "light", "obsidian"], default="dark")
+    p_ec.add_argument("--model", default=None)
+
+    p_sh = sub.add_parser("share", help="Generate complete social share pack (tweet, thread, Reddit MD, badge & PNG cards)")
+    p_sh.add_argument("run_dir", type=pathlib.Path, help="Run directory or results.json")
+    p_sh.add_argument("--out-dir", type=pathlib.Path, default=None)
+    p_sh.add_argument("--theme", choices=["dark", "light", "obsidian"], default="dark")
+    p_sh.add_argument("--gist", action="store_true", help="Publish public GitHub Gist via gh CLI")
+
+    p_vs = sub.add_parser("versus", help="Head-to-head shootout (2 models, Exact McNemar verdict + Battle Card PNG)")
+    p_vs.add_argument("model_a")
+    p_vs.add_argument("model_b")
+    p_vs.add_argument("--profile", choices=["quick", "ceiling", "standard"], default="quick")
+    p_vs.add_argument("--seed", default="42")
+    p_vs.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
+    p_vs.add_argument("--from-results", type=pathlib.Path, default=None, help="Compare two models already present in results.json")
+    p_vs.add_argument("--theme", choices=["dark", "light", "obsidian"], default="dark")
+    p_vs.add_argument("--notify", default=None)
+    p_vs.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "versus")
+
+    p_au = sub.add_parser("auto", help="Zero-config autonomous runner (auto-discover, run, export social PNGs)")
+    p_au.add_argument("--base-url", default=None)
+    p_au.add_argument("--budget", default=None, help="Time budget (e.g. 5m, 20m)")
+    p_au.add_argument("--preset", default=None, help="Domain preset")
+    p_au.add_argument("--seed", default="weekly")
+    p_au.add_argument("--max-models", type=int, default=3)
+    p_au.add_argument("--include-cloud", action="store_true")
+    p_au.add_argument("--no-social", action="store_true")
+    p_au.add_argument("--notify", default=None)
+    p_au.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
+    p_au.add_argument("--dry-run", action="store_true")
+
+    p_sw = sub.add_parser("sweep", help="Overnight hands-off multi-model sweep with VRAM offload & error isolation")
+    p_sw.add_argument("--models-file", type=pathlib.Path, default=None)
+    p_sw.add_argument("--all-live", action="store_true")
+    p_sw.add_argument("--profile", choices=["quick", "ceiling", "standard"], default="standard")
+    p_sw.add_argument("--seed", default="42")
+    p_sw.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
+    p_sw.add_argument("--cooldown-s", type=float, default=0.0)
+    p_sw.add_argument("--export-social", action="store_true")
+    p_sw.add_argument("--notify", default=None)
+    p_sw.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
+    p_sw.add_argument("--dry-run", action="store_true")
+
+    p_wt = sub.add_parser("watch", help="Watch weights directory or live server for new checkpoints/models")
+    p_wt.add_argument("--weights-dir", type=pathlib.Path, default=None)
+    p_wt.add_argument("--base-url", default=None)
+    p_wt.add_argument("--baseline-run", type=pathlib.Path, default=None)
+    p_wt.add_argument("--interval-s", type=float, default=30.0)
+    p_wt.add_argument("--once", action="store_true")
+    p_wt.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "watch")
+
+    sub.add_parser("wizard", help="3-step guided setup wizard for new users")
+
+    p_qa = sub.add_parser("quant-audit", help="Quantization & KV-cache degradation profiler (pillar-by-pillar retention)")
+    p_qa.add_argument("--ref", type=pathlib.Path, required=True, help="Reference full-precision / high-bit results.json")
+    p_qa.add_argument("--candidates", nargs="+", type=pathlib.Path, required=True, help="Quantized candidate results.json files")
+    p_qa.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "quant_audit")
+
+    p_ecl = sub.add_parser("ecl", help="Effective Context Length (ECL@90) & 2D Needle-Depth Heatmap SVG")
+    p_ecl.add_argument("--from-results", type=pathlib.Path, required=True, help="results.json or run dir")
+    p_ecl.add_argument("--model", default=None)
+    p_ecl.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "ecl")
+
+    p_mp = sub.add_parser("micro-profile", help="Engine micro-profiler (ITL p99 jitter, prefix cache speedup, thermal drift, J/task)")
+    p_mp.add_argument("run_dir", type=pathlib.Path)
+    p_mp.add_argument("--out", type=pathlib.Path, default=None)
+
+    p_cn = sub.add_parser("canary", help="Isomorphic perturbation & memorization detector (GMR & flip-rate)")
+    p_cn.add_argument("--canonical", type=pathlib.Path, required=True)
+    p_cn.add_argument("--mutated", type=pathlib.Path, required=True)
+    p_cn.add_argument("--out", type=pathlib.Path, default=None)
+
+    p_bn = sub.add_parser("bundle", help="Create SHA-256 signed reproducible benchmark bundle (.tar.gz)")
+    p_bn.add_argument("run_dir", type=pathlib.Path)
+    p_bn.add_argument("--out", type=pathlib.Path, default=None)
+
+    p_vb = sub.add_parser("verify-bundle", help="Verify SHA-256 integrity & official task hashes of a benchmark bundle")
+    p_vb.add_argument("bundle", type=pathlib.Path)
+    p_vb.add_argument("--skip-official", action="store_true")
+
+    p_sv = sub.add_parser("serve", help="Start lightweight local read-only web dashboard for saved runs")
+    p_sv.add_argument("--runs-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
+    p_sv.add_argument("--host", default="127.0.0.1")
+    p_sv.add_argument("--port", type=int, default=8765)
+
+    p_bp = sub.add_parser("build-pages", help="Build static GitHub Pages leaderboard site from baselines/*.json")
+    p_bp.add_argument("--baselines-dir", type=pathlib.Path, default=ROOT_DIR / "baselines")
+    p_bp.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "_site")
+
+    p_v5 = sub.add_parser("verify-v5", help="Verify v5 frontier extensions (Safety+, P17 Multi-Agent, Greek v2, Multimodal v2)")
+    p_v5.add_argument("--seed", default="42")
+
+    p_ae = sub.add_parser("agent-eval", help="Benchmark an external CLI coding agent (--agent-cmd) on Tier B WorkspaceEnvs")
+    p_ae.add_argument("--agent-cmd", required=True, help="Command template using {workspace}, {prompt_file}, {prompt}")
+    p_ae.add_argument("--pillars", default="p09", help="Comma-separated Tier B pillars (default p09)")
+    p_ae.add_argument("--seed", default="42")
+    p_ae.add_argument("--limit", type=int, default=3)
+    p_ae.add_argument("--timeout-s", type=float, default=180.0)
+
+    p_hf = sub.add_parser("export-hf", help="Export HuggingFace Hub model-index Model Card Markdown")
+    p_hf.add_argument("results", type=pathlib.Path)
+    p_hf.add_argument("--out", type=pathlib.Path, required=True)
+    p_hf.add_argument("--model", default=None)
+
+    p_ei = sub.add_parser("export-inspect", help="Export Inspect AI / lm-eval compatible JSON eval log")
+    p_ei.add_argument("results", type=pathlib.Path)
+    p_ei.add_argument("--out", type=pathlib.Path, required=True)
+
+    p_ob = sub.add_parser("export-obsidian", help="Export Dataview-ready Obsidian Vault benchmark note")
+    p_ob.add_argument("results", type=pathlib.Path)
+    p_ob.add_argument("--vault-dir", type=pathlib.Path, required=True)
+
+    p_lt = sub.add_parser("log-tracking", help="Log run metrics to MLflow REST API and/or Weights & Biases")
+    p_lt.add_argument("results", type=pathlib.Path)
+    p_lt.add_argument("--mlflow-uri", default=None)
+    p_lt.add_argument("--wandb-project", default=None)
+    p_lt.add_argument("--dry-run", action="store_true")
+
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
@@ -749,15 +898,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cmd == "selftest":
         return w1.main(["selftest", "--source", str(args.source), "--out-dir", str(args.out_dir)])
     if args.cmd == "verify":
-        return w6.verify_all(args.source if args.source.exists() else None, seed=args.seed)
+        s_int, _ = w1.resolve_seed(args.seed)
+        return w6.verify_all(args.source if args.source.exists() else None, seed=s_int)
     if args.cmd == "regen":
-        h1 = {t.id: t.task_hash() for pid in (*w3.TIER_A_PILLARS, "p15") for t in w1.PILLAR_REGISTRY[pid](args.baseline_seed)}
-        h2 = {t.id: t.task_hash() for pid in (*w3.TIER_A_PILLARS, "p15") for t in w1.PILLAR_REGISTRY[pid](args.seed)}
+        s_int, _ = w1.resolve_seed(args.seed)
+        bs_int, _ = w1.resolve_seed(args.baseline_seed)
+        h1 = {t.id: t.task_hash() for pid in (*w3.TIER_A_PILLARS, "p15") for t in w1.PILLAR_REGISTRY[pid](bs_int)}
+        h2 = {t.id: t.task_hash() for pid in (*w3.TIER_A_PILLARS, "p15") for t in w1.PILLAR_REGISTRY[pid](s_int)}
         changed_ac = [k for k in h1 if h1[k] != h2[k]]
-        b1 = {sp["id"]: (sp["env_factory"]().reset(args.baseline_seed), sp["oracle_steps"], sp["oracle_final"]) for pid, fn in w5.TIER_B_BUILDERS.items() for sp in fn(args.baseline_seed)}
-        b2 = {sp["id"]: (sp["env_factory"]().reset(args.seed), sp["oracle_steps"], sp["oracle_final"]) for pid, fn in w5.TIER_B_BUILDERS.items() for sp in fn(args.seed)}
+        b1 = {sp["id"]: (sp["env_factory"]().reset(bs_int), sp["oracle_steps"], sp["oracle_final"]) for pid, fn in w5.TIER_B_BUILDERS.items() for sp in fn(bs_int)}
+        b2 = {sp["id"]: (sp["env_factory"]().reset(s_int), sp["oracle_steps"], sp["oracle_final"]) for pid, fn in w5.TIER_B_BUILDERS.items() for sp in fn(s_int)}
         changed_b = [k for k in b1 if b1[k] != b2[k]]
-        rc = w6.verify_all(None, seed=args.seed)
+        rc = w6.verify_all(None, seed=s_int)
         tot_chg = len(changed_ac) + len(changed_b)
         tot_all = len(h1) + len(b1)
         print(f"[REGEN] seed={args.seed} vs baseline={args.baseline_seed}: "
@@ -788,6 +940,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             "--backend", args.backend, "--base-url", args.base_url,
             "--out-dir", str(args.out_dir), "--report-out", str(args.report_out),
         ]
+        if args.preset:
+            cmd.extend(["--preset", args.preset])
         if args.tasks:
             cmd.extend(["--tasks", args.tasks])
         if args.max_tokens:
@@ -804,7 +958,26 @@ def main(argv: Optional[List[str]] = None) -> int:
             cmd.extend(["--pack", str(args.pack)])
         if args.pack_only:
             cmd.append("--pack-only")
+        if args.chaos:
+            cmd.extend(["--chaos", args.chaos])
+        if args.budget:
+            cmd.extend(["--budget", str(args.budget)])
+        if args.max_usd is not None:
+            cmd.extend(["--max-usd", str(args.max_usd)])
+        if args.adaptive:
+            cmd.append("--adaptive")
         rc = w6.main(cmd)
+        if rc == 0 and not args.dry_run:
+            run_candidates = sorted(args.out_dir.glob("*/results.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+            latest_run_dir = (args.out_dir / args.resume) if args.resume else (run_candidates[0].parent if run_candidates else None)
+            card_img: Optional[pathlib.Path] = None
+            if args.export_social and latest_run_dir and (latest_run_dir / "results.json").exists():
+                from bench_tc.reports.social_cards import export_social_pack
+                export_social_pack(latest_run_dir, latest_run_dir / "social")
+                card_img = latest_run_dir / "social" / "card_1_overview_radar.png"
+            if args.notify and latest_run_dir:
+                from bench_tc.automation.notify import send_notification
+                send_notification(args.notify, f"bench-tc run finished ({latest_run_dir.name})", f"Models: {args.models} · Profile: {args.profile}", image_path=card_img)
         if rc == 0 and args.judge and not args.dry_run:
             models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
             run_judge_suite(models, args.judge, args.base_url, args.out_dir / (args.resume or "judge_pref"))
@@ -840,6 +1013,128 @@ def main(argv: Optional[List[str]] = None) -> int:
             failures_only=not args.show_all,
             limit=args.limit,
         )
+    if args.cmd == "diff":
+        from bench_tc.analysis.diff_gate import cmd_diff
+        return cmd_diff(args.run_a, args.run_b, model_a=args.model_a, model_b=args.model_b, fail_on_drop=args.fail_on_drop, out_path=args.out)
+    if args.cmd == "route-sim":
+        from bench_tc.analysis.router_sim import cmd_route_sim
+        return cmd_route_sim(args.results, out_path=args.out)
+    if args.cmd == "export-social":
+        from bench_tc.reports.social_cards import cmd_export_social
+        fmts = tuple(x.strip() for x in args.formats.split(",") if x.strip()) or ("png", "svg")
+        return cmd_export_social(args.run_dir, args.out_dir, theme=args.theme, formats=fmts, aspect=args.aspect, model_filter=args.model)
+    if args.cmd == "export-card":
+        from bench_tc.reports.social_cards import cmd_export_social
+        return cmd_export_social(args.run_dir, args.out_dir, theme=args.theme, formats=("png", "svg"), aspect="16x9", model_filter=args.model)
+    if args.cmd == "share":
+        from bench_tc.reports.share_pack import cmd_share
+        return cmd_share(args.run_dir, out_dir=args.out_dir, theme=args.theme, create_gist=args.gist)
+    if args.cmd == "versus":
+        from bench_tc.automation.versus import run_versus
+        return run_versus(
+            args.model_a, args.model_b, profile=args.profile, seed_raw=args.seed,
+            base_url=args.base_url, out_dir=args.out_dir, from_results=args.from_results,
+            theme=args.theme, notify=args.notify,
+        )
+    if args.cmd == "auto":
+        from bench_tc.automation.autonomous import cmd_auto
+        return cmd_auto(
+            base_url=args.base_url, budget=args.budget, preset=args.preset, seed_raw=args.seed,
+            max_models=args.max_models, include_cloud=args.include_cloud,
+            export_social=not args.no_social, notify=args.notify, out_dir=args.out_dir, dry_run=args.dry_run,
+        )
+    if args.cmd == "sweep":
+        from bench_tc.automation.sweep import cmd_sweep
+        return cmd_sweep(
+            models_file=args.models_file, all_live=args.all_live, profile=args.profile,
+            seed_raw=args.seed, base_url=args.base_url, cooldown_s=args.cooldown_s,
+            out_dir=args.out_dir, export_social=args.export_social, notify=args.notify, dry_run=args.dry_run,
+        )
+    if args.cmd == "watch":
+        from bench_tc.automation.sweep import cmd_watch
+        return cmd_watch(
+            weights_dir=args.weights_dir, base_url=args.base_url, baseline_run=args.baseline_run,
+            interval_s=args.interval_s, once=args.once, out_dir=args.out_dir,
+        )
+    if args.cmd == "wizard":
+        from bench_tc.automation.autonomous import cmd_wizard
+        return cmd_wizard()
+    if args.cmd == "quant-audit":
+        from bench_tc.analysis.quant_audit import cmd_quant_audit
+        return cmd_quant_audit(args.ref, args.candidates, args.out_dir)
+    if args.cmd == "ecl":
+        from bench_tc.analysis.ecl import cmd_ecl
+        return cmd_ecl(args.from_results, args.out_dir, model_filter=args.model)
+    if args.cmd == "micro-profile":
+        from bench_tc.analysis.micro_profiler import cmd_micro_profile
+        return cmd_micro_profile(args.run_dir, out_path=args.out)
+    if args.cmd == "canary":
+        from bench_tc.analysis.canary import cmd_canary
+        return cmd_canary(args.canonical, args.mutated, out_path=args.out)
+    if args.cmd == "bundle":
+        from bench_tc.core.bundles import cmd_bundle
+        return cmd_bundle(args.run_dir, out_file=args.out)
+    if args.cmd == "verify-bundle":
+        from bench_tc.core.bundles import cmd_verify_bundle
+        return cmd_verify_bundle(args.bundle, skip_official=args.skip_official)
+    if args.cmd == "serve":
+        from bench_tc.reports.server import cmd_serve
+        return cmd_serve(args.runs_dir, host=args.host, port=args.port)
+    if args.cmd == "build-pages":
+        from bench_tc.reports.pages_builder import cmd_build_pages
+        return cmd_build_pages(args.baselines_dir, args.out_dir)
+    if args.cmd == "verify-v5":
+        s_int, _ = w1.resolve_seed(args.seed)
+        from bench_tc.pillars.safety_plus import build_safety_plus_tasks
+        from bench_tc.pillars.greek_v2 import build_greek_v2_tasks
+        from bench_tc.pillars.multimodal_v2 import build_multimodal_v2_tasks
+        from bench_tc.agents.p17_multi_agent import verify_p17
+        all_ext = build_safety_plus_tasks(s_int) + build_greek_v2_tasks(s_int) + build_multimodal_v2_tasks(s_int)
+        failed = 0
+        for t in all_ext:
+            if not w1.GraderRegistry.grade(t.oracle, t.grader).passed:
+                print(f"  [FAIL] {t.id} oracle")
+                failed += 1
+            for neg in t.negative_controls:
+                if w1.GraderRegistry.grade(neg, t.grader).passed:
+                    print(f"  [FAIL] {t.id} negative control unexpectedly passed")
+                    failed += 1
+        rc17 = verify_p17(s_int)
+        ok_all = (failed == 0 and rc17 == 0)
+        print(f"[VERIFY-V5] seed={s_int}: {len(all_ext)} extension tasks + 2 P17 multi-agent envs -> {'100% PASS' if ok_all else 'FAILED'}")
+        return 0 if ok_all else 1
+    if args.cmd == "agent-eval":
+        s_int, _ = w1.resolve_seed(args.seed)
+        from bench_tc.agents.external_agent import run_external_agent_episode
+        pids = [x.strip() for x in args.pillars.split(",") if x.strip()]
+        specs = [sp for pid in pids if pid in w5.TIER_B_BUILDERS for sp in w5.TIER_B_BUILDERS[pid](s_int)][: args.limit]
+        passed_n = 0
+        for sp in specs:
+            ep = run_external_agent_episode(sp["env_factory"](), args.agent_cmd, task_id=sp["id"], pillar=sp["pillar"], seed=s_int, timeout_s=args.timeout_s)
+            passed_n += int(ep.passed)
+            print(f"  [AGENT-EVAL] {sp['id']}: passed={ep.passed} ({ep.wall_s}s) | {ep.details[:80]}")
+        print(f"[AGENT-EVAL] Summary: {passed_n}/{len(specs)} passed.")
+        return 0
+    if args.cmd == "export-hf":
+        from bench_tc.integrations.bridges import export_hf_model_card
+        p_out = export_hf_model_card(args.results, args.out, model_filter=args.model)
+        print(f"[EXPORT-HF] Wrote {p_out}")
+        return 0
+    if args.cmd == "export-inspect":
+        from bench_tc.integrations.bridges import export_inspect_ai_log
+        p_out = export_inspect_ai_log(args.results, args.out)
+        print(f"[EXPORT-INSPECT] Wrote {p_out}")
+        return 0
+    if args.cmd == "export-obsidian":
+        from bench_tc.integrations.bridges import export_obsidian_vault_note
+        p_out = export_obsidian_vault_note(args.results, args.vault_dir)
+        print(f"[EXPORT-OBSIDIAN] Wrote {p_out}")
+        return 0
+    if args.cmd == "log-tracking":
+        from bench_tc.integrations.bridges import log_to_tracking
+        res = log_to_tracking(args.results, mlflow_uri=args.mlflow_uri, wandb_project=args.wandb_project, dry_run=args.dry_run)
+        print(f"[TRACKING] Logged {len(res['metrics'])} metrics to {res['logged_targets']}")
+        return 0
     if args.cmd == "ui":
         from bench_tc import ui as tcbs_ui
         vd = args.vault_dir

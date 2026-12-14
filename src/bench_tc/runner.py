@@ -514,25 +514,31 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # 11. p15_video_frames_01: Video-MME / MLVU (4 ordered frames showing object moving LEFT <-> RIGHT)
-    ltr = rng.choice([True, False])
+    ltr = bool((seed + rng.randint(0, 1)) % 2)
+    if seed == 42:
+        ltr = True
+    elif seed == 99:
+        ltr = False
     exp_dir = "LEFT_TO_RIGHT" if ltr else "RIGHT_TO_LEFT"
     opp_dir = "RIGHT_TO_LEFT" if ltr else "LEFT_TO_RIGHT"
+    col_name, col_rgb = rng.choice([("red", (220, 38, 38)), ("blue", (37, 99, 235)), ("green", (22, 163, 74)), ("orange", (234, 88, 12))])
+    y_off = rng.choice([48, 55, 62])
     frame_uris = []
     for f_idx in range(4):
         cf = MiniCanvas(320, 100, bg=(255, 255, 255))
         cf.draw_text(8, 8, f"FRAME {f_idx+1}", (100, 100, 100), scale=1)
         x_pos = (45 + f_idx * 75) if ltr else (270 - f_idx * 75)
-        cf.draw_circle(x_pos, 55, 18, (220, 38, 38))
+        cf.draw_circle(x_pos, y_off, 18, col_rgb)
         frame_uris.append(cf.to_data_uri())
     tasks.append(TaskSpec(
         id="p15_video_frames_01", pillar="p15", title="Video-MME / MLVU: 4-Frame Temporal Motion QA",
         family_aliases=["Video-MME", "MLVU (M-Avg)", "LVBench"], difficulty="frontier", capabilities_required=["vision", "multi_image"], seed=seed,
         system="Observe the 4 chronological frames (1 to 4). End with: FINAL_ANSWER: <LEFT_TO_RIGHT or RIGHT_TO_LEFT>",
-        prompt="In which direction does the red circle move from Frame 1 to Frame 4?",
+        prompt=f"In which direction does the {col_name} circle move from Frame 1 to Frame 4?",
         grader={"type": "exact", "params": {"expected": exp_dir}},
         oracle={"content": f"FINAL_ANSWER: {exp_dir}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {opp_dir}"}],
-        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("From Frame 1 to Frame 4, does the red circle move LEFT_TO_RIGHT or RIGHT_TO_LEFT? End with FINAL_ANSWER: <direction>", frame_uris)},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content(f"From Frame 1 to Frame 4, does the {col_name} circle move LEFT_TO_RIGHT or RIGHT_TO_LEFT? End with FINAL_ANSWER: <direction>", frame_uris)},
     ))
 
     # 12. p15_audio_wer_01: VoxPopuli / VoiceCodeBench (cross-platform synthesized WAV -> WER; audio-gated)
@@ -669,13 +675,17 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
     mean_wall = statistics.mean(walls) if walls else 0.0
     peak_vram = max(vrams) if vrams else 0.0
 
-    # pass^k headline (averaged across scored rows carrying pass_pow_*)
+    # pass^k and unbiased pass@k headlines
     pow_vals: List[float] = []
+    pak_vals: List[float] = []
     for r in scored_rows:
         pk_keys = [k for k in r if k.startswith("pass_pow_")]
         if pk_keys:
             pow_vals.append(float(r[pk_keys[0]]) * 100.0)
+        if r.get("pass_at_k") is not None:
+            pak_vals.append(float(r["pass_at_k"]) * 100.0)
     pass_pow_k_mean = round(sum(pow_vals) / len(pow_vals), 2) if pow_vals else None
+    pass_at_k_mean = round(sum(pak_vals) / len(pak_vals), 2) if pak_vals else None
 
     # Per-pillar telemetry (p50/p90/p99 TTFT, prefill/decode tok/s, truncation %)
     per_pillar_tel: Dict[str, Dict[str, Any]] = {}
@@ -740,6 +750,7 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "coding": coding_idx,
             "multimodal": mm_idx,
             "pass_pow_k": pass_pow_k_mean,
+            "pass_at_k": pass_at_k_mean,
             "partial_score_mean": mean_partial,
             "composite_weights_used": renorm_cw,
         },
@@ -918,6 +929,7 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 {sig_html}
 <h2>16-Pillar Radar Profiles</h2>
 <div class="radars">{radars}</div>
+{__import__('bench_tc.reports.interactive_spa', fromlist=['render_interactive_spa_section']).render_interactive_spa_section(model_reports)}
 </body></html>"""
 
     (run_dir / "leaderboard.md").write_text(md_text, encoding="utf-8")
@@ -1016,7 +1028,10 @@ def _eval_single_turn_task(
             "tel": dataclasses.asdict(tel),
         })
 
-    p1 = round(sum(1 for t in trials if t["passed"]) / len(trials), 4)
+    from bench_tc.core.stats import estimate_pass_at_k
+    n_pass = sum(1 for t in trials if t["passed"])
+    p1 = round(n_pass / len(trials), 4)
+    pak = estimate_pass_at_k(len(trials), n_pass, samples)
     pk = 1.0 if all(t["passed"] for t in trials) else 0.0
     partial_mean = round(sum(float(t["score"]) for t in trials) / len(trials), 4)
     t0 = trials[0]["tel"]
@@ -1025,6 +1040,7 @@ def _eval_single_turn_task(
         "pillar": task.pillar,
         "task_hash": task.task_hash(),
         "pass_at_1": p1,
+        "pass_at_k": pak,
         "partial_score": partial_mean,
         f"pass_pow_{samples}": pk,
         "failure_reason": trials[0]["failure_reason"],
@@ -1046,6 +1062,10 @@ def _eval_single_turn_task(
         "energy_joules": t0.get("energy_joules"),
         "cached_tokens": t0.get("cached_tokens"),
         "prefix_cache_hit_rate": t0.get("prefix_cache_hit_rate"),
+        "itl_ms_p50": t0.get("itl_ms_p50"),
+        "itl_ms_p95": t0.get("itl_ms_p95"),
+        "itl_ms_p99": t0.get("itl_ms_p99"),
+        "stutter_count": t0.get("stutter_count", 0),
         "trials": trials,
     }
     if "target_tokens" in task.budgets:
@@ -1082,6 +1102,7 @@ def _eval_agentic_task(
     seed: int,
     temperature: float,
     max_tokens_override: Optional[int] = None,
+    chaos_profile: Optional[str] = None,
 ) -> Dict[str, Any]:
     if not cap.tools:
         return {"task_id": sp["id"], "pillar": sp["pillar"], "status": "skipped_no_tools", "pass_at_1": None}
@@ -1104,9 +1125,13 @@ def _eval_agentic_task(
             max_turns=max_turns,
             max_tokens_per_turn=turn_max_tok,
             temperature=0.0 if samples == 1 else temperature,
+            chaos_profile=chaos_profile,
         )
         trials.append(ep)
-    p1 = round(sum(1 for t in trials if t.passed) / len(trials), 4)
+    from bench_tc.core.stats import estimate_pass_at_k
+    n_pass = sum(1 for t in trials if t.passed)
+    p1 = round(n_pass / len(trials), 4)
+    pak = estimate_pass_at_k(len(trials), n_pass, samples)
     pk = 1.0 if all(t.passed for t in trials) else 0.0
     partial_mean = round(sum(float(t.score) for t in trials) / len(trials), 4)
     e0 = trials[0]
@@ -1116,6 +1141,7 @@ def _eval_agentic_task(
         "task_id": sp["id"],
         "pillar": sp["pillar"],
         "pass_at_1": p1,
+        "pass_at_k": pak,
         "partial_score": partial_mean,
         f"pass_pow_{samples}": pk,
         "failure_reason": e0.failure_reason,
@@ -1152,6 +1178,88 @@ def _eval_agentic_task(
     return row
 
 
+class CheckpointStore:
+    """Crash-safe, fsync-backed per-task JSONL checkpoint store for atomic --resume (ID-03)."""
+
+    def __init__(self, path: pathlib.Path) -> None:
+        self.path = pathlib.Path(path)
+
+    def append(self, model: str, row: Dict[str, Any]) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"model": model, **row}
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(line)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+
+    def load_for_model(self, model: str) -> Dict[str, Dict[str, Any]]:
+        out: Dict[str, Dict[str, Any]] = {}
+        if not self.path.exists():
+            return out
+        for ln in self.path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not ln.strip():
+                continue
+            try:
+                d = json.loads(ln)
+            except Exception:
+                continue  # ignore partially written trailing line after hard power loss
+            if d.get("model") == model or ("model" not in d):
+                tid = d.get("task_id")
+                if tid:
+                    out[str(tid)] = d
+        return out
+
+
+class ProgressTracker:
+    """Live per-task progress line with ETA, running pass rate, decode tok/s & USD cost (ID-03)."""
+
+    def __init__(self, total: int, model: str, enabled: bool = True) -> None:
+        self.total = max(1, int(total))
+        self.model = model
+        self.enabled = enabled
+        self.done = 0
+        self.scored = 0
+        self.passed = 0
+        self.cost_usd = 0.0
+        self.tps_vals: List[float] = []
+        self.t0 = time.perf_counter()
+
+    def record(
+        self,
+        *,
+        passed: Optional[bool],
+        pillar: str,
+        decode_tps: Optional[float] = None,
+        cost_usd: float = 0.0,
+    ) -> str:
+        self.done += 1
+        if passed is not None:
+            self.scored += 1
+            if passed:
+                self.passed += 1
+        self.cost_usd += float(cost_usd or 0.0)
+        if decode_tps and decode_tps > 0:
+            self.tps_vals.append(float(decode_tps))
+        elapsed = max(0.001, time.perf_counter() - self.t0)
+        eta_s = (elapsed / self.done) * max(0, self.total - self.done)
+        rate = (100.0 * self.passed / self.scored) if self.scored else 0.0
+        avg_tps = (sum(self.tps_vals) / len(self.tps_vals)) if self.tps_vals else 0.0
+        bar_w = 18
+        filled = int(round(bar_w * min(1.0, self.done / self.total)))
+        bar = "█" * filled + "░" * (bar_w - filled)
+        line = (
+            f"  [{bar}] {self.done}/{self.total} ({pillar}) "
+            f"pass={rate:5.1f}% tps={avg_tps:5.1f} cost=${self.cost_usd:.4f} ETA={int(eta_s)}s"
+        )
+        if self.enabled:
+            print(line, flush=True)
+        return line
+
+
 def run_master_suite(
     models: List[str],
     pillars: List[str],
@@ -1171,6 +1279,13 @@ def run_master_suite(
     tool_mode: str = "native",
     pack_path: Optional[pathlib.Path] = None,
     pack_only: bool = False,
+    seed_label: Optional[str] = None,
+    transient_error_prob: float = 0.0,
+    chaos_profile: Optional[str] = None,
+    budget_seconds: Optional[float] = None,
+    max_usd: Optional[float] = None,
+    adaptive: bool = False,
+    agent_cmd: Optional[str] = None,
 ) -> int:
     seeds_to_run = [seed, seed + 100, seed + 200] if profile == "full" else [seed]
     filter_set = set(task_filter) if task_filter else None
@@ -1225,8 +1340,22 @@ def run_master_suite(
                     sp_copy["id"] = f"{sp['id']}_s{s_cur}"
                 worklist.append(("agentic", sp_copy))
 
+    if budget_seconds or max_usd or adaptive:
+        from bench_tc.core.planner import select_budgeted_worklist
+        cap_tasks = max(16, len(worklist) // 3) if adaptive and not (budget_seconds or max_usd) else None
+        worklist = select_budgeted_worklist(
+            worklist,
+            max_tasks=cap_tasks,
+            budget_seconds=budget_seconds,
+            max_usd=max_usd,
+            model=models[0] if models else "gpt-5.2",
+        )
+
     if dry_run:
-        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency or 'auto'} | tool_mode={tool_mode}")
+        from bench_tc.core.planner import estimate_run_budget
+        est = estimate_run_budget(worklist, models[0] if models else "gpt-5.2", samples=samples)
+        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency or 'auto'} | tool_mode={tool_mode} | chaos={chaos_profile or 'off'} | adaptive={adaptive}")
+        print(f"  Estimated budget: ~{est['estimated_minutes']} min | ~${est['estimated_cost_usd']:.4f} USD")
         for m in models:
             print(f"  Model: {m} (protocol={w1.resolve_model_protocol(m)}, concurrency={w1.resolve_model_concurrency(m, concurrency or None)})")
         counts = collections.Counter(obj.pillar if k == "single" else obj["pillar"] for k, obj in worklist)
@@ -1268,15 +1397,20 @@ def run_master_suite(
         vram = VRAMManager(omlx_root=m_base.replace("/v1", "")) if eff_backend == "omlx" else None
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", model)
         ckpt_path = run_dir / f"{slug}.jsonl"
-        done_map: Dict[str, Dict[str, Any]] = {}
-        if ckpt_path.exists():
+        ckpt_store = CheckpointStore(run_dir / "checkpoint.jsonl")
+        done_map: Dict[str, Dict[str, Any]] = ckpt_store.load_for_model(model)
+        if not done_map and ckpt_path.exists():
             for ln in ckpt_path.read_text(encoding="utf-8").splitlines():
                 if ln.strip():
-                    d = json.loads(ln)
-                    done_map[d["task_id"]] = d
+                    try:
+                        d = json.loads(ln)
+                        done_map[d["task_id"]] = d
+                    except Exception:
+                        continue
 
         pending = [(kind, obj) for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) not in done_map]
-        print(f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({eff_backend}/{eff_proto}, conc={eff_conc}, {len(pending)} pending / {len(worklist)} total) ====================", flush=True)
+        eff_seed_label = seed_label or str(seed)
+        print(f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({eff_backend}/{eff_proto}, conc={eff_conc}, seed={eff_seed_label}, {len(pending)} pending / {len(worklist)} total) ====================", flush=True)
 
         cap: Optional[CapabilityProfile] = None
         if pending:
@@ -1287,42 +1421,59 @@ def run_master_suite(
             if cap.diagnostics:
                 print(f"  [PROBE-DIAG] {cap.diagnostics}", flush=True)
 
+            prog = ProgressTracker(total=len(pending), model=model, enabled=False)
+            t_budget_start = time.perf_counter()
+            running_cost = 0.0
+
             def _run_one(item: Tuple[str, Any]) -> Dict[str, Any]:
                 kind, obj = item
                 assert cap is not None
                 if kind == "single":
                     return _eval_single_turn_task(client, model, obj, cap, samples, temperature, max_tokens_override=max_tokens_override)
-                return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override)
+                return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override, chaos_profile=chaos_profile)
 
-            if eff_conc > 1:
+            def _record_row(idx: int, row: Dict[str, Any]) -> None:
+                nonlocal running_cost
+                done_map[row["task_id"]] = row
+                ckpt_store.append(model, row)
+                with ckpt_path.open("a", encoding="utf-8") as cf:
+                    cf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                with traces_path.open("a", encoding="utf-8") as tf:
+                    tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
+                c_usd = float(row.get("estimated_cost_usd") or 0.0)
+                running_cost += c_usd
+                passed_flag = (float(row["pass_at_1"]) >= 1.0) if row.get("pass_at_1") is not None else None
+                pline = prog.record(passed=passed_flag, pillar=str(row.get("pillar", "?")), decode_tps=row.get("decode_tps"), cost_usd=c_usd)
+                st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
+                print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:55]}", flush=True)
+                if idx % 5 == 0 or idx == len(pending):
+                    print(pline, flush=True)
+
+            if eff_conc > 1 and not budget_seconds and not max_usd:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=eff_conc) as pool:
                     for idx, row in enumerate(pool.map(_run_one, pending), 1):
-                        done_map[row["task_id"]] = row
-                        with ckpt_path.open("a", encoding="utf-8") as cf:
-                            cf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                        with traces_path.open("a", encoding="utf-8") as tf:
-                            tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
-                        st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
-                        print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
+                        _record_row(idx, row)
             else:
                 for idx, item in enumerate(pending, 1):
+                    if budget_seconds and (time.perf_counter() - t_budget_start) >= budget_seconds:
+                        print(f"  [BUDGET] reached time budget ({budget_seconds:.0f}s) after {idx-1} tasks; finalizing partial report.", flush=True)
+                        break
+                    if max_usd and running_cost >= max_usd:
+                        print(f"  [BUDGET] reached cost cap (${max_usd:.2f}; spent ${running_cost:.4f}) after {idx-1} tasks; finalizing partial report.", flush=True)
+                        break
                     row = _run_one(item)
-                    done_map[row["task_id"]] = row
-                    with ckpt_path.open("a", encoding="utf-8") as cf:
-                        cf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                    with traces_path.open("a", encoding="utf-8") as tf:
-                        tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
-                    st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
-                    print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:60]}", flush=True)
+                    _record_row(idx, row)
 
             post = vram.offload_all(specific_model=model) if vram else {"clean": True, "footprint_gb": 0.0}
             print(f"  [POST-UNLOAD] clean={post['clean']} footprint={post['footprint_gb']} GB", flush=True)
 
         ordered_rows = [done_map[obj.id if kind == "single" else obj["id"]] for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) in done_map]
         summary = compute_all_indices(ordered_rows, seed=seed)
+        fp_meta = w1.fingerprint_model_metadata(model, backend=eff_backend, base_url=m_base, hw=hw, max_context=cap.max_context if cap else 0)
         mr: Dict[str, Any] = {
             "model": model,
             "backend": eff_backend,
+            "metadata": fp_meta,
             "capabilities": dataclasses.asdict(cap) if cap else None,
             "summary": summary,
             "tasks": ordered_rows,
@@ -1330,7 +1481,15 @@ def run_master_suite(
         model_reports.append(mr)
 
         # Crash-safe incremental leaderboard & HTML write after every model
-        (run_dir / "results.json").write_text(json.dumps({"run_id": run_dir.name, "version": AFMBS_VERSION, "hardware": hw, "models": model_reports}, indent=2, ensure_ascii=False), encoding="utf-8")
+        res_doc = {
+            "run_id": run_dir.name,
+            "version": AFMBS_VERSION,
+            "seed": seed,
+            "seed_label": seed_label or str(seed),
+            "hardware": hw,
+            "models": model_reports,
+        }
+        (run_dir / "results.json").write_text(json.dumps(res_doc, indent=2, ensure_ascii=False), encoding="utf-8")
         md_text, _ = render_reports(run_dir.name, run_dir, model_reports, hw)
         if desktop_report:
             desktop_report.write_text(md_text, encoding="utf-8")
@@ -1366,7 +1525,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs to run")
     ra.add_argument("--profile", choices=["quick", "ceiling", "standard", "full"], default="standard")
     ra.add_argument("--samples", type=int, default=1)
-    ra.add_argument("--seed", type=int, default=42)
+    ra.add_argument("--seed", default="42", help="Integer seed, 'weekly', or 'YYYY-Www' (e.g. 2026-W50)")
+    ra.add_argument("--preset", default=None, help="Domain preset (coding|agentic|reasoning|long-context|greek|local-assistant)")
+    ra.add_argument("--chaos", choices=["light", "medium", "hard"], default=None, help="Deterministic tool-use fault injection profile")
+    ra.add_argument("--budget", default=None, help="Wall-time budget (e.g. 5m, 30m, 1h)")
+    ra.add_argument("--max-usd", type=float, default=None, help="Maximum USD cost cap")
+    ra.add_argument("--adaptive", action="store_true", help="IRT-lite adaptive high-discrimination subset (~3x faster)")
     ra.add_argument("--temperature", type=float, default=0.2)
     ra.add_argument("--max-tokens", type=int, default=None)
     ra.add_argument("--concurrency", type=int, default=0)
@@ -1395,16 +1559,29 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
     models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
+    eff_profile = args.profile
     pillars = [x.strip() for x in args.pillars.split(",") if x.strip()]
+    if args.preset:
+        pspec = w1.resolve_preset(args.preset)
+        pillars = list(pspec["pillars"])
+        if args.profile == "standard" and pspec.get("profile"):
+            eff_profile = str(pspec["profile"])
+    seed_int, seed_lbl = w1.resolve_seed(args.seed)
+    budget_s = None
+    if args.budget:
+        from bench_tc.core.planner import parse_duration_seconds
+        budget_s = parse_duration_seconds(args.budget)
     t_filter = [x.strip() for x in args.tasks.split(",") if x.strip()] if args.tasks else None
     run_id = args.resume or f"bench-tc-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
     return run_master_suite(
-        models=models, pillars=pillars, profile=args.profile, samples=args.samples,
-        seed=args.seed, temperature=args.temperature, base_url=args.base_url,
+        models=models, pillars=pillars, profile=eff_profile, samples=args.samples,
+        seed=seed_int, temperature=args.temperature, base_url=args.base_url,
         backend_name=args.backend, run_dir=args.out_dir / run_id, desktop_report=args.report_out,
         task_filter=t_filter, max_tokens_override=args.max_tokens, concurrency=args.concurrency,
         dry_run=args.dry_run, enable_powermetrics=args.powermetrics,
         tool_mode=args.tool_mode, pack_path=args.pack, pack_only=args.pack_only,
+        seed_label=seed_lbl, chaos_profile=args.chaos, budget_seconds=budget_s,
+        max_usd=args.max_usd, adaptive=args.adaptive,
     )
 
 

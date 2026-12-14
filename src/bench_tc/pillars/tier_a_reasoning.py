@@ -592,8 +592,8 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p03_gpqa_03: M/M/1 Queueing + Little's Law
-    lam = rng.choice([40, 60, 80])
-    mu = lam + rng.choice([20, 40])
+    lam = rng.randint(25, 110)
+    mu = lam + rng.choice([10, 16, 20, 25, 32, 40, 50])
     w_ms = round(1000.0 / (mu - lam), 4)
     tasks.append(TaskSpec(
         id="p03_gpqa_03", pillar="p03", title="GPQA-Style: M/M/1 Queueing Sojourn Time",
@@ -643,8 +643,8 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p03_gpqa_06: Shannon-Hartley Channel Capacity
-    bw_mhz = rng.choice([10, 20, 40])
-    k_bits = rng.choice([4, 5, 6])  # SNR = 2^k - 1 -> log2(1+SNR) = k exact
+    bw_mhz = rng.randint(8, 80)
+    k_bits = rng.choice([3, 4, 5, 6, 7])  # SNR = 2^k - 1 -> log2(1+SNR) = k exact
     snr_lin = (2 ** k_bits) - 1
     cap_mbps = bw_mhz * k_bits
     tasks.append(TaskSpec(
@@ -691,7 +691,12 @@ def build_p03_stem(seed: int = 42) -> List[TaskSpec]:
     ))
 
     # p03_hle_02: Ceiling — 3-Prime Multi-Prime RSA Minimal Decryption Exponent via Carmichael lambda(n)
-    p_r, q_r, r_r = rng.choice([(17, 29, 37), (19, 31, 41), (23, 29, 43)])
+    rsa_triples = [
+        (17, 29, 37), (19, 31, 41), (23, 29, 43), (17, 31, 47), (19, 37, 53),
+        (23, 31, 59), (29, 37, 61), (17, 41, 67), (19, 43, 71), (23, 37, 73),
+        (29, 41, 79),
+    ]
+    p_r, q_r, r_r = rsa_triples[seed % len(rsa_triples)]
     phi_3 = (p_r - 1) * (q_r - 1) * (r_r - 1)
     lam_3 = math.lcm(p_r - 1, q_r - 1, r_r - 1)
     e_rsa = next(cand for cand in (17, 23, 29, 31, 37) if math.gcd(cand, lam_3) == 1 and pow(cand, -1, lam_3) != pow(cand, -1, phi_3))

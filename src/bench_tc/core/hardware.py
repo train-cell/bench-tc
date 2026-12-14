@@ -9,7 +9,7 @@ import platform
 import re
 import subprocess
 import threading
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import psutil  # type: ignore
@@ -188,8 +188,8 @@ def sample_macos_footprint_gb(pids: Optional[List[int]] = None) -> float:
     if not pids:
         return 0.0
     cmd = ["top", "-l", "1", "-stats", "pid,mem"]
-    for p in pids[:6]:
-        cmd.extend(["-pid", str(p)])
+    for pid_i in pids[:6]:
+        cmd.extend(["-pid", str(pid_i)])
     out = _run_cmd_out(cmd, timeout=8.0)
     total_gb = 0.0
     for line in out.splitlines():
@@ -246,3 +246,86 @@ class MemorySampler:
         fp = sample_macos_footprint_gb()
         self.peak_footprint_gb = max(self.peak_footprint_gb, self.peak_rss_gb, fp)
         self.swap_delta_mb = round(max(0.0, self._swap_used_mb() - self._swap_start_mb), 2)
+
+
+def fingerprint_model_metadata(
+    model_id: str,
+    *,
+    backend: str = "omlx",
+    base_url: str = "",
+    hw: Optional[Dict[str, Any]] = None,
+    max_context: int = 0,
+) -> Dict[str, Any]:
+    """Automatically extract quantization, parameter count, MoE flag, engine, and hardware label (ID-24)."""
+    mid = str(model_id or "")
+    low = mid.lower()
+    hw = hw or {}
+
+    # Parameter count & MoE active params (e.g. 35B-A3B, 27B, 70B, 8x7B)
+    m_moe = re.search(r"(\d+(?:\.\d+)?)\s*b[-_ ]+a(\d+(?:\.\d+)?)\s*b", low)
+    m_par = re.search(r"(?:^|[-_ ])(\d+(?:\.\d+)?)\s*b(?:$|[-_ .])", low)
+    params = f"{m_moe.group(1).rstrip('0').rstrip('.')}B" if m_moe else (f"{m_par.group(1).rstrip('0').rstrip('.')}B" if m_par else "unknown")
+    active_params = f"{m_moe.group(2).rstrip('0').rstrip('.')}B" if m_moe else None
+    is_moe = bool(m_moe or re.search(r"\b\d+x\d+b\b", low) or "moe" in low)
+
+    # Engine display name
+    b_low = (backend or "").lower()
+    engine_map = {
+        "omlx": "oMLX",
+        "splash": "Splash",
+        "ollama": "Ollama",
+        "lmstudio": "LM Studio",
+        "vllm": "vLLM",
+        "sglang": "SGLang",
+        "frontier_openai": "OpenAI API",
+        "frontier_anthropic": "Anthropic API",
+        "frontier_gemini": "Google Gemini API",
+        "frontier_openrouter": "OpenRouter API",
+        "frontier_custom": "Custom OpenAI API",
+    }
+    engine = engine_map.get(b_low, backend or "unknown")
+    is_cloud = b_low.startswith("frontier_") or any(h in (base_url or "").lower() for h in ("api.openai.com", "api.anthropic.com", "googleapis.com", "openrouter.ai"))
+
+    # Quantization / bit-width detection
+    quant = "cloud-api" if is_cloud else "unknown"
+    if not is_cloud:
+        q_pats = [
+            (r"mlx[-_]?(\d+[-_]\d+bit)", lambda m: f"MLX {m.group(1)}"),
+            (r"mlx[-_]?(\d+)bit", lambda m: f"MLX {m.group(1)}-bit"),
+            (r"(\d+)[-_]?bit", lambda m: f"{m.group(1)}-bit"),
+            (r"\b(oq\d+[a-z0-9]*)\b", lambda m: m.group(1).upper()),
+            (r"\b(q\d+_[k0-9a-z_]+)\b", lambda m: m.group(1).upper()),
+            (r"\b(iq\d+_[a-z0-9]+)\b", lambda m: m.group(1).upper()),
+            (r"\b(fp8|fp16|bf16|int4|int8|awq|gptq|mxfp4)\b", lambda m: m.group(1).upper()),
+        ]
+        for pat, fmt_fn in q_pats:
+            mq = re.search(pat, low)
+            if mq:
+                quant = fmt_fn(mq)
+                break
+
+    chip = str(hw.get("chip") or platform.processor() or platform.machine())
+    ram_gb = hw.get("ram_gb")
+    vram_gb = hw.get("gpu_vram_gb")
+    mem_s = f"{int(round(float(ram_gb)))}GB" if ram_gb else ""
+    if hw.get("os_name") == "linux" and vram_gb:
+        hw_label = f"{chip} ({int(round(float(vram_gb)))}GB VRAM)"
+    else:
+        hw_label = f"{chip} {mem_s}".strip()
+
+    git_sha = _run_cmd_out(["git", "rev-parse", "--short", "HEAD"], timeout=1.5) or ""
+
+    return {
+        "model_id": mid,
+        "backend": backend,
+        "engine": engine,
+        "is_cloud": is_cloud,
+        "params": params,
+        "active_params": active_params,
+        "is_moe": is_moe,
+        "quantization": quant,
+        "max_context": int(max_context or 0),
+        "hardware_label": hw_label,
+        "os": str(hw.get("os_name") or platform.system().lower()),
+        "git_sha": git_sha,
+    }

@@ -197,7 +197,7 @@ def test_v3_scoring_telemetry_lc_curve_paired_deltas_and_report(tmp_path: pathli
     # Verify YAML configs load cleanly
     cfg_def = w1.load_yaml_config(ROOT / "config" / "default.yaml")
     cfg_prof = w1.load_yaml_config(ROOT / "config" / "profiles.yaml")
-    assert cfg_def.get("version") == "4.0.0"
+    assert cfg_def.get("version") == w1.BENCH_TC_VERSION
     assert sum(cfg_prof["profiles"]["standard"]["pillar_counts"].values()) == 267
 
     # Text-only model (P15 = None) + LC curve + paired deltas + per-pillar telemetry

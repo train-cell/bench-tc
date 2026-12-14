@@ -165,3 +165,15 @@ def item_discrimination_analysis(model_reports: List[Dict[str, Any]]) -> Dict[st
             "tag": tag,
         }
     return out
+
+
+def estimate_pass_at_k(n: int, c: int, k: int) -> float:
+    """Unbiased pass@k estimator from Chen et al. (2021): 1 - C(n-c, k) / C(n, k)."""
+    if n <= 0 or k <= 0:
+        return 0.0
+    k_eff = min(k, n)
+    if c <= 0:
+        return 0.0
+    if n - c < k_eff:
+        return 1.0
+    return round(1.0 - (math.comb(n - c, k_eff) / math.comb(n, k_eff)), 6)

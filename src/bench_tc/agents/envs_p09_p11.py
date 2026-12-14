@@ -145,6 +145,7 @@ class AgentHarness:
         wall_budget_s: float = 240.0,
         temperature: float = 0.0,
         transient_error_prob: float = 0.0,
+        chaos_profile: Optional[str] = None,
     ) -> EpisodeResult:
         obs = env.reset(seed)
         messages: List[Dict[str, Any]] = [
@@ -176,6 +177,10 @@ class AgentHarness:
             err_rng = random.Random(err_seed)
             if err_rng.random() < transient_error_prob:
                 inject_target_call = 1 if transient_error_prob >= 1.0 else err_rng.choice([1, 2])
+        chaos_inj = None
+        if chaos_profile:
+            from bench_tc.agents.chaos import ChaosInjector
+            chaos_inj = ChaosInjector(profile=chaos_profile, seed=seed)
         seen_tool_calls = 0
         transient_error_injected = False
         injected_tool_name: Optional[str] = None
@@ -231,7 +236,13 @@ class AgentHarness:
                     tc_id = tc.get("id") or f"call_{turn}_{env.tool_call_count}"
                     seen_tool_calls += 1
                     injected_here = False
-                    if (
+                    chaos_hit = chaos_inj.maybe_inject(tname, turn) if chaos_inj is not None else None
+                    if chaos_hit is not None:
+                        transient_error_injected = True
+                        injected_tool_name = tname
+                        injected_here = True
+                        result = {"chaos_fault": chaos_hit["fault_type"], "raw": chaos_hit["observation"]}
+                    elif (
                         inject_target_call is not None
                         and not transient_error_injected
                         and seen_tool_calls == inject_target_call
@@ -239,7 +250,7 @@ class AgentHarness:
                         transient_error_injected = True
                         injected_tool_name = tname
                         injected_here = True
-                        result: Dict[str, Any] = {
+                        result = {
                             "error": "TRANSIENT_503: temporary backend hiccup, retry this tool call"
                         }
                     else:
