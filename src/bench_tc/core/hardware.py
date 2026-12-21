@@ -150,15 +150,18 @@ def sample_inference_tree_memory_gb() -> Tuple[float, float]:
     """Sum RSS across local inference servers (oMLX, Splash, Ollama, vLLM, SGLang, llama.cpp) + CUDA VRAM."""
     rss_bytes = 0
     if psutil is not None:
-        for proc in psutil.process_iter(["pid", "cmdline", "memory_info"]):
-            try:
-                cmd = " ".join(proc.info.get("cmdline") or []).lower()
-                if _is_inference_cmd(cmd):
-                    mi = proc.info.get("memory_info")
-                    if mi:
-                        rss_bytes += int(mi.rss)
-            except Exception:
-                continue
+        try:
+            for proc in psutil.process_iter(["pid", "cmdline", "memory_info"]):
+                try:
+                    cmd = " ".join(proc.info.get("cmdline") or []).lower()
+                    if _is_inference_cmd(cmd):
+                        mi = proc.info.get("memory_info")
+                        if mi:
+                            rss_bytes += int(mi.rss)
+                except Exception:
+                    continue
+        except Exception:
+            pass
     else:
         out = _run_cmd_out(["ps", "-eo", "pid=,rss=,command="])
         for line in out.splitlines():
@@ -226,11 +229,14 @@ class MemorySampler:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
-            rss, peak = sample_inference_tree_memory_gb()
-            if rss > self.peak_rss_gb:
-                self.peak_rss_gb = rss
-            if peak > self.peak_footprint_gb:
-                self.peak_footprint_gb = peak
+            try:
+                rss, peak = sample_inference_tree_memory_gb()
+                if rss > self.peak_rss_gb:
+                    self.peak_rss_gb = rss
+                if peak > self.peak_footprint_gb:
+                    self.peak_footprint_gb = peak
+            except Exception:
+                pass
             self._stop.wait(self.interval_s)
 
     def __enter__(self) -> "MemorySampler":

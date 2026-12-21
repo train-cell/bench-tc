@@ -13,7 +13,8 @@ import collections
 import html as html_lib
 import json
 import pathlib
-from typing import Any, Dict, List, Optional
+import random
+from typing import Any, Dict, List, Optional, Sequence
 
 
 def build_ecl_analysis(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -131,21 +132,106 @@ def render_ecl_svg_heatmap(ecl: Dict[str, Any], title: str = "Effective Context 
     return "\n".join(parts)
 
 
-def cmd_ecl(from_results: pathlib.Path, out_dir: pathlib.Path, model_filter: Optional[str] = None) -> int:
-    p = pathlib.Path(from_results)
-    if p.is_dir():
-        p = p / "results.json"
-    doc = json.loads(p.read_text(encoding="utf-8"))
-    models = doc.get("models") or []
-    if not models:
-        raise ValueError(f"No models in {p}")
-    chosen = next((m for m in models if not model_filter or model_filter.lower() in m["model"].lower()), models[0])
-    ecl = build_ecl_analysis(chosen.get("tasks") or [])
+def _parse_context_token_label(lbl: str) -> int:
+    s = lbl.strip().upper()
+    if s.endswith("K"):
+        return int(float(s[:-1]) * 1024)
+    return int(s)
+
+
+def run_live_ecl_sweep(
+    model: str,
+    *,
+    contexts: Sequence[int] = (4096, 8192),
+    depths: Sequence[int] = (10, 50, 90),
+    base_url: Optional[str] = None,
+    seed: int = 42,
+) -> List[Dict[str, Any]]:
+    """Run live 2D Needle-in-Haystack (Context x Depth) probes against an inference endpoint (ID-08)."""
+    from bench_tc.core import engine as w1
+
+    m_base, m_auth, _ = w1.resolve_model_endpoint(model)
+    if base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"):
+        m_base = base_url
+        if ":8000" in m_base:
+            m_auth = w1.load_omlx_api_key()
+    proto = w1.resolve_model_protocol(model)
+    client = w1.OpenAICompatClient(m_base, m_auth, protocol=proto)
+
+    rng = random.Random(seed + 8080)
+    rows: List[Dict[str, Any]] = []
+    for ctx_tok in contexts:
+        # ~3.6 chars/token conservative haystack filler
+        n_lines = max(20, int(ctx_tok * 3.2 // 72))
+        for depth in depths:
+            needle_code = f"ECL-{rng.randint(1000, 9999)}-{depth}"
+            ins_idx = max(0, min(n_lines - 1, int(round(n_lines * (depth / 100.0)))))
+            lines = [f"[2026-12-14T10:{i%60:02d}:{i%60:02d}Z] node={i%17:02d} latency_ms={rng.randint(10, 490)} status=OK" for i in range(n_lines)]
+            lines.insert(ins_idx, f"[2026-12-14T11:00:00Z] AUDIT_NEEDLE_KEY={needle_code} status=CRITICAL")
+            prompt = (
+                "Find the exact value of AUDIT_NEEDLE_KEY in the system log below.\n"
+                "End your reply with: FINAL_ANSWER: <exact AUDIT_NEEDLE_KEY>\n\n"
+                + "\n".join(lines)
+            )
+            resp, tel = client.chat(
+                model=model,
+                messages=[{"role": "system", "content": "Extract the exact AUDIT_NEEDLE_KEY. End with FINAL_ANSWER: <value>."}, {"role": "user", "content": prompt}],
+                max_tokens=512,
+                temperature=0.0,
+                stream=True,
+                timeout=180.0,
+            )
+            out = w1.GraderRegistry.grade(resp, {"type": "exact", "params": {"expected": needle_code}}, telemetry=tel)
+            rows.append({
+                "task_id": f"ecl_{ctx_tok}_d{depth}",
+                "pillar": "p06",
+                "target_tokens": int(ctx_tok),
+                "needle_depth_pct": int(depth),
+                "pass_at_1": 1.0 if out.passed else 0.0,
+                "failure_reason": out.failure_reason.value,
+                "details": out.details,
+                "ttft_s": tel.ttft_s,
+                "peak_footprint_gb": tel.peak_footprint_gb,
+            })
+    return rows
+
+
+def cmd_ecl(
+    from_results: Optional[pathlib.Path],
+    out_dir: pathlib.Path,
+    model_filter: Optional[str] = None,
+    *,
+    contexts_raw: Optional[str] = None,
+    depths_raw: Optional[str] = None,
+    base_url: Optional[str] = None,
+    seed: int = 42,
+) -> int:
+    if from_results is not None:
+        p = pathlib.Path(from_results)
+        if p.is_dir():
+            p = p / "results.json"
+        doc = json.loads(p.read_text(encoding="utf-8"))
+        models = doc.get("models") or []
+        if not models:
+            raise ValueError(f"No models in {p}")
+        chosen = next((m for m in models if not model_filter or model_filter.lower() in m["model"].lower()), models[0])
+        model_name = str(chosen["model"])
+        task_rows = chosen.get("tasks") or []
+    else:
+        if not model_filter:
+            raise ValueError("Specify either --from-results <results.json> or --model <model_id> for live ECL sweep.")
+        ctxs = [_parse_context_token_label(x) for x in (contexts_raw or "4K,8K").split(",") if x.strip()]
+        deps = [int(x.strip()) for x in (depths_raw or "10,50,90").split(",") if x.strip()]
+        model_name = model_filter
+        task_rows = run_live_ecl_sweep(model_name, contexts=ctxs, depths=deps, base_url=base_url, seed=seed)
+
+    ecl = build_ecl_analysis(task_rows)
     out_dir.mkdir(parents=True, exist_ok=True)
-    svg = render_ecl_svg_heatmap(ecl, title=f"ECL Heatmap — {chosen['model']}")
+    svg = render_ecl_svg_heatmap(ecl, title=f"ECL Heatmap — {model_name}")
     (out_dir / "ecl_heatmap.svg").write_text(svg, encoding="utf-8")
+    (out_dir / "ecl_report.json").write_text(json.dumps({"model": model_name, "ecl": ecl, "tasks": task_rows}, indent=2), encoding="utf-8")
     md_lines = [
-        f"# Effective Context Length (ECL) Report — `{chosen['model']}`",
+        f"# Effective Context Length (ECL) Report — `{model_name}`",
         "",
         f"- **ECL@90:** **{ecl['ecl_90_label']}** (`{ecl['ecl_90_tokens']}` tokens)",
         f"- **Baseline Accuracy:** {ecl['baseline_accuracy_pct']:.2f}%",
@@ -157,5 +243,5 @@ def cmd_ecl(from_results: pathlib.Path, out_dir: pathlib.Path, model_filter: Opt
     for b in ecl["buckets"]:
         md_lines.append(f"| `{b['label']}` | {b['n_tasks']} | {b['accuracy_pct']:.1f}% | {b['ttft_mean_s'] or '—'} | {b['vram_peak_gb'] or '—'} |")
     (out_dir / "ecl_report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    print(f"[ECL] {chosen['model']}: ECL@90={ecl['ecl_90_label']} | LITM dip={ecl['lost_in_the_middle_dip_pp']:+.2f}pp -> {out_dir}")
+    print(f"[ECL] {model_name}: ECL@90={ecl['ecl_90_label']} | LITM dip={ecl['lost_in_the_middle_dip_pp']:+.2f}pp -> {out_dir}")
     return 0

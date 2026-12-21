@@ -72,10 +72,47 @@ def compute_gmr(
     }
 
 
-def cmd_canary(canonical_path: pathlib.Path, mutated_path: pathlib.Path, out_path: Optional[pathlib.Path] = None) -> int:
+def cmd_canary(
+    canonical_path: Optional[pathlib.Path] = None,
+    mutated_path: Optional[pathlib.Path] = None,
+    out_path: Optional[pathlib.Path] = None,
+    *,
+    model: Optional[str] = None,
+    profile: str = "quick",
+    pillars: Optional[List[str]] = None,
+    base_url: Optional[str] = None,
+    seed_canonical: int = 42,
+    seed_mutated: int = 99,
+    work_dir: Optional[pathlib.Path] = None,
+) -> int:
     def _load(p: pathlib.Path) -> Dict[str, Any]:
         fp = p / "results.json" if p.is_dir() else p
         return (json.loads(fp.read_text(encoding="utf-8")).get("models") or [{}])[0]
+
+    if canonical_path is None or mutated_path is None:
+        if not model:
+            raise ValueError("Provide either --canonical & --mutated OR --model <model_id> for live canary check.")
+        from bench_tc import runner as w6
+        from bench_tc.core import engine as w1
+        wd = work_dir or (w1.ROOT_DIR / "runs" / "canary_live")
+        d_can = wd / f"seed_{seed_canonical}"
+        d_mut = wd / f"seed_{seed_mutated}"
+        eff_url = base_url or w1.DEFAULT_OMLX_BASE_URL
+        eff_pillars = list(pillars) if pillars else list(w6.ALL_16_PILLARS)
+        w6.run_master_suite(
+            models=[model], pillars=eff_pillars, profile=profile, samples=1,
+            seed=seed_canonical, temperature=0.0, base_url=eff_url, backend_name="omlx",
+            run_dir=d_can, desktop_report=None,
+        )
+        w6.run_master_suite(
+            models=[model], pillars=eff_pillars, profile=profile, samples=1,
+            seed=seed_mutated, temperature=0.0, base_url=eff_url, backend_name="omlx",
+            run_dir=d_mut, desktop_report=None,
+        )
+        canonical_path = d_can / "results.json"
+        mutated_path = d_mut / "results.json"
+        if out_path is None:
+            out_path = wd / "canary_report.md"
 
     mc = _load(canonical_path)
     mm = _load(mutated_path)

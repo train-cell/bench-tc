@@ -147,4 +147,83 @@ def build_multimodal_v2_tasks(seed: int = 42) -> List[TaskSpec]:
         ]},
         tags=["v5", "multimodal_v2", "vision_action"],
     ))
+
+    # 4. Multi-step Vision-Action GUI Workflow: click input -> type code -> click submit button
+    ix1, iy1, ix2, iy2 = rng.randint(60, 140), rng.randint(90, 140), 0, 0
+    ix2, iy2 = ix1 + 220, iy1 + 40
+    sx1, sy1 = ix1 + 40, iy2 + 45
+    sx2, sy2 = sx1 + 140, sy1 + 44
+    auth_code = f"TC-{rng.randint(1000, 9999)}"
+    im_seq = Image.new("RGB", (640, 400), (15, 23, 42))
+    ds = ImageDraw.Draw(im_seq)
+    ds.text((24, 24), f"Auth Portal — Enter code {auth_code} and submit", fill=(226, 232, 240))
+    ds.rectangle([ix1, iy1, ix2, iy2], fill=(30, 41, 59), outline=(148, 163, 184), width=2)
+    ds.text((ix1 + 10, iy1 + 14), "TOKEN_INPUT", fill=(148, 163, 184))
+    ds.rectangle([sx1, sy1, sx2, sy2], fill=(22, 163, 74), outline=(74, 222, 128), width=2)
+    ds.text((sx1 + 36, sy1 + 16), "SUBMIT", fill=(255, 255, 255))
+    uri_seq = _png_uri(im_seq)
+    icx, icy = (ix1 + ix2) // 2, (iy1 + iy2) // 2
+    scx, scy = (sx1 + sx2) // 2, (sy1 + sy2) // 2
+    tasks.append(TaskSpec(
+        id="p15_vision_action_seq_01", pillar="p15",
+        title="Multimodal v2: Multi-Step Vision-Action [click -> type -> click]",
+        difficulty="frontier", capabilities_required=["vision"], seed=seed,
+        system=(
+            "Plan the exact 3-step GUI interaction sequence on the 640x400 screenshot. "
+            'Return ONLY raw JSON: {"step1_click": {"action": "click", "x": int, "y": int}, '
+            '"step2_type": {"action": "type", "text": str}, '
+            '"step3_click": {"action": "click", "x": int, "y": int}}.'
+        ),
+        prompt=f"Click the TOKEN_INPUT box, type `{auth_code}`, and click the green SUBMIT button.",
+        grader={"type": "jsonschema", "params": {
+            "schema": {
+                "type": "object",
+                "required": ["step1_click", "step2_type", "step3_click"],
+                "additionalProperties": False,
+                "properties": {
+                    "step1_click": {
+                        "type": "object",
+                        "required": ["action", "x", "y"],
+                        "properties": {
+                            "action": {"const": "click"},
+                            "x": {"type": "integer", "minimum": ix1, "maximum": ix2},
+                            "y": {"type": "integer", "minimum": iy1, "maximum": iy2},
+                        },
+                    },
+                    "step2_type": {
+                        "type": "object",
+                        "required": ["action", "text"],
+                        "properties": {
+                            "action": {"const": "type"},
+                            "text": {"const": auth_code},
+                        },
+                    },
+                    "step3_click": {
+                        "type": "object",
+                        "required": ["action", "x", "y"],
+                        "properties": {
+                            "action": {"const": "click"},
+                            "x": {"type": "integer", "minimum": sx1, "maximum": sx2},
+                            "y": {"type": "integer", "minimum": sy1, "maximum": sy2},
+                        },
+                    },
+                },
+            }
+        }},
+        oracle={"content": json.dumps({
+            "step1_click": {"action": "click", "x": icx, "y": icy},
+            "step2_type": {"action": "type", "text": auth_code},
+            "step3_click": {"action": "click", "x": scx, "y": scy},
+        })},
+        negative_controls=[{"content": json.dumps({
+            "step1_click": {"action": "click", "x": 5, "y": 5},
+            "step2_type": {"action": "type", "text": "WRONG"},
+            "step3_click": {"action": "click", "x": 5, "y": 5},
+        })}],
+        budgets={"max_tokens": 2048, "max_turns": 1, "wall_s": 120, "content_parts": [
+            {"type": "text", "text": f"Return the 3-step GUI JSON plan to click TOKEN_INPUT, type {auth_code}, and click SUBMIT."},
+            {"type": "image_url", "image_url": {"url": uri_seq}},
+        ]},
+        tags=["v5", "multimodal_v2", "vision_action_seq"],
+    ))
     return tasks

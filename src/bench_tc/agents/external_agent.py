@@ -104,6 +104,7 @@ class LLMUserSimulator:
         self.model = model
         self.persona = persona
         self.goal = goal
+        self.asked_count: int = 0
         self.history: List[Dict[str, Any]] = [
             {
                 "role": "system",
@@ -116,6 +117,7 @@ class LLMUserSimulator:
         ]
 
     def respond(self, assistant_message: str) -> str:
+        self.asked_count += 1
         self.history.append({"role": "user", "content": assistant_message})
         resp, _ = self.client.chat(self.model, self.history, max_tokens=256, temperature=0.2, stream=False, sample_memory=False)
         reply = str(resp.get("content") or "Please proceed.").strip()

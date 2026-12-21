@@ -137,11 +137,16 @@ def _render_overview_radar(doc: Dict[str, Any], models: List[Dict[str, Any]], ou
     idx = (top.get("summary") or {}).get("indices") or {}
     tel = (top.get("summary") or {}).get("telemetry") or {}
     meta = top.get("metadata") or {}
-    sub = f"Top: {top['model']}  ·  {meta.get('engine', top.get('backend', ''))}  ·  {meta.get('quantization', '')}  ·  {len(models)} model(s)"
+    quant_str = str(meta.get("quantization") or "").strip()
+    sub_parts = [f"Top: {top['model']}", str(meta.get("engine") or top.get("backend") or "local")]
+    if quant_str and quant_str.lower() != "unknown":
+        sub_parts.append(quant_str)
+    sub_parts.append(f"{len(models)} model(s)")
+    sub = "  ·  ".join(sub_parts)
     _add_chrome(fig, "16-Pillar Frontier Evaluation & Executive Overview", sub, _footer_text(doc, models), th)
 
-    # Radar axis on left
-    ax_r = fig.add_axes([0.05, 0.12, 0.50, 0.72], polar=True, facecolor=th["panel"])
+    # Radar axis on left (clean breathing room below subtitle + 2-column horizontal legend)
+    ax_r = fig.add_axes([0.07, 0.11, 0.44, 0.60], polar=True, facecolor=th["panel"])
     angles = np.linspace(0, 2 * math.pi, len(PILLARS_16), endpoint=False).tolist()
     angles_closed = angles + [angles[0]]
     ax_r.set_theta_offset(math.pi / 2)
@@ -149,6 +154,7 @@ def _render_overview_radar(doc: Dict[str, Any], models: List[Dict[str, Any]], ou
     ax_r.set_ylim(0, 100)
     ax_r.set_xticks(angles)
     ax_r.set_xticklabels([PILLAR_SHORT[p] for p in PILLARS_16], color=th["muted"], fontsize=8.5)
+    ax_r.tick_params(axis="x", pad=11)
     ax_r.set_yticks([25, 50, 75, 100])
     ax_r.set_yticklabels(["25", "50", "75", "100"], color=th["muted"], fontsize=7.5)
     ax_r.grid(color=th["grid"], linewidth=0.8)
@@ -159,9 +165,9 @@ def _render_overview_radar(doc: Dict[str, Any], models: List[Dict[str, Any]], ou
         vals = [float(ps.get(p) or 0.0) for p in PILLARS_16]
         vals_closed = vals + [vals[0]]
         col = th["palette"][i % len(th["palette"])]
-        ax_r.plot(angles_closed, vals_closed, color=col, linewidth=2.4, label=_short_name(mr["model"], 24))
+        ax_r.plot(angles_closed, vals_closed, color=col, linewidth=2.4, label=_short_name(mr["model"], 22))
         ax_r.fill(angles_closed, vals_closed, color=col, alpha=0.14 if i == 0 else 0.07)
-    ax_r.legend(loc="upper left", bbox_to_anchor=(-0.12, 1.09), frameon=False, labelcolor=th["fg"], fontsize=9)
+    ax_r.legend(loc="upper center", bbox_to_anchor=(0.50, 1.24), ncol=2, frameon=False, labelcolor=th["fg"], fontsize=8.8, columnspacing=1.2)
 
     # Executive KPI panel on right
     ax_k = fig.add_axes([0.59, 0.12, 0.37, 0.72], facecolor=th["panel"])
@@ -260,9 +266,47 @@ def _render_pareto(doc: Dict[str, Any], models: List[Dict[str, Any]], out_base: 
         front = compute_pareto_frontier([(p["label"], p["x"], p["y"]) for p in pts], lower_x_better=lower_better)
         if len(front) >= 2:
             ax.plot([p[1] for p in front], [p[2] for p in front], color=th["accent"], linestyle="--", linewidth=1.8, alpha=0.85, label="Pareto Frontier")
-        for p in pts:
+
+        xs = [float(p["x"]) for p in pts] or [0.0]
+        x_lo, x_hi = min(xs), max(xs)
+        span = x_hi - x_lo
+        if span <= 1e-6:
+            ax.set_xlim(x_lo - 0.01, x_lo + 0.08)
+            x_left, x_right = x_lo - 0.01, x_lo + 0.08
+        else:
+            x_left, x_right = x_lo - 0.08 * span, x_hi + 0.34 * span
+            ax.set_xlim(x_left, x_right)
+        x_span = max(x_right - x_left, 1e-6)
+
+        # Deterministic label anti-collision layout (prevents overlapping text on tied points & right-edge clipping)
+        placed: List[Tuple[float, float]] = []
+        ordered = sorted(pts, key=lambda p: (-float(p["y"]), float(p["x"])))
+        for p in ordered:
             ax.scatter([p["x"]], [p["y"]], color=p["color"], s=130, zorder=5, edgecolors=th["fg"], linewidths=1.2)
-            ax.annotate(f"{p['label']} ({p['y']:.1f})", (p["x"], p["y"]), textcoords="offset points", xytext=(7, 6), color=th["fg"], fontsize=8.8, fontweight="bold")
+            px, py = float(p["x"]), float(p["y"])
+            near_right = (px - x_left) / x_span > 0.66
+            tx = px - 0.03 * x_span if near_right else px + 0.03 * x_span
+            ty = py
+            # Repel vertically if colliding with an already placed label in similar X neighborhood
+            for _ in range(12):
+                conflict = any(abs(tx - ox) / x_span < 0.34 and abs(ty - oy) < 5.8 for ox, oy in placed)
+                if not conflict:
+                    break
+                ty -= 6.0 if ty > 14.0 else -6.0
+            ty = max(4.0, min(104.0, ty))
+            placed.append((tx, ty))
+            shifted = abs(ty - py) > 1.5
+            ax.annotate(
+                f"{p['label']} ({py:.1f})",
+                xy=(px, py),
+                xytext=(tx, ty),
+                ha="right" if near_right else "left",
+                va="center",
+                color=th["fg"],
+                fontsize=8.5,
+                fontweight="bold",
+                arrowprops=({"arrowstyle": "-", "color": th["muted"], "lw": 0.8, "alpha": 0.75} if shifted else None),
+            )
 
     return _save_fig(fig, out_base, formats, dpi, th["bg"])
 

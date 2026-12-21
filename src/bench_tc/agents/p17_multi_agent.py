@@ -9,12 +9,13 @@ Evaluates multi-agent engineering capabilities:
 """
 from __future__ import annotations
 
+import json
 import pathlib
 import random
 import re
 import subprocess
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from bench_tc.agents.envs_p09_p11 import WorkspaceEnv
 from bench_tc.core.engine import (
@@ -204,3 +205,59 @@ def run_frontier_sandwich(
         "stdout": res.stdout[:400],
         "stderr": res.stderr[:400],
     }
+
+
+def cmd_sandwich(
+    planner_model: str,
+    worker_model: str,
+    *,
+    base_url: Optional[str] = None,
+    seed: int = 42,
+    out_dir: Optional[pathlib.Path] = None,
+) -> int:
+    """CLI entrypoint for `bench-tc sandwich --planner <m1> --worker <m2>` (ID-12)."""
+    from bench_tc.core import engine as w1
+
+    p_base, p_auth, _ = w1.resolve_model_endpoint(planner_model)
+    w_base, w_auth, _ = w1.resolve_model_endpoint(worker_model)
+    if base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"):
+        w_base = base_url
+        if ":8000" in w_base:
+            w_auth = w1.load_omlx_api_key()
+    p_client = OpenAICompatClient(p_base, p_auth, protocol=w1.resolve_model_protocol(planner_model))
+    w_client = OpenAICompatClient(w_base, w_auth, protocol=w1.resolve_model_protocol(worker_model))
+
+    rng = random.Random(seed + 1777)
+    lo_t = rng.randint(40, 120)
+    hi_t = lo_t + rng.randint(80, 160)
+    m_lo, m_mid, m_hi = rng.choice([2, 3]), rng.choice([5, 6]), rng.choice([9, 10])
+    prompt = (
+        f"Implement `tiered_price(units: int) -> int` in Python:\n"
+        f"- Raise ValueError if units < 0\n"
+        f"- If units < {lo_t}: return units * {m_lo}\n"
+        f"- If {lo_t} <= units < {hi_t}: return units * {m_mid}\n"
+        f"- If units >= {hi_t}: return units * {m_hi}"
+    )
+    test_code = (
+        "from solution import tiered_price\n"
+        f"assert tiered_price(0) == 0\n"
+        f"assert tiered_price({lo_t - 1}) == {(lo_t - 1) * m_lo}\n"
+        f"assert tiered_price({lo_t}) == {lo_t * m_mid}\n"
+        f"assert tiered_price({hi_t}) == {hi_t * m_hi}\n"
+        "try:\n    tiered_price(-1)\n    raise SystemExit(1)\nexcept ValueError:\n    pass\n"
+        "print('SANDWICH_OK')\n"
+    )
+    res = run_frontier_sandwich(
+        planner_client=p_client,
+        planner_model=planner_model,
+        worker_client=w_client,
+        worker_model=worker_model,
+        task_prompt=prompt,
+        test_code=test_code,
+    )
+    print(f"[SANDWICH] planner={planner_model} + worker={worker_model} -> passed={res['passed']} | total_cost=${res['total_cost_usd']:.6f}")
+    if out_dir:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "sandwich_report.json").write_text(json.dumps(res, indent=2), encoding="utf-8")
+        print(f"[SANDWICH] wrote {out_dir / 'sandwich_report.json'}")
+    return 0 if res["passed"] else 1

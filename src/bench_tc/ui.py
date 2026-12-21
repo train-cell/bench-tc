@@ -197,7 +197,7 @@ def _print_scoring(mr: Dict[str, Any], summ: Dict[str, Any]) -> None:
         "",
         f"  Composite   {_c('93', _fmt(idx.get('composite')))}   Intelligence  {_c('96', _fmt(idx.get('intelligence')))}",
         f"  Agentic     {_c('92', _fmt(idx.get('agentic')))}   Coding        {_c('94', _fmt(idx.get('coding')))}",
-        f"  Multimodal  {_c('95', _fmt(idx.get('multimodal')))}   pass^k        {_c('96', _fmt(idx.get('pass_pow_k')))}",
+        f"  Multimodal  {_c('95', _fmt(idx.get('multimodal')))}   pass@k / pass^k  {_c('96', _fmt(idx.get('pass_at_k')))} / {_c('96', _fmt(idx.get('pass_pow_k')))}",
         f"  scored {green(str(summ.get('scored_tasks')))} · skipped {dim(str(summ.get('skipped_tasks')))}",
     ], "93"))
     print(bold("\n  Per-pillar (95% CI):"))

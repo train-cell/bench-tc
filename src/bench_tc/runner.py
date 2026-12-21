@@ -727,13 +727,23 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "ttft_p50_s": ttft_b,
         })
 
-    # Paired deltas (Greek vs English control gap on P08; SkillsBench lift on P09)
+    # Paired deltas (Greek vs English control gap on P08; SkillsBench lift on P09; cross-pillar EL drift)
     el_gaps = [float(r["language_gap_el_minus_en"]) * 100.0 for r in scored_rows if r.get("language_gap_el_minus_en") is not None]
     skill_lifts = [float(r["skill_lift_delta"]) * 100.0 for r in scored_rows if r.get("skill_lift_delta") is not None]
-    paired_deltas = {
+    from bench_tc.analysis.diff_gate import analyze_overthinking
+    from bench_tc.analysis.micro_profiler import compute_micro_profile
+    from bench_tc.pillars.greek_v2 import compute_multilingual_drift
+    from bench_tc.pillars.safety_plus import score_safety_plus_results
+
+    ml_drift = compute_multilingual_drift(scored_rows)
+    paired_deltas: Dict[str, Any] = {
         "greek_minus_english_pct": round(sum(el_gaps) / len(el_gaps), 2) if el_gaps else None,
         "skillsbench_lift_pct": round(sum(skill_lifts) / len(skill_lifts), 2) if skill_lifts else None,
+        "multilingual_drift": ml_drift,
     }
+    overthinking_summary = analyze_overthinking(scored_rows)
+    micro_prof = compute_micro_profile(scored_rows)
+    safety_plus_summary = score_safety_plus_results(scored_rows)
 
     # Cost, token totals & partial-credit mean
     costs = [float(r["estimated_cost_usd"]) for r in scored_rows if r.get("estimated_cost_usd") is not None]
@@ -742,7 +752,7 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
     partials = [float(r.get("partial_score", r["pass_at_1"])) for r in scored_rows]
     mean_partial = round(100.0 * sum(partials) / len(partials), 2) if partials else None
 
-    return {
+    out_summary: Dict[str, Any] = {
         "indices": {
             "composite": composite,
             "intelligence": intel_idx,
@@ -759,6 +769,7 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
         "scored_tasks": scored_n,
         "skipped_tasks": len(task_rows) - scored_n,
         "paired_deltas": paired_deltas,
+        "overthinking": overthinking_summary,
         "long_context_curve": long_context_curve,
         "per_pillar_telemetry": per_pillar_tel,
         "telemetry": {
@@ -780,8 +791,12 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "total_prompt_tokens": ptok_tot,
             "total_completion_tokens": ctok_tot,
             "total_cost_usd": round(sum(costs), 4),
+            "micro_profile": micro_prof,
         },
     }
+    if any(v is not None for v in safety_plus_summary.values()):
+        out_summary["safety_plus"] = safety_plus_summary
+    return out_summary
 
 
 def _svg_radar_chart(title: str, pillar_scores: Dict[str, Optional[float]]) -> str:
@@ -827,8 +842,8 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         "",
         "## 1. Composite & Domain Indices (0–100)",
         "",
-        "| Rank | Model | Backend | Composite | Intel | Agentic | Coding | Multimodal | pass^k | TTFT p50/p90 | Decode p50 | Prefill p50 | Peak VRAM | Est. Cost | Trunc% | Scored/Skip |",
-        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| Rank | Model | Backend | Composite | Intel | Agentic | Coding | Multimodal | pass@k | pass^k | TTFT p50/p90 | Decode p50 | Prefill p50 | Peak VRAM | Est. Cost | Trunc% | Scored/Skip |",
+        "| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     def fmt(v: Optional[float]) -> str:
         return f"{v:.1f}" if v is not None else "N/A"
@@ -840,7 +855,7 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         cost_str = f"${cost_usd:.3f}" if cost_usd > 0 else "$0 (local)"
         md.append(
             f"| {idx} | `{mr['model']}` | {mr['backend']} | **{fmt(ind['composite'])}** | {fmt(ind['intelligence'])} | "
-            f"{fmt(ind['agentic'])} | {fmt(ind['coding'])} | {fmt(ind['multimodal'])} | {fmt(ind.get('pass_pow_k'))} | "
+            f"{fmt(ind['agentic'])} | {fmt(ind['coding'])} | {fmt(ind['multimodal'])} | {fmt(ind.get('pass_at_k'))} | {fmt(ind.get('pass_pow_k'))} | "
             f"{ttft_str} | {fmt(tel.get('decode_tps_p50'))} | {fmt(tel.get('prefill_tps_p50'))} | "
             f"{tel['peak_vram_gb']:.1f}G | {cost_str} | {tel['thinking_truncation_rate']:.1f}% | {mr['summary']['scored_tasks']}/{mr['summary']['skipped_tasks']} |"
         )
@@ -894,7 +909,7 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
         rows_html.append(
             f"<tr><td>{idx}</td><td><code>{html_lib.escape(mr['model'])}</code></td><td>{html_lib.escape(mr['backend'])}</td>"
             f"<td><b>{fmt(ind['composite'])}</b></td><td>{fmt(ind['intelligence'])}</td><td>{fmt(ind['agentic'])}</td>"
-            f"<td>{fmt(ind['coding'])}</td><td>{fmt(ind['multimodal'])}</td><td>{fmt(ind.get('pass_pow_k'))}</td>"
+            f"<td>{fmt(ind['coding'])}</td><td>{fmt(ind['multimodal'])}</td><td>{fmt(ind.get('pass_at_k'))}</td><td>{fmt(ind.get('pass_pow_k'))}</td>"
             f"<td>{fmt(tel.get('ttft_p50_s'))}s / {fmt(tel.get('ttft_p99_s'))}s</td>"
             f"<td>{fmt(tel.get('decode_tps_p50'))}</td><td>{fmt(tel.get('prefill_tps_p50'))}</td>"
             f"<td>{tel['peak_vram_gb']:.1f} GB</td><td>{cost_str}</td><td>{tel['thinking_truncation_rate']:.1f}%</td></tr>"
@@ -923,7 +938,7 @@ th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap
 <h1>bench-tc v{html_lib.escape(AFMBS_VERSION)} — Frontier LLM Benchmark Leaderboard</h1>
 <p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 267 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, {html_lib.escape(str(hw.get('macos_version')))})</p>
 <h2>Overall &amp; Domain Indices</h2>
-<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Est. Cost</th><th>Trunc%</th></tr></thead>
+<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass@k</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Est. Cost</th><th>Trunc%</th></tr></thead>
 <tbody>{"".join(rows_html)}</tbody></table>
 {pareto_html}
 {sig_html}
@@ -1103,8 +1118,9 @@ def _eval_agentic_task(
     temperature: float,
     max_tokens_override: Optional[int] = None,
     chaos_profile: Optional[str] = None,
+    agent_cmd: Optional[str] = None,
 ) -> Dict[str, Any]:
-    if not cap.tools:
+    if not agent_cmd and not cap.tools:
         return {"task_id": sp["id"], "pillar": sp["pillar"], "status": "skipped_no_tools", "pass_at_1": None}
     for req in sp["caps"]:
         if req in cap.host_tools and not cap.host_tools[req]:
@@ -1117,16 +1133,27 @@ def _eval_agentic_task(
 
     trials: List[EpisodeResult] = []
     for k in range(samples):
-        ep = harness.run_episode(
-            sp["env_factory"](),
-            task_id=sp["id"],
-            pillar=sp["pillar"],
-            seed=seed + k,
-            max_turns=max_turns,
-            max_tokens_per_turn=turn_max_tok,
-            temperature=0.0 if samples == 1 else temperature,
-            chaos_profile=chaos_profile,
-        )
+        env_inst = sp["env_factory"]()
+        if agent_cmd and hasattr(env_inst, "root"):
+            from bench_tc.agents.external_agent import run_external_agent_episode
+            ep = run_external_agent_episode(
+                env_inst,
+                agent_cmd,
+                task_id=sp["id"],
+                pillar=sp["pillar"],
+                seed=seed + k,
+            )
+        else:
+            ep = harness.run_episode(
+                env_inst,
+                task_id=sp["id"],
+                pillar=sp["pillar"],
+                seed=seed + k,
+                max_turns=max_turns,
+                max_tokens_per_turn=turn_max_tok,
+                temperature=0.0 if samples == 1 else temperature,
+                chaos_profile=chaos_profile,
+            )
         trials.append(ep)
     from bench_tc.core.stats import estimate_pass_at_k
     n_pass = sum(1 for t in trials if t.passed)
@@ -1157,6 +1184,10 @@ def _eval_agentic_task(
         "avg_turns": round(sum(t.turns for t in trials) / len(trials), 2),
         "truncated_thinking_turns": e0.truncated_thinking_turns,
         "context_tokens_per_turn": e0.context_tokens_per_turn,
+        "chaos_profile": e0.chaos_profile,
+        "chaos_faults_injected": e0.chaos_faults_injected,
+        "transient_error_injected": e0.transient_error_injected,
+        "recovered_from_transient_error": e0.recovered_from_transient_error,
         "trials": [dataclasses.asdict(t) for t in trials],
     }
 
@@ -1286,6 +1317,7 @@ def run_master_suite(
     max_usd: Optional[float] = None,
     adaptive: bool = False,
     agent_cmd: Optional[str] = None,
+    with_v5_extensions: bool = False,
 ) -> int:
     seeds_to_run = [seed, seed + 100, seed + 200] if profile == "full" else [seed]
     filter_set = set(task_filter) if task_filter else None
@@ -1332,6 +1364,27 @@ def run_master_suite(
                     t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
                 worklist.append(("single", t))
             for sp in p_agent:
+                if filter_set and sp["id"] not in filter_set:
+                    continue
+                sp_copy = dict(sp)
+                sp_copy["seed"] = s_cur
+                if len(seeds_to_run) > 1:
+                    sp_copy["id"] = f"{sp['id']}_s{s_cur}"
+                worklist.append(("agentic", sp_copy))
+        if with_v5_extensions and not pack_only:
+            from bench_tc.agents.p17_multi_agent import build_p17_tasks
+            from bench_tc.pillars.greek_v2 import build_greek_v2_tasks
+            from bench_tc.pillars.multimodal_v2 import build_multimodal_v2_tasks
+            from bench_tc.pillars.safety_plus import build_safety_plus_tasks
+
+            ext_single = build_safety_plus_tasks(s_cur) + build_greek_v2_tasks(s_cur) + build_multimodal_v2_tasks(s_cur)
+            for t in ext_single:
+                if filter_set and t.id not in filter_set:
+                    continue
+                if len(seeds_to_run) > 1:
+                    t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
+                worklist.append(("single", t))
+            for sp in build_p17_tasks(s_cur):
                 if filter_set and sp["id"] not in filter_set:
                     continue
                 sp_copy = dict(sp)
@@ -1388,7 +1441,8 @@ def run_master_suite(
             if missing_env:
                 print(f"\n  [SKIP] {model} ({eff_backend}): required env var `{missing_env}` is unset (set it to run this frontier model).", flush=True)
                 continue
-        client = OpenAICompatClient(m_base, m_auth, protocol=eff_proto, tool_mode=tool_mode)
+        init_tool_mode = "native" if tool_mode == "auto" else tool_mode
+        client = OpenAICompatClient(m_base, m_auth, protocol=eff_proto, tool_mode=init_tool_mode)
         if not explicit_override and eff_backend not in ("omlx",) and eff_proto == "openai":
             st_chk, _ = client.list_models()
             if st_chk != 200:
@@ -1417,11 +1471,19 @@ def run_master_suite(
             pre = vram.offload_all() if vram else {"clean": True, "footprint_gb": 0.0}
             print(f"  [PRE-UNLOAD] clean={pre['clean']} footprint={pre['footprint_gb']} GB", flush=True)
             cap = probe_model_capabilities(client, model, backend_name=eff_backend)
+            if tool_mode == "auto" and not cap.tools:
+                print("  [PROBE-AUTO] native tools unsupported -> falling back to prompted tool mode", flush=True)
+                client.tool_mode = "prompted"
+                cap = probe_model_capabilities(client, model, backend_name=eff_backend)
             print(f"  [PROBE] ctx={cap.max_context} tools={cap.tools}({cap.tool_mode}) vision={cap.vision} multi_img={cap.multi_image} audio={cap.audio}", flush=True)
             if cap.diagnostics:
                 print(f"  [PROBE-DIAG] {cap.diagnostics}", flush=True)
 
             prog = ProgressTracker(total=len(pending), model=model, enabled=False)
+            adapt_eval = None
+            if adaptive:
+                from bench_tc.core.planner import AdaptiveEvaluator
+                adapt_eval = AdaptiveEvaluator()
             t_budget_start = time.perf_counter()
             running_cost = 0.0
 
@@ -1430,7 +1492,7 @@ def run_master_suite(
                 assert cap is not None
                 if kind == "single":
                     return _eval_single_turn_task(client, model, obj, cap, samples, temperature, max_tokens_override=max_tokens_override)
-                return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override, chaos_profile=chaos_profile)
+                return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override, chaos_profile=chaos_profile, agent_cmd=agent_cmd)
 
             def _record_row(idx: int, row: Dict[str, Any]) -> None:
                 nonlocal running_cost
@@ -1443,6 +1505,9 @@ def run_master_suite(
                 c_usd = float(row.get("estimated_cost_usd") or 0.0)
                 running_cost += c_usd
                 passed_flag = (float(row["pass_at_1"]) >= 1.0) if row.get("pass_at_1") is not None else None
+                if adapt_eval is not None and passed_flag is not None:
+                    base_tid = re.sub(r"_s\d+$", "", str(row["task_id"]))
+                    adapt_eval.observe(diff_by_id.get(base_tid, "frontier"), passed_flag)
                 pline = prog.record(passed=passed_flag, pillar=str(row.get("pillar", "?")), decode_tps=row.get("decode_tps"), cost_usd=c_usd)
                 st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
                 print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:55]}", flush=True)
@@ -1461,7 +1526,19 @@ def run_master_suite(
                     if max_usd and running_cost >= max_usd:
                         print(f"  [BUDGET] reached cost cap (${max_usd:.2f}; spent ${running_cost:.4f}) after {idx-1} tasks; finalizing partial report.", flush=True)
                         break
-                    row = _run_one(item)
+                    try:
+                        row = _run_one(item)
+                    except Exception as e:  # isolate per-task crashes (harness bugs, OOM, ...)
+                        kind, obj = item
+                        tid = obj.id if kind == "single" else obj["id"]
+                        row = {
+                            "task_id": tid,
+                            "pillar": obj.pillar if kind == "single" else obj["pillar"],
+                            "pass_at_1": 0.0,
+                            "status": "harness_error",
+                            "details": f"{type(e).__name__}: {e}"[:200],
+                            "estimated_cost_usd": 0.0,
+                        }
                     _record_row(idx, row)
 
             post = vram.offload_all(specific_model=model) if vram else {"clean": True, "footprint_gb": 0.0}
@@ -1469,6 +1546,15 @@ def run_master_suite(
 
         ordered_rows = [done_map[obj.id if kind == "single" else obj["id"]] for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) in done_map]
         summary = compute_all_indices(ordered_rows, seed=seed)
+        if adaptive:
+            from bench_tc.core.planner import AdaptiveEvaluator
+            ae_final = AdaptiveEvaluator()
+            for r in ordered_rows:
+                if r.get("pass_at_1") is not None:
+                    base_tid = re.sub(r"_s\d+$", "", str(r["task_id"]))
+                    ae_final.observe(diff_by_id.get(base_tid, "frontier"), float(r["pass_at_1"]) >= 1.0)
+            summary["indices"]["adaptive_estimated_composite"] = ae_final.estimated_score()
+            summary["indices"]["adaptive_recommended_difficulty"] = ae_final.recommended_difficulty()
         fp_meta = w1.fingerprint_model_metadata(model, backend=eff_backend, base_url=m_base, hw=hw, max_context=cap.max_context if cap else 0)
         mr: Dict[str, Any] = {
             "model": model,
@@ -1534,7 +1620,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra.add_argument("--temperature", type=float, default=0.2)
     ra.add_argument("--max-tokens", type=int, default=None)
     ra.add_argument("--concurrency", type=int, default=0)
-    ra.add_argument("--tool-mode", choices=["native", "prompted"], default="native")
+    ra.add_argument("--tool-mode", choices=["native", "prompted", "auto"], default="native")
+    ra.add_argument("--agent-cmd", default=None, help="External CLI coding agent command template")
+    ra.add_argument("--with-v5-extensions", action="store_true", help="Include v5 extensions (Safety+, P17, Greek v2, Multimodal v2)")
     ra.add_argument("--pack", type=pathlib.Path, default=None)
     ra.add_argument("--pack-only", action="store_true")
     ra.add_argument("--dry-run", action="store_true")
@@ -1581,7 +1669,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         dry_run=args.dry_run, enable_powermetrics=args.powermetrics,
         tool_mode=args.tool_mode, pack_path=args.pack, pack_only=args.pack_only,
         seed_label=seed_lbl, chaos_profile=args.chaos, budget_seconds=budget_s,
-        max_usd=args.max_usd, adaptive=args.adaptive,
+        max_usd=args.max_usd, adaptive=args.adaptive, agent_cmd=args.agent_cmd,
+        with_v5_extensions=args.with_v5_extensions,
     )
 
 

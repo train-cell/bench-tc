@@ -157,7 +157,7 @@ def test_id16_multimodal_v2_noisy_table_diagram_code_and_vision_action() -> None
 
     m42 = build_multimodal_v2_tasks(42)
     m99 = build_multimodal_v2_tasks(99)
-    assert len(m42) == 3
+    assert len(m42) == 4
     assert [t.task_hash() for t in m42] != [t.task_hash() for t in m99]
     for t in m42:
         assert w1.GraderRegistry.grade(t.oracle, t.grader).passed, f"Oracle failed: {t.id}"

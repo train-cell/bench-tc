@@ -99,6 +99,8 @@ class EpisodeResult:
     truncated_thinking_turns: int = 0
     transient_error_injected: bool = False
     recovered_from_transient_error: bool = False
+    chaos_profile: Optional[str] = None
+    chaos_faults_injected: int = 0
 
 
 class StatefulAgentEnv(BaseAgentEnv):
@@ -146,8 +148,11 @@ class AgentHarness:
         temperature: float = 0.0,
         transient_error_prob: float = 0.0,
         chaos_profile: Optional[str] = None,
+        user_simulator: Optional[Any] = None,
     ) -> EpisodeResult:
         obs = env.reset(seed)
+        if user_simulator is not None and getattr(env, "_user_sim", None) is not None:
+            setattr(env, "_user_sim", user_simulator)
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": env.system_prompt()},
             {"role": "user", "content": obs["prompt"]},
@@ -183,6 +188,7 @@ class AgentHarness:
             chaos_inj = ChaosInjector(profile=chaos_profile, seed=seed)
         seen_tool_calls = 0
         transient_error_injected = False
+        chaos_faults_injected = 0
         injected_tool_name: Optional[str] = None
         retried_injected_tool = False
 
@@ -239,6 +245,7 @@ class AgentHarness:
                     chaos_hit = chaos_inj.maybe_inject(tname, turn) if chaos_inj is not None else None
                     if chaos_hit is not None:
                         transient_error_injected = True
+                        chaos_faults_injected += 1
                         injected_tool_name = tname
                         injected_here = True
                         result = {"chaos_fault": chaos_hit["fault_type"], "raw": chaos_hit["observation"]}
@@ -277,7 +284,7 @@ class AgentHarness:
                     if injected_here:
                         tr_row["transient_error_injected"] = True
                     trace.append(tr_row)
-                    messages.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(result, ensure_ascii=False)})
+                    messages.append({"role": "tool", "tool_call_id": tc_id, "content": json.dumps(result, ensure_ascii=False, default=str)})
             else:
                 budget_hit = True
 
@@ -326,6 +333,8 @@ class AgentHarness:
             truncated_thinking_turns=trunc_turns,
             transient_error_injected=transient_error_injected,
             recovered_from_transient_error=recovered,
+            chaos_profile=chaos_profile,
+            chaos_faults_injected=chaos_faults_injected,
         )
 
 

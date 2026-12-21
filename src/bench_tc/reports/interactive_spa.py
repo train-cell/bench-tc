@@ -27,6 +27,8 @@ def render_interactive_spa_section(model_reports: List[Dict[str, Any]]) -> str:
                 "details": str(t.get("details") or "")[:240],
                 "thinking": str(t.get("thinking") or "")[:600],
                 "content": str(t.get("content") or "")[:800],
+                "tools": json.dumps(t.get("tool_calls") or [], ensure_ascii=False)[:400] if t.get("tool_calls") else "",
+                "diff": str(t.get("difficulty") or "frontier"),
                 "tps": t.get("decode_tps"),
                 "cost": float(t.get("estimated_cost_usd") or 0.0),
             })
@@ -40,6 +42,7 @@ def render_interactive_spa_section(model_reports: List[Dict[str, Any]]) -> str:
     <select id="spaModelA" style="background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:6px 10px;border-radius:6px"></select>
     <select id="spaModelB" style="background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:6px 10px;border-radius:6px"></select>
     <select id="spaPillar" style="background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:6px 10px;border-radius:6px"><option value="">All Pillars</option></select>
+    <select id="spaDiff" style="background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:6px 10px;border-radius:6px"><option value="">All Difficulty</option><option value="sanity">sanity</option><option value="hard">hard</option><option value="frontier">frontier</option><option value="ceiling">ceiling</option></select>
     <select id="spaStatus" style="background:#0f172a;color:#e2e8f0;border:1px solid #475569;padding:6px 10px;border-radius:6px">
       <option value="">All Status</option><option value="FAIL">FAIL only</option><option value="PASS">PASS only</option><option value="DIFF">Disagreements (A != B)</option>
     </select>
@@ -65,6 +68,7 @@ const BENCH_TC_SPA_DATA = {payload_json};
   const selA = document.getElementById("spaModelA");
   const selB = document.getElementById("spaModelB");
   const selP = document.getElementById("spaPillar");
+  const selD = document.getElementById("spaDiff");
   const selS = document.getElementById("spaStatus");
   const qIn  = document.getElementById("spaQuery");
   if (!selA || !BENCH_TC_SPA_DATA.length) return;
@@ -89,21 +93,24 @@ const BENCH_TC_SPA_DATA = {payload_json};
           <div style="color:#94a3b8;font-size:12px;margin:4px 0">Grader: ${{esc(tA.details)}}</div>
           <pre style="white-space:pre-wrap;font-size:11px;color:#cbd5e1;max-height:140px;overflow:auto">Thinking: ${{esc(tA.thinking)}}</pre>
           <pre style="white-space:pre-wrap;font-size:11px;color:#a5f3fc;max-height:160px;overflow:auto">Response: ${{esc(tA.content)}}</pre>
+          ${{tA.tools ? `<pre style="white-space:pre-wrap;font-size:11px;color:#86efac;max-height:100px;overflow:auto">Tools: ${{esc(tA.tools)}}</pre>` : ""}}
         </div>
         <div style="background:#111a2e;padding:10px;border-radius:8px;border:1px solid #334155">
           <div style="font-weight:700;color:#e2e8f0">${{esc(mB.model)}} — pass=${{tB.pass}} (${{esc(tB.reason)}})</div>
           <div style="color:#94a3b8;font-size:12px;margin:4px 0">Grader: ${{esc(tB.details)}}</div>
           <pre style="white-space:pre-wrap;font-size:11px;color:#cbd5e1;max-height:140px;overflow:auto">Thinking: ${{esc(tB.thinking)}}</pre>
           <pre style="white-space:pre-wrap;font-size:11px;color:#a5f3fc;max-height:160px;overflow:auto">Response: ${{esc(tB.content)}}</pre>
+          ${{tB.tools ? `<pre style="white-space:pre-wrap;font-size:11px;color:#86efac;max-height:100px;overflow:auto">Tools: ${{esc(tB.tools)}}</pre>` : ""}}
         </div>
       </div>`;
   }};
   function getFiltered() {{
     const mA = BENCH_TC_SPA_DATA[+selA.value], mB = BENCH_TC_SPA_DATA[+selB.value];
     const mapB = Object.fromEntries((mB.tasks || []).map(t => [t.id, t]));
-    const pF = selP.value, sF = selS.value, q = (qIn.value || "").toLowerCase();
+    const pF = selP.value, dF = selD ? selD.value : "", sF = selS.value, q = (qIn.value || "").toLowerCase();
     return (mA.tasks || []).map(tA => ({{ tA, tB: mapB[tA.id] || {{}} }})).filter(({{tA, tB}}) => {{
       if (pF && tA.p !== pF) return false;
+      if (dF && tA.diff !== dF) return false;
       const stA = tA.pass === null ? "SKIP" : (tA.pass >= 1 ? "PASS" : "FAIL");
       const stB = tB.pass === null || tB.pass === undefined ? "SKIP" : (tB.pass >= 1 ? "PASS" : "FAIL");
       if (sF === "FAIL" && stA !== "FAIL") return false;
@@ -145,7 +152,7 @@ const BENCH_TC_SPA_DATA = {payload_json};
     const blob = new Blob([lines.join("\\n")], {{type:"text/markdown"}});
     const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = "bench_tc_tasks.md"; a.click();
   }};
-  [selA, selB, selP, selS].forEach(el => el.addEventListener("change", renderRows));
+  [selA, selB, selP, selD, selS].filter(Boolean).forEach(el => el.addEventListener("change", renderRows));
   qIn.addEventListener("input", renderRows);
   renderRows();
 }})();

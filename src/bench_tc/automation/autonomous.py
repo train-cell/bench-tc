@@ -109,6 +109,7 @@ def cmd_auto(
         run_dir=run_dir,
         desktop_report=None,
         dry_run=dry_run,
+        tool_mode="auto",
         seed_label=plan["seed_label"],
         budget_seconds=plan["budget_seconds"],
     )

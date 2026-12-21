@@ -99,18 +99,60 @@ def run_versus(
             wtag = mb["model"]
         p_rows.append(f"| `{pid.upper()}` | {va:.2f} | {vb:.2f} | {va - vb:+.2f} | `{wtag}` |")
 
+    tel_a = (ma.get("summary") or {}).get("telemetry") or {}
+    tel_b = (mb.get("summary") or {}).get("telemetry") or {}
+    tps_a = float(tel_a.get("decode_tps_p50") or 0.0)
+    tps_b = float(tel_b.get("decode_tps_p50") or 0.0)
+    cost_a = float(tel_a.get("total_cost_usd") or tel_a.get("estimated_cost_usd") or 0.0)
+    cost_b = float(tel_b.get("total_cost_usd") or tel_b.get("estimated_cost_usd") or 0.0)
+    vram_a = float(tel_a.get("peak_vram_gb") or 0.0)
+    vram_b = float(tel_b.get("peak_vram_gb") or 0.0)
+    spd_mult = f"{tps_a / tps_b:.2f}x" if (tps_a > 0 and tps_b > 0) else "N/A"
+    cost_mult = f"{cost_a / cost_b:.2f}x" if (cost_a > 0 and cost_b > 0) else ("Local $0" if (cost_a == 0 and cost_b == 0) else "N/A")
+
+    # Top Disagreement Tasks (A passed / B failed vs B passed / A failed)
+    map_a = {t["task_id"]: t for t in (ma.get("tasks") or []) if t.get("pass_at_1") is not None}
+    map_b = {t["task_id"]: t for t in (mb.get("tasks") or []) if t.get("pass_at_1") is not None}
+    a_only: List[Dict[str, Any]] = []
+    b_only: List[Dict[str, Any]] = []
+    for tid in sorted(set(map_a) & set(map_b)):
+        pa = float(map_a[tid]["pass_at_1"]) >= 1.0
+        pb = float(map_b[tid]["pass_at_1"]) >= 1.0
+        if pa and not pb:
+            a_only.append({"task_id": tid, "pillar": map_a[tid].get("pillar", "?"), "fail_reason": map_b[tid].get("failure_reason", "wrong_answer")})
+        elif pb and not pa:
+            b_only.append({"task_id": tid, "pillar": map_b[tid].get("pillar", "?"), "fail_reason": map_a[tid].get("failure_reason", "wrong_answer")})
+
     md_lines = [
         f"# bench-tc Head-to-Head: `{ma['model']}` vs `{mb['model']}`",
         "",
         f"- **Winner:** **`{winner}`** (`{max(sa, sb):.2f}` vs `{min(sa, sb):.2f}`, delta `{abs(sa - sb):.2f}` pts)",
         f"- **Statistical Significance:** Exact McNemar `p={cmp['mcnemar_p']}` (**{'SIGNIFICANT (p < 0.05)' if cmp['significant_05'] else 'NOT SIGNIFICANT'}**) · 95% CI `{cmp['ci_95_pp']}`",
         f"- **Pillar Record:** `{ma['model']}` **{wins_a}W** · **{ties}T** · `{mb['model']}` **{wins_b}W**",
+        f"- **Speed & Cost Multipliers (A / B):** Decode `{tps_a:.1f}` vs `{tps_b:.1f}` tok/s (`{spd_mult}`) · Cost `${cost_a:.4f}` vs `${cost_b:.4f}` (`{cost_mult}`) · Peak VRAM `{vram_a:.1f}G` vs `{vram_b:.1f}G`",
         f"- **Seed:** `{doc.get('seed_label') or seed_lbl}` · Generated `{datetime.datetime.now().isoformat(timespec='seconds')}`",
         "",
         "| Pillar | Model A | Model B | A − B | Winner |",
         "| --- | ---: | ---: | ---: | --- |",
         *p_rows,
     ]
+    if a_only or b_only:
+        md_lines += ["", "## Top Disagreement Tasks"]
+        if a_only:
+            md_lines += [
+                f"### `{ma['model']}` PASSED / `{mb['model']}` FAILED ({len(a_only)} tasks)",
+                "| Task | Pillar | Model B Failure Reason |",
+                "| --- | --- | --- |",
+                *[f"| `{r['task_id']}` | `{str(r['pillar']).upper()}` | `{r['fail_reason']}` |" for r in a_only[:15]],
+                "",
+            ]
+        if b_only:
+            md_lines += [
+                f"### `{mb['model']}` PASSED / `{ma['model']}` FAILED ({len(b_only)} tasks)",
+                "| Task | Pillar | Model A Failure Reason |",
+                "| --- | --- | --- |",
+                *[f"| `{r['task_id']}` | `{str(r['pillar']).upper()}` | `{r['fail_reason']}` |" for r in b_only[:15]],
+            ]
     (out_dir / "versus.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
     cards = render_versus_battle_card(doc, ma, mb, out_dir / "battle_card", theme=theme, aspect="16x9", formats=("png", "svg"))
     print(f"[VERSUS] Winner: {winner} ({sa:.2f} vs {sb:.2f} | McNemar p={cmp['mcnemar_p']})")

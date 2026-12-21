@@ -68,6 +68,13 @@ def build_pages_site(baselines_dir: pathlib.Path, out_dir: pathlib.Path) -> Dict
 
     svg_cost = svg_pareto_chart(cost_pts, title="Pareto Frontier: Quality vs Estimated Run Cost", x_label="Cost ($ USD, lower better)", lower_x_better=True)
     svg_spd = svg_pareto_chart(spd_pts, title="Pareto Frontier: Quality vs Decode Speed", x_label="Decode tok/s (higher better)", lower_x_better=False)
+    # 16-Pillar Radar Overlay SVG for top models
+    radar_svgs = []
+    for mr in all_models[:3]:
+        ps = (mr.get("summary") or {}).get("pillar_scores") or {}
+        if ps:
+            radar_svgs.append(w6._svg_radar_chart(mr["model"][:28], ps))
+    radars_block = f'<h2 style="margin-top:26px;color:#93c5fd">Top Models — 16-Pillar Radar Profiles</h2><div class="charts">{"".join(radar_svgs)}</div>' if radar_svgs else ""
     sig_html = render_significance_html(pairwise_significance_matrix(all_models[:6])) if len(all_models) >= 2 else ""
 
     page = f"""<!doctype html>
@@ -95,6 +102,7 @@ th{{background:#0f172a;color:#93c5fd}}
   <th>#</th><th>Model</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>tok/s</th><th>Cost</th><th>Seed</th>
 </tr></thead><tbody>{''.join(table_rows)}</tbody></table>
 <div class="charts"><div class="card">{svg_cost}</div><div class="card">{svg_spd}</div></div>
+{radars_block}
 {sig_html}
 <script>
 function filterKind(k, btn){{

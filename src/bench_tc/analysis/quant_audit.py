@@ -10,11 +10,19 @@ quantized candidates (Q6_K, MLX-6bit, MLX-4bit, Q4_K_M, FP8, KV-4bit) and report
 """
 from __future__ import annotations
 
+import html as html_lib
 import json
 import pathlib
 from typing import Any, Dict, List, Optional, Sequence
 
 from bench_tc import runner as w6
+
+WORKLOAD_PILLARS: Dict[str, List[str]] = {
+    "general": [f"p{i:02d}" for i in range(1, 17)],
+    "coding": ["p01", "p09", "p13"],
+    "agentic": ["p09", "p10", "p11", "p12", "p13", "p14", "p16"],
+    "greek": ["p08"],
+}
 
 
 def _load_first_model(path: pathlib.Path) -> Dict[str, Any]:
@@ -87,6 +95,23 @@ def analyze_quant_retention(
     else:
         rec_name = ref["model"]
 
+    per_workload_recs: Dict[str, Dict[str, Any]] = {}
+    for w_name, w_pids in WORKLOAD_PILLARS.items():
+        w_safe: List[tuple[float, float, str]] = []
+        for c in candidates_out:
+            rets = [c["pillar_retention_pct"][p] for p in w_pids if p in c["pillar_retention_pct"]]
+            if not rets:
+                continue
+            avg_ret = round(sum(rets) / len(rets), 2)
+            if avg_ret >= safe_retention_pct:
+                vram_key = c["peak_vram_gb"] if c["peak_vram_gb"] > 0 else 1e9
+                w_safe.append((vram_key, -avg_ret, c["model"]))
+        if w_safe:
+            w_safe.sort()
+            per_workload_recs[w_name] = {"recommended_model": w_safe[0][2], "avg_retention_pct": round(-w_safe[0][1], 2)}
+        else:
+            per_workload_recs[w_name] = {"recommended_model": ref["model"], "avg_retention_pct": 100.0}
+
     return {
         "reference": {
             "model": ref["model"],
@@ -96,8 +121,55 @@ def analyze_quant_retention(
         },
         "candidates": candidates_out,
         "recommended_safe_quant": rec_name,
+        "per_workload_recommendations": per_workload_recs,
         "safe_threshold_pct": safe_retention_pct,
     }
+
+
+def _ret_color(val: Optional[float]) -> str:
+    if val is None:
+        return "#1e293b"
+    if val >= 98.0:
+        return "#16a34a"
+    if val >= 95.0:
+        return "#65a30d"
+    if val >= 90.0:
+        return "#d97706"
+    return "#dc2626"
+
+
+def render_quant_heatmap_svg(rep: Dict[str, Any]) -> str:
+    """Render a standalone SVG Pillar x Candidate Quantization Retention Heatmap (ID-07)."""
+    cands = rep.get("candidates") or []
+    pillars = sorted({p for c in cands for p in (c.get("pillar_retention_pct") or {}).keys()}) or ["p01"]
+    cell_w, cell_h = 56, 38
+    pad_l, pad_t, pad_r, pad_b = 210, 74, 24, 34
+    w = pad_l + len(pillars) * cell_w + pad_r
+    h = pad_t + max(1, len(cands)) * cell_h + pad_b
+
+    parts = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
+        f'<rect width="{w}" height="{h}" rx="12" fill="#0b1220"/>',
+        f'<text x="20" y="30" fill="#f1f5f9" font-family="ui-sans-serif,sans-serif" font-size="15" font-weight="700">Quantization Retention Heatmap (Ref: {html_lib.escape(str(rep["reference"]["model"]))})</text>',
+        f'<text x="20" y="50" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="11">Recommended Safe Quant: {html_lib.escape(str(rep["recommended_safe_quant"]))} (threshold &gt;= {rep["safe_threshold_pct"]:.0f}%)</text>',
+    ]
+    for ci, pid in enumerate(pillars):
+        x = pad_l + ci * cell_w + cell_w / 2.0
+        parts.append(f'<text x="{x:.1f}" y="{pad_t - 10}" fill="#cbd5e1" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" font-weight="700">{pid.upper()}</text>')
+    for ri, c in enumerate(cands):
+        y = pad_t + ri * cell_h
+        lbl = html_lib.escape(str(c["model"])[:26])
+        parts.append(f'<text x="{pad_l - 10}" y="{y + cell_h/2 + 4:.1f}" fill="#e2e8f0" text-anchor="end" font-family="ui-monospace,monospace" font-size="11">{lbl}</text>')
+        pret = c.get("pillar_retention_pct") or {}
+        for ci, pid in enumerate(pillars):
+            x = pad_l + ci * cell_w
+            v = pret.get(pid)
+            col = _ret_color(v)
+            txt = f"{v:.0f}%" if v is not None else "—"
+            parts.append(f'<rect x="{x + 2}" y="{y + 2}" width="{cell_w - 4}" height="{cell_h - 4}" rx="5" fill="{col}"/>')
+            parts.append(f'<text x="{x + cell_w/2:.1f}" y="{y + cell_h/2 + 4:.1f}" fill="#ffffff" text-anchor="middle" font-family="ui-monospace,monospace" font-size="10" font-weight="700">{txt}</text>')
+    parts.append("</svg>")
+    return "\n".join(parts)
 
 
 def render_quant_audit_md(rep: Dict[str, Any]) -> str:
@@ -118,6 +190,11 @@ def render_quant_audit_md(rep: Dict[str, Any]) -> str:
             f"| `{c['model']}` | {c['composite']:.2f} | **{c['overall_retention_pct']:.1f}%** | "
             f"{c['peak_vram_gb']:.1f} | {c['vram_savings_pct']:.1f}% | {c['decode_tps_p50']:.1f} | {spd} | {c['acc_per_gb'] or '—'} | {deg} |"
         )
+    pw = rep.get("per_workload_recommendations") or {}
+    if pw:
+        lines += ["", "## Per-Workload Safe Quantization Recommendations", "| Workload | Recommended Quant | Avg Retention |", "| --- | --- | ---: |"]
+        for w_name, rec in pw.items():
+            lines.append(f"| `{w_name}` | `{rec['recommended_model']}` | {rec['avg_retention_pct']:.1f}% |")
     return "\n".join(lines) + "\n"
 
 
@@ -125,7 +202,9 @@ def cmd_quant_audit(ref_path: pathlib.Path, candidate_paths: Sequence[pathlib.Pa
     rep = analyze_quant_retention(ref_path, candidate_paths)
     out_dir.mkdir(parents=True, exist_ok=True)
     md = render_quant_audit_md(rep)
+    svg = render_quant_heatmap_svg(rep)
     (out_dir / "quant_audit.md").write_text(md, encoding="utf-8")
+    (out_dir / "quant_audit.svg").write_text(svg, encoding="utf-8")
     (out_dir / "quant_audit.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
-    print(f"[QUANT-AUDIT] Recommended safe quant: {rep['recommended_safe_quant']} -> {out_dir / 'quant_audit.md'}")
+    print(f"[QUANT-AUDIT] Recommended safe quant: {rep['recommended_safe_quant']} -> {out_dir / 'quant_audit.md'} & quant_audit.svg")
     return 0

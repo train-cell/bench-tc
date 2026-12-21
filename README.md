@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/train-cell/bench-tc/actions/workflows/ci.yml/badge.svg)](https://github.com/train-cell/bench-tc/actions/workflows/ci.yml)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
-[![Tasks](https://img.shields.io/badge/Tasks-267%2B14_Deterministic-0E8A16?style=flat-square)](#16-pillar-suite-architecture-267-tasks--v5-extensions)
+[![Tasks](https://img.shields.io/badge/Tasks-267%2B19_Deterministic-0E8A16?style=flat-square)](#16-pillar-suite-architecture-267-tasks--v5-extensions)
 [![Seed Variation](https://img.shields.io/badge/True_Seed_Variation-100%25_(267%2F267)-0284C7?style=flat-square)](#highlights-v500)
 [![Platforms](https://img.shields.io/badge/Platforms-Apple_Silicon_%2B_Linux_CUDA_%2B_APIs-000000?style=flat-square)](#quick-start)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](LICENSE)
@@ -100,7 +100,7 @@ uv run pytest -v
 | **Tier A** | Intelligence Index | `P01`–`P08` | **162** | Hard Coding & SWE (`31`), Competition & Lean 4 Math (`20`), Graduate STEM & LABBench2 (`22`), Strict IF & Hierarchy (`16`), Tool Calling & JSON Schema (`18`), Long-Context 8K–256K (`16`), Logic/CSP/Calibration/Anti-Hallucination (`27`), Greek Technical & Bilingual `GR-001..GR-008` (`12`) |
 | **Tier B** | Agentic Index | `P09`–`P14`, `P16` | **87** | Terminal & Autonomous Coding (`16`), Stateful Tool-Agent-User & Live Stdio MCP (`14`), Offline BM25 Search & Local WebArena (`12`), Knowledge Work Excel/Finance/Legal/Tax/Clinical/PDF/PPTX (`13`), Defensive Security & Safety Canaries (`13`), Long-Horizon Planning & Games (`12`), Memory & Continual Adaptation (`7`) |
 | **Tier C** | Multimodal Index | `P15` | **18** | Multilingual OCR, Dual-Axis Charts, Invoices, Multi-Page Docs, Visual Math, Counting, RefCOCO BBox, 4K ScreenSpot GUI, Design2Code SSIM, Visual ARC, 4/6-Frame Video QA, Speech WER |
-| **v5 Pack** | Frontier Extensions | `Safety+`, `P17`, `GR-v2`, `MM-v2` | **+14** | Indirect Prompt Injection & Over-Refusal Twins (`5`), `P17` Multi-Agent Handoff & Conflict Merge + Frontier Sandwich (`2`), Greek myDATA/Code-Switch/FEK/Noisy OCR (`4`), Noisy Table/Diagram-to-Code/Vision-Action (`3`) |
+| **v5 Pack** | Frontier Extensions | `Safety+`, `P17`, `GR-v2`, `MM-v2` | **+19** | Indirect Prompt Injection (CSV/HTTP/README/PDF) & Over-Refusal Twins (`9`), `P17` Multi-Agent Handoff & Conflict Merge + `bench-tc sandwich` (`2`), Greek myDATA/Code-Switch/FEK/Noisy OCR (`4`), Noisy Table/Diagram-to-Code/Single & Multi-Step Vision-Action (`4`) |
 
 ---
 
@@ -113,7 +113,7 @@ src/bench_tc/
 ├── inspector.py             # Failure & trace drilldown inspector (`bench-tc inspect`)
 ├── runner.py                # Master verifier, atomic checkpointing, live progress & reports
 ├── core/                    # engine, providers (SSE), sandbox (Seatbelt/Docker), hardware, stats, planner, bundles, packs (Py+YAML), taxonomy, graders, inventory
-├── pillars/                 # Tier A, Tier C, by_pillar facade, safety_plus, greek_v2, multimodal_v2
+├── pillars/                 # Tier A, Tier C, 16 per-pillar modules (p01..p16), by_pillar facade, safety_plus, greek_v2, multimodal_v2
 ├── agents/                  # ReAct harness, chaos injector, external_agent (--agent-cmd), p17_multi_agent, Tier B envs
 ├── analysis/                # diff_gate, router_sim, quant_audit, ecl, micro_profiler, canary
 ├── automation/              # autonomous (`auto`/`wizard`), sweep (`sweep`/`watch`), versus, notify
@@ -122,7 +122,7 @@ src/bench_tc/
 baselines/                   # Verified sanitized Apple Silicon MLX reference baselines (GitHub Pages source)
 config/                      # default.yaml, models.yaml, profiles.yaml, taxonomy.yaml, private_pack.example.py, custom_pack.example.yaml
 Dockerfile.eval              # Reproducible hermetic evaluation container (Python 3.11, Node, Clang ASan, espeak-ng)
-tests/                       # Full TDD pytest suite (47 tests across v2–v5 + ruff + mypy in Ubuntu & macOS CI)
+tests/                       # Full TDD pytest suite (61+ tests across v2–v5 + audit gaps + ruff + mypy in Ubuntu & macOS CI)
 ```
 
 ---

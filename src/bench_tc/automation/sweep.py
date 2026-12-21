@@ -145,15 +145,40 @@ def cmd_watch(
     baseline_run: Optional[pathlib.Path] = None,
     interval_s: float = 30.0,
     once: bool = False,
+    detect_only: bool = False,
+    profile: str = "quick",
+    pillars: Optional[List[str]] = None,
+    seed_raw: str = "42",
     out_dir: Optional[pathlib.Path] = None,
 ) -> int:
     out_root = out_dir or (w1.ROOT_DIR / "runs" / "watch")
     state_file = out_root / "watch_state.json"
-    print(f"[WATCH] Watching weights_dir={weights_dir} base_url={base_url} (once={once})")
+    seed_int, seed_lbl = w1.resolve_seed(seed_raw)
+    eff_pillars = list(pillars) if pillars else list(w6.ALL_16_PILLARS)
+    print(f"[WATCH] Watching weights_dir={weights_dir} base_url={base_url} (once={once}, detect_only={detect_only})")
     while True:
         new_models = watch_for_new_models(weights_dir=weights_dir, base_url=base_url, state_file=state_file)
         if new_models:
             print(f"[WATCH] Detected new models/checkpoints: {new_models}", flush=True)
+            if not detect_only and base_url:
+                run_id = f"watch-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}"
+                run_dir = out_root / run_id
+                rc = w6.run_master_suite(
+                    models=new_models,
+                    pillars=eff_pillars,
+                    profile=profile,
+                    samples=1,
+                    seed=seed_int,
+                    temperature=0.0,
+                    base_url=base_url,
+                    backend_name="omlx",
+                    run_dir=run_dir,
+                    desktop_report=None,
+                    seed_label=seed_lbl,
+                )
+                if rc == 0 and baseline_run and (run_dir / "results.json").exists():
+                    from bench_tc.analysis.diff_gate import cmd_diff
+                    cmd_diff(baseline_run, run_dir / "results.json", out_path=run_dir / "watch_diff.md")
         if once:
             return 0
         time.sleep(max(1.0, float(interval_s)))

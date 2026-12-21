@@ -172,9 +172,27 @@ def render_router_markdown(sim: Dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def render_route_sim_svg(sim: Dict[str, Any]) -> str:
+    """Render standalone Quality vs Cost Pareto SVG comparing single models, Oracle & Cascade routers (ID-17)."""
+    from bench_tc.reports.pareto import svg_pareto_chart
+
+    pts = [(str(m["model"]), float(m["cost_usd"]), float(m["composite"])) for m in sim.get("models") or []]
+    op = sim["oracle_pillar_router"]
+    ca = sim["cascade_router"]
+    pts.append(("Oracle Pillar Router", float(op["cost_usd"]), float(op["composite"])))
+    pts.append(("Cascade Router", float(ca["cost_usd"]), float(ca["composite"])))
+    return svg_pareto_chart(
+        pts,
+        title="Model Router & Cascade Pareto Frontier (Quality vs Cost)",
+        x_label="Simulated Total Cost ($ USD, lower is better)",
+        lower_x_better=True,
+    )
+
+
 def cmd_route_sim(paths: Sequence[pathlib.Path], out_path: Optional[pathlib.Path] = None) -> int:
     sim = simulate_routing(paths)
     md = render_router_markdown(sim)
+    svg = render_route_sim_svg(sim)
     op = sim["oracle_pillar_router"]
     ca = sim["cascade_router"]
     print(f"\n[ROUTE-SIM] {sim['common_tasks']} common tasks:")
@@ -184,5 +202,7 @@ def cmd_route_sim(paths: Sequence[pathlib.Path], out_path: Optional[pathlib.Path
     if out_path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(md, encoding="utf-8")
-        print(f"[ROUTE-SIM] wrote {out_path}")
+        svg_path = out_path.with_suffix(".svg")
+        svg_path.write_text(svg, encoding="utf-8")
+        print(f"[ROUTE-SIM] wrote {out_path} & {svg_path}")
     return 0

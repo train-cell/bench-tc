@@ -162,6 +162,20 @@ def diff_runs(
         vb = round(100.0 * sum(pillar_b[pid]) / max(len(pillar_b[pid]), 1), 2)
         pillar_deltas[pid] = {"a": va, "b": vb, "delta": round(vb - va, 2)}
 
+    chaos_rows_b = [t for t in tasks_b if t.get("chaos_profile") or int(t.get("chaos_faults_injected") or 0) > 0]
+    chaos_resilience: Optional[Dict[str, Any]] = None
+    if chaos_rows_b:
+        faults_tot = sum(int(t.get("chaos_faults_injected") or 0) for t in chaos_rows_b)
+        inj_rows = [t for t in chaos_rows_b if t.get("transient_error_injected") or int(t.get("chaos_faults_injected") or 0) > 0]
+        rec_rows = [t for t in inj_rows if t.get("recovered_from_transient_error")]
+        res_idx = round(100.0 * comp_b / comp_a, 2) if comp_a > 0 else None
+        chaos_resilience = {
+            "chaos_profile": next((str(t["chaos_profile"]) for t in chaos_rows_b if t.get("chaos_profile")), "active"),
+            "resilience_index_pct": res_idx,
+            "faults_injected_total": faults_tot,
+            "recovery_rate_pct": round(100.0 * len(rec_rows) / max(len(inj_rows), 1), 2) if inj_rows else None,
+        }
+
     return {
         "run_a": rid_a,
         "run_b": rid_b,
@@ -187,6 +201,7 @@ def diff_runs(
         },
         "overthinking_a": analyze_overthinking(tasks_a),
         "overthinking_b": analyze_overthinking(tasks_b),
+        "chaos_resilience": chaos_resilience,
     }
 
 
@@ -228,7 +243,95 @@ def render_diff_markdown(rep: Dict[str, Any]) -> str:
         f"| Accuracy per 1K Thinking Tokens | {ot_a['accuracy_per_1k_thinking_tokens']} | {ot_b['accuracy_per_1k_thinking_tokens']} |",
         f"| Thinking Truncation Rate | {ot_a['truncation_rate_pct']}% | {ot_b['truncation_rate_pct']}% |",
     ]
+    cr = rep.get("chaos_resilience")
+    if cr:
+        lines += [
+            "",
+            "## Chaos Resilience Index (Clean vs Chaos)",
+            f"- **Chaos Profile:** `{cr['chaos_profile']}`",
+            f"- **Resilience Index (B / A):** `{cr['resilience_index_pct']}%`",
+            f"- **Total Faults Injected:** `{cr['faults_injected_total']}` · **Tool Recovery Rate:** `{cr['recovery_rate_pct']}%`",
+        ]
     return "\n".join(lines) + "\n"
+
+
+def render_thinking_sweep_markdown(model: str, sweep_rows: List[Dict[str, Any]]) -> str:
+    """Render Accuracy vs Thinking Token Budget scaling table (`--sweep-max-tokens`, ID-02)."""
+    lines = [
+        f"# bench-tc Test-Time Compute Scaling Curve — `{model}`",
+        "",
+        "| Max Tokens | Composite | Scored | Wasted Thinking Tok | Think/Answer Ratio | Acc / 1K Think Tok | Truncation % |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for r in sweep_rows:
+        ot = r["overthinking"]
+        lines.append(
+            f"| {r['max_tokens']} | **{r['composite']:.2f}** | {ot['scored_tasks']} | "
+            f"{ot['wasted_thinking_tokens']} ({ot['wasted_thinking_pct']}%) | "
+            f"{ot['thinking_to_answer_ratio']}x | {ot['accuracy_per_1k_thinking_tokens']} | {ot['truncation_rate_pct']}% |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def run_thinking_sweep(
+    *,
+    models: List[str],
+    budgets: List[int],
+    pillars: List[str],
+    profile: str,
+    samples: int,
+    seed: int,
+    temperature: float,
+    base_url: str,
+    backend_name: str,
+    out_dir: pathlib.Path,
+    task_filter: Optional[List[str]] = None,
+    concurrency: int = 0,
+    tool_mode: str = "native",
+) -> Dict[str, Any]:
+    """Run Accuracy vs Thinking Compute scaling sweep across multiple max_tokens budgets (ID-02)."""
+    from bench_tc import runner as w6
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    per_model: Dict[str, List[Dict[str, Any]]] = {m: [] for m in models}
+    for tok_budget in budgets:
+        b_dir = out_dir / f"max_tokens_{tok_budget}"
+        w6.run_master_suite(
+            models=models,
+            pillars=pillars,
+            profile=profile,
+            samples=samples,
+            seed=seed,
+            temperature=temperature,
+            base_url=base_url,
+            backend_name=backend_name,
+            run_dir=b_dir,
+            desktop_report=None,
+            task_filter=task_filter,
+            max_tokens_override=int(tok_budget),
+            concurrency=concurrency,
+            tool_mode=tool_mode,
+        )
+        res_p = b_dir / "results.json"
+        if res_p.exists():
+            doc = json.loads(res_p.read_text(encoding="utf-8"))
+            for mr in doc.get("models") or []:
+                m_id = str(mr.get("model") or "")
+                if m_id in per_model:
+                    per_model[m_id].append({
+                        "max_tokens": int(tok_budget),
+                        "composite": float((mr.get("summary") or {}).get("indices", {}).get("composite") or 0.0),
+                        "overthinking": analyze_overthinking(mr.get("tasks") or []),
+                    })
+
+    md_parts = [render_thinking_sweep_markdown(m, rows) for m, rows in per_model.items() if rows]
+    md_path = out_dir / "thinking_sweep.md"
+    json_path = out_dir / "thinking_sweep.json"
+    md_path.write_text("\n".join(md_parts), encoding="utf-8")
+    payload = {"budgets": budgets, "models": per_model}
+    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    print(f"[THINK-SWEEP] Wrote {md_path} and {json_path}")
+    return payload
 
 
 def cmd_diff(
@@ -243,6 +346,14 @@ def cmd_diff(
     rep = diff_runs(run_a, run_b, model_a=model_a, model_b=model_b)
     md = render_diff_markdown(rep)
     print(f"\n[DIFF] {rep['model_a']} ({rep['composite_a']:.2f}) -> {rep['model_b']} ({rep['composite_b']:.2f}) | delta={rep['delta_composite']:+.2f} | McNemar p={rep['mcnemar_p']} | regressions={len(rep['regressions'])} improvements={len(rep['improvements'])}")
+    ot_a, ot_b = rep["overthinking_a"], rep["overthinking_b"]
+    print(
+        f"[OVERTHINK] A: wasted={ot_a['wasted_thinking_tokens']} ({ot_a['wasted_thinking_pct']}%) ratio={ot_a['thinking_to_answer_ratio']}x "
+        f"| B: wasted={ot_b['wasted_thinking_tokens']} ({ot_b['wasted_thinking_pct']}%) ratio={ot_b['thinking_to_answer_ratio']}x"
+    )
+    if rep.get("chaos_resilience"):
+        cr = rep["chaos_resilience"]
+        print(f"[CHAOS-RESILIENCE] profile={cr['chaos_profile']} index={cr['resilience_index_pct']}% faults={cr['faults_injected_total']} recovery={cr['recovery_rate_pct']}%")
     if out_path:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(md, encoding="utf-8")

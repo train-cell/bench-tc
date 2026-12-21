@@ -624,6 +624,10 @@ def cmd_models(discover: bool = False, base_url: Optional[str] = None) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    if not argv:
+        argv = ["ui"]
     p = argparse.ArgumentParser(prog="bench-tc", description=f"bench-tc v{w1.AFMBS_VERSION} Unified CLI (16 Pillars · 267 Tasks · 18 Graders · Multi-Provider + Telemetry)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -667,7 +671,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra.add_argument("--temperature", type=float, default=0.2)
     p_ra.add_argument("--max-tokens", type=int, default=None)
     p_ra.add_argument("--concurrency", type=int, default=0, help="0 = auto per-backend (local=1, frontier=6)")
-    p_ra.add_argument("--tool-mode", choices=["native", "prompted"], default="native", help="Tool-calling protocol (prompted fallback for models without native tool templates)")
+    p_ra.add_argument("--tool-mode", choices=["native", "prompted", "auto"], default="native", help="Tool-calling protocol (auto falls back to prompted when native tools unsupported)")
+    p_ra.add_argument("--agent-cmd", default=None, help="External CLI coding agent command template for Tier B WorkspaceEnvs")
+    p_ra.add_argument("--with-v5-extensions", action="store_true", help="Include v5 frontier extensions (Safety+, P17 Multi-Agent, Greek v2, Multimodal v2)")
+    p_ra.add_argument("--sweep-max-tokens", default=None, help="Comma-separated max_tokens budgets for Test-Time Compute scaling sweep (e.g. 1024,2048,4096)")
+    p_ra.add_argument("--log-mlflow", default=None, help="Optional MLflow tracking URI to log metrics after run")
+    p_ra.add_argument("--log-wandb", default=None, help="Optional Weights & Biases project to log metrics after run")
     p_ra.add_argument("--pack", type=pathlib.Path, default=None, help="External private holdout pack .py file")
     p_ra.add_argument("--pack-only", action="store_true", help="Run ONLY tasks from --pack")
     p_ra.add_argument("--chaos", choices=["light", "medium", "hard"], default=None, help="Deterministic tool-use fault injection profile")
@@ -810,6 +819,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_wt.add_argument("--baseline-run", type=pathlib.Path, default=None)
     p_wt.add_argument("--interval-s", type=float, default=30.0)
     p_wt.add_argument("--once", action="store_true")
+    p_wt.add_argument("--detect-only", action="store_true", help="Only report newly detected models without triggering evaluation")
+    p_wt.add_argument("--profile", choices=["quick", "ceiling", "standard"], default="quick")
+    p_wt.add_argument("--seed", default="42")
     p_wt.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "watch")
 
     sub.add_parser("wizard", help="3-step guided setup wizard for new users")
@@ -820,8 +832,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_qa.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "quant_audit")
 
     p_ecl = sub.add_parser("ecl", help="Effective Context Length (ECL@90) & 2D Needle-Depth Heatmap SVG")
-    p_ecl.add_argument("--from-results", type=pathlib.Path, required=True, help="results.json or run dir")
-    p_ecl.add_argument("--model", default=None)
+    p_ecl.add_argument("--from-results", type=pathlib.Path, default=None, help="Existing results.json or run dir (offline mode)")
+    p_ecl.add_argument("--model", default=None, help="Model filter (offline) or live model ID (live sweep mode)")
+    p_ecl.add_argument("--contexts", default="4K,8K", help="Live sweep context sizes (e.g. 4K,8K,16K)")
+    p_ecl.add_argument("--depths", default="10,50,90", help="Live sweep needle depths %% (e.g. 10,30,50,70,90)")
+    p_ecl.add_argument("--base-url", default=None, help="Optional inference base URL for live ECL sweep")
+    p_ecl.add_argument("--seed", default="42")
     p_ecl.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "ecl")
 
     p_mp = sub.add_parser("micro-profile", help="Engine micro-profiler (ITL p99 jitter, prefix cache speedup, thermal drift, J/task)")
@@ -829,8 +845,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_mp.add_argument("--out", type=pathlib.Path, default=None)
 
     p_cn = sub.add_parser("canary", help="Isomorphic perturbation & memorization detector (GMR & flip-rate)")
-    p_cn.add_argument("--canonical", type=pathlib.Path, required=True)
-    p_cn.add_argument("--mutated", type=pathlib.Path, required=True)
+    p_cn.add_argument("--canonical", type=pathlib.Path, default=None)
+    p_cn.add_argument("--mutated", type=pathlib.Path, default=None)
+    p_cn.add_argument("--model", default=None, help="Run live canary on a model (seed 42 vs seed 99)")
+    p_cn.add_argument("--profile", choices=["quick", "standard"], default="quick")
+    p_cn.add_argument("--base-url", default=None)
+    p_cn.add_argument("--seed-canonical", type=int, default=42)
+    p_cn.add_argument("--seed-mutated", type=int, default=99)
     p_cn.add_argument("--out", type=pathlib.Path, default=None)
 
     p_bn = sub.add_parser("bundle", help="Create SHA-256 signed reproducible benchmark bundle (.tar.gz)")
@@ -860,6 +881,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ae.add_argument("--limit", type=int, default=3)
     p_ae.add_argument("--timeout-s", type=float, default=180.0)
 
+    p_swch = sub.add_parser("sandwich", help="Run Frontier Sandwich (Planner + Local Worker + Sandbox Verifier, P17)")
+    p_swch.add_argument("--planner", required=True, help="Planner model ID")
+    p_swch.add_argument("--worker", required=True, help="Worker model ID")
+    p_swch.add_argument("--base-url", default=None)
+    p_swch.add_argument("--seed", default="42")
+    p_swch.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs" / "sandwich")
+
     p_hf = sub.add_parser("export-hf", help="Export HuggingFace Hub model-index Model Card Markdown")
     p_hf.add_argument("results", type=pathlib.Path)
     p_hf.add_argument("--out", type=pathlib.Path, required=True)
@@ -868,6 +896,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ei = sub.add_parser("export-inspect", help="Export Inspect AI / lm-eval compatible JSON eval log")
     p_ei.add_argument("results", type=pathlib.Path)
     p_ei.add_argument("--out", type=pathlib.Path, required=True)
+
+    p_ii = sub.add_parser("import-inspect", help="Import an Inspect AI JSON eval log into bench-tc results.json")
+    p_ii.add_argument("log", type=pathlib.Path)
+    p_ii.add_argument("--out", type=pathlib.Path, required=True)
 
     p_ob = sub.add_parser("export-obsidian", help="Export Dataview-ready Obsidian Vault benchmark note")
     p_ob.add_argument("results", type=pathlib.Path)
@@ -932,6 +964,27 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Re-rendered {out_d / 'leaderboard.md'} and {out_d / 'report.html'}")
         return 0
     if args.cmd == "run":
+        if args.sweep_max_tokens:
+            from bench_tc.analysis.diff_gate import run_thinking_sweep
+            budgets = [int(x.strip()) for x in args.sweep_max_tokens.split(",") if x.strip()]
+            models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
+            pillars = [x.strip() for x in args.pillars.split(",") if x.strip()]
+            eff_profile = args.profile
+            if args.preset:
+                pspec = w1.resolve_preset(args.preset)
+                pillars = list(pspec["pillars"])
+                if args.profile == "standard" and pspec.get("profile"):
+                    eff_profile = str(pspec["profile"])
+            seed_int, _ = w1.resolve_seed(args.seed)
+            t_filter = [x.strip() for x in args.tasks.split(",") if x.strip()] if args.tasks else None
+            sweep_dir = args.out_dir / (args.resume or f"think-sweep-{datetime.datetime.now().strftime('%Y%m%d-%H%M%S')}")
+            run_thinking_sweep(
+                models=models, budgets=budgets, pillars=pillars, profile=eff_profile,
+                samples=args.samples, seed=seed_int, temperature=args.temperature,
+                base_url=args.base_url, backend_name=args.backend, out_dir=sweep_dir,
+                task_filter=t_filter, concurrency=args.concurrency, tool_mode=args.tool_mode,
+            )
+            return 0
         cmd = [
             "run-all", "--models", args.models, "--pillars", args.pillars,
             "--profile", args.profile, "--samples", str(args.samples),
@@ -954,6 +1007,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             cmd.extend(["--resume", args.resume])
         if args.tool_mode != "native":
             cmd.extend(["--tool-mode", args.tool_mode])
+        if args.agent_cmd:
+            cmd.extend(["--agent-cmd", args.agent_cmd])
+        if args.with_v5_extensions:
+            cmd.append("--with-v5-extensions")
         if args.pack:
             cmd.extend(["--pack", str(args.pack)])
         if args.pack_only:
@@ -975,6 +1032,9 @@ def main(argv: Optional[List[str]] = None) -> int:
                 from bench_tc.reports.social_cards import export_social_pack
                 export_social_pack(latest_run_dir, latest_run_dir / "social")
                 card_img = latest_run_dir / "social" / "card_1_overview_radar.png"
+            if (args.log_mlflow or args.log_wandb) and latest_run_dir and (latest_run_dir / "results.json").exists():
+                from bench_tc.integrations.bridges import log_to_tracking
+                log_to_tracking(latest_run_dir / "results.json", mlflow_uri=args.log_mlflow, wandb_project=args.log_wandb)
             if args.notify and latest_run_dir:
                 from bench_tc.automation.notify import send_notification
                 send_notification(args.notify, f"bench-tc run finished ({latest_run_dir.name})", f"Models: {args.models} · Profile: {args.profile}", image_path=card_img)
@@ -1054,7 +1114,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         from bench_tc.automation.sweep import cmd_watch
         return cmd_watch(
             weights_dir=args.weights_dir, base_url=args.base_url, baseline_run=args.baseline_run,
-            interval_s=args.interval_s, once=args.once, out_dir=args.out_dir,
+            interval_s=args.interval_s, once=args.once, detect_only=args.detect_only,
+            profile=args.profile, seed_raw=args.seed, out_dir=args.out_dir,
         )
     if args.cmd == "wizard":
         from bench_tc.automation.autonomous import cmd_wizard
@@ -1064,13 +1125,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         return cmd_quant_audit(args.ref, args.candidates, args.out_dir)
     if args.cmd == "ecl":
         from bench_tc.analysis.ecl import cmd_ecl
-        return cmd_ecl(args.from_results, args.out_dir, model_filter=args.model)
+        s_int, _ = w1.resolve_seed(args.seed)
+        return cmd_ecl(
+            args.from_results, args.out_dir, model_filter=args.model,
+            contexts_raw=args.contexts, depths_raw=args.depths, base_url=args.base_url, seed=s_int,
+        )
     if args.cmd == "micro-profile":
         from bench_tc.analysis.micro_profiler import cmd_micro_profile
         return cmd_micro_profile(args.run_dir, out_path=args.out)
     if args.cmd == "canary":
         from bench_tc.analysis.canary import cmd_canary
-        return cmd_canary(args.canonical, args.mutated, out_path=args.out)
+        return cmd_canary(
+            args.canonical, args.mutated, out_path=args.out,
+            model=args.model, profile=args.profile, base_url=args.base_url,
+            seed_canonical=args.seed_canonical, seed_mutated=args.seed_mutated,
+        )
     if args.cmd == "bundle":
         from bench_tc.core.bundles import cmd_bundle
         return cmd_bundle(args.run_dir, out_file=args.out)
@@ -1115,6 +1184,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"  [AGENT-EVAL] {sp['id']}: passed={ep.passed} ({ep.wall_s}s) | {ep.details[:80]}")
         print(f"[AGENT-EVAL] Summary: {passed_n}/{len(specs)} passed.")
         return 0
+    if args.cmd == "sandwich":
+        s_int, _ = w1.resolve_seed(args.seed)
+        from bench_tc.agents.p17_multi_agent import cmd_sandwich
+        return cmd_sandwich(args.planner, args.worker, base_url=args.base_url, seed=s_int, out_dir=args.out_dir)
     if args.cmd == "export-hf":
         from bench_tc.integrations.bridges import export_hf_model_card
         p_out = export_hf_model_card(args.results, args.out, model_filter=args.model)
@@ -1124,6 +1197,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         from bench_tc.integrations.bridges import export_inspect_ai_log
         p_out = export_inspect_ai_log(args.results, args.out)
         print(f"[EXPORT-INSPECT] Wrote {p_out}")
+        return 0
+    if args.cmd == "import-inspect":
+        from bench_tc.integrations.bridges import import_inspect_ai_log
+        doc = import_inspect_ai_log(args.log)
+        for mr in doc.get("models") or []:
+            mr["summary"] = w6.compute_all_indices(mr.get("tasks") or [])
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        print(f"[IMPORT-INSPECT] Wrote {args.out}")
         return 0
     if args.cmd == "export-obsidian":
         from bench_tc.integrations.bridges import export_obsidian_vault_note

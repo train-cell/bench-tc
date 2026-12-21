@@ -89,6 +89,12 @@ def verify_bundle(bundle_path: pathlib.Path, *, verify_official_hashes: bool = T
 
     manifest = json.loads(members["manifest.json"].decode("utf-8"))
     errors: List[str] = []
+    recorded_m_sha = manifest.get("manifest_sha256")
+    if recorded_m_sha:
+        unsigned = {k: v for k, v in manifest.items() if k != "manifest_sha256"}
+        recomputed_m_sha = _sha256_bytes(json.dumps(unsigned, indent=2, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+        if recomputed_m_sha != recorded_m_sha:
+            errors.append("Manifest metadata SHA-256 mismatch (tampered manifest.json)")
     for fname, exp_sha in (manifest.get("file_sha256") or {}).items():
         if fname not in members:
             errors.append(f"Missing archived file: {fname}")
