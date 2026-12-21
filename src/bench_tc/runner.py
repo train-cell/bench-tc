@@ -791,6 +791,7 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "total_prompt_tokens": ptok_tot,
             "total_completion_tokens": ctok_tot,
             "total_cost_usd": round(sum(costs), 4),
+            "estimated_cost_usd": round(sum(costs), 4),
             "micro_profile": micro_prof,
         },
     }

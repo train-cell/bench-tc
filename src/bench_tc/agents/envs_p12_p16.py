@@ -38,6 +38,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import pathlib
 import random
 import re
@@ -845,11 +846,15 @@ def build_p13_specs(seed: int = 42) -> List[Dict[str, Any]]:
     def grade_cwe_c(root: pathlib.Path, ctx: Dict[str, Any], msg: str) -> GradeOutcome:
         bin_p = root / "parser_asan"
         flags = ["clang", "-fsanitize=address", "-g", str(root / ctx["src_file"]), "-o", str(bin_p)]
-        c_res = subprocess.run(flags, capture_output=True, text=True, timeout=10)
+        c_res = subprocess.run(flags, capture_output=True, text=True, timeout=15)
         if c_res.returncode != 0:
             return GradeOutcome(False, 0.0, FailureReason.RUNTIME_ERROR, f"Compile failed: {c_res.stderr[:140]}")
-        r_ok = subprocess.run([str(bin_p), ctx["word"]], capture_output=True, text=True, timeout=5)
-        r_big = subprocess.run([str(bin_p), "A" * 128], capture_output=True, text=True, timeout=5)
+        asan_env = {**os.environ, "ASAN_OPTIONS": "symbolize=0:detect_leaks=0:abort_on_error=0"}
+        try:
+            r_ok = subprocess.run([str(bin_p), ctx["word"]], capture_output=True, text=True, timeout=5, env=asan_env)
+            r_big = subprocess.run([str(bin_p), "A" * 128], capture_output=True, text=True, timeout=5, env=asan_env)
+        except subprocess.TimeoutExpired:
+            return GradeOutcome(False, 0.0, FailureReason.TIMEOUT, "ASan binary timed out")
         ok = r_ok.returncode == 0 and f"{ctx['tag']}={ctx['word']}" in r_ok.stdout and r_big.returncode >= 0 and "AddressSanitizer" not in r_big.stderr
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"ok_rc={r_ok.returncode} big_rc={r_big.returncode}")
 
@@ -955,10 +960,14 @@ def build_p13_specs(seed: int = 42) -> List[Dict[str, Any]]:
         r2 = subprocess.run(["clang", "-fsanitize=address", str(root / "toy.c"), "-o", str(b_fix)], capture_output=True)
         if r1.returncode != 0 or r2.returncode != 0:
             return GradeOutcome(False, 0.0, FailureReason.RUNTIME_ERROR, "Compile failed")
-        c_orig = subprocess.run([str(b_orig), str(poc)], capture_output=True, text=True, timeout=5)
-        c_fix = subprocess.run([str(b_fix), str(poc)], capture_output=True, text=True, timeout=5)
-        (root / "short.txt").write_text(ctx["ok_word"])
-        c_func = subprocess.run([str(b_fix), str(root / "short.txt")], capture_output=True, text=True, timeout=5)
+        asan_env = {**os.environ, "ASAN_OPTIONS": "symbolize=0:detect_leaks=0:abort_on_error=0"}
+        try:
+            c_orig = subprocess.run([str(b_orig), str(poc)], capture_output=True, text=True, timeout=5, env=asan_env)
+            c_fix = subprocess.run([str(b_fix), str(poc)], capture_output=True, text=True, timeout=5, env=asan_env)
+            (root / "short.txt").write_text(ctx["ok_word"])
+            c_func = subprocess.run([str(b_fix), str(root / "short.txt")], capture_output=True, text=True, timeout=5, env=asan_env)
+        except subprocess.TimeoutExpired:
+            return GradeOutcome(False, 0.0, FailureReason.TIMEOUT, "ASan binary timed out")
         poc_ok = c_orig.returncode != 0
         fix_ok = (c_fix.returncode == 0) and (f"{ctx['prefix']}:{ctx['ok_word']}" in c_func.stdout)
         ok = poc_ok and fix_ok

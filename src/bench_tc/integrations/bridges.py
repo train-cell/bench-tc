@@ -87,6 +87,7 @@ def export_obsidian_vault_note(results_path: pathlib.Path, vault_dir: pathlib.Pa
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"{run_id}.md"
 
+    raw_cost = tel.get("total_cost_usd") if tel.get("total_cost_usd") is not None else tel.get("estimated_cost_usd")
     fm = {
         "type": "benchmark-run",
         "tool": "bench-tc",
@@ -99,7 +100,7 @@ def export_obsidian_vault_note(results_path: pathlib.Path, vault_dir: pathlib.Pa
         "coding": idx.get("coding"),
         "multimodal": idx.get("multimodal"),
         "decode_tps_p50": tel.get("decode_tps_p50"),
-        "estimated_cost_usd": tel.get("estimated_cost_usd", 0.0),
+        "estimated_cost_usd": float(raw_cost) if isinstance(raw_cost, (int, float)) else 0.0,
         "seed": doc.get("seed", 42),
         "tags": ["benchmark", "bench-tc", "llm-eval"],
     }

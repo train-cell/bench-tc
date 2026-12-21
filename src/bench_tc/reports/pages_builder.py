@@ -50,20 +50,25 @@ def build_pages_site(baselines_dir: pathlib.Path, out_dir: pathlib.Path) -> Dict
         idx = (mr.get("summary") or {}).get("indices") or {}
         tel = (mr.get("summary") or {}).get("telemetry") or {}
         comp = float(idx.get("composite") or 0.0)
-        cost = float(tel.get("estimated_cost_usd") or 0.0)
+        raw_cost = tel.get("total_cost_usd") if tel.get("total_cost_usd") is not None else tel.get("estimated_cost_usd")
+        cost = float(raw_cost or 0.0)
         tps = float(tel.get("decode_tps_p50") or 0.0)
         is_cloud = str(mr.get("backend", "")).startswith("frontier_")
         kind = "cloud" if is_cloud else "local"
         cost_pts.append((mr["model"][:20], cost, comp))
         if tps > 0:
             spd_pts.append((mr["model"][:20], tps, comp))
+
+        def _f(v: Any) -> str:
+            return f"{float(v):.1f}" if isinstance(v, (int, float)) else "—"
+
         table_rows.append(
             f'<tr data-kind="{kind}"><td>{rank}</td><td><strong>{html_lib.escape(mr["model"])}</strong>'
             f'<br><small style="color:#94a3b8">{html_lib.escape(mr["_hardware"])} · {html_lib.escape(str(mr.get("backend","")))}</small></td>'
             f'<td><span style="color:#38bdf8;font-weight:700">{comp:.2f}</span></td>'
-            f'<td>{idx.get("intelligence") or "—"}</td><td>{idx.get("agentic") or "—"}</td>'
-            f'<td>{idx.get("coding") or "—"}</td><td>{idx.get("multimodal") or "—"}</td>'
-            f'<td>{tps or "—"}</td><td>${cost:.3f}</td><td><code>{html_lib.escape(mr["_seed"])}</code></td></tr>'
+            f'<td>{_f(idx.get("intelligence"))}</td><td>{_f(idx.get("agentic"))}</td>'
+            f'<td>{_f(idx.get("coding"))}</td><td>{_f(idx.get("multimodal"))}</td>'
+            f'<td>{_f(tel.get("decode_tps_p50"))}</td><td>${cost:.3f}</td><td><code>{html_lib.escape(mr["_seed"])}</code></td></tr>'
         )
 
     svg_cost = svg_pareto_chart(cost_pts, title="Pareto Frontier: Quality vs Estimated Run Cost", x_label="Cost ($ USD, lower better)", lower_x_better=True)

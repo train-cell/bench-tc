@@ -91,12 +91,7 @@ models:
     notes: "Local Q8"
   - id: "qwen4-unbound"
     aliases:
-      - "Qwen4-35B-A3B-Unbound-MLX-6bit"
-    backend: "omlx"
-    native_context: 1048576
-    recommended_temperature: 0.2
-    notes: "Local MLX 6-bit + native MTP"
-  - id: "Qwen4-35B-A3B-oQ6e-mtp"
+      - "Qwen4-35B-A3B-Unbound-MLX-6bit-v1.4"
     backend: "omlx"
     native_context: 1048576
     recommended_temperature: 0.2

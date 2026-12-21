@@ -150,8 +150,9 @@ def diff_runs(
     tel_a = (ma.get("summary") or {}).get("telemetry") or {}
     tel_b = (mb.get("summary") or {}).get("telemetry") or {}
 
-    def _d(k: str) -> Optional[float]:
-        va, vb = tel_a.get(k), tel_b.get(k)
+    def _d(k: str, fallback: Optional[str] = None) -> Optional[float]:
+        va = tel_a.get(k) if tel_a.get(k) is not None else (tel_a.get(fallback) if fallback else None)
+        vb = tel_b.get(k) if tel_b.get(k) is not None else (tel_b.get(fallback) if fallback else None)
         if isinstance(va, (int, float)) and isinstance(vb, (int, float)):
             return round(float(vb) - float(va), 4)
         return None
@@ -197,7 +198,7 @@ def diff_runs(
             "decode_tps_p50": _d("decode_tps_p50"),
             "ttft_p50_s": _d("ttft_p50_s"),
             "peak_vram_gb": _d("peak_vram_gb"),
-            "estimated_cost_usd": _d("estimated_cost_usd"),
+            "estimated_cost_usd": _d("total_cost_usd", "estimated_cost_usd"),
         },
         "overthinking_a": analyze_overthinking(tasks_a),
         "overthinking_b": analyze_overthinking(tasks_b),
