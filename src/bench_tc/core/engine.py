@@ -2176,18 +2176,24 @@ def probe_host_tools() -> Dict[str, bool]:
     """Detect optional gated tools & whether Docker daemon is actively responding."""
     docker_ok = False
     if shutil.which("docker"):
-        r = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
-        docker_ok = (r.returncode == 0)
+        try:
+            r = subprocess.run(["docker", "info"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+            docker_ok = (r.returncode == 0)
+        except (subprocess.TimeoutExpired, OSError):
+            docker_ok = False
 
     clang_ok = shutil.which("clang") is not None
     asan_ok = False
     if clang_ok:
-        with tempfile.TemporaryDirectory() as td:
-            src = pathlib.Path(td) / "t.c"
-            out = pathlib.Path(td) / "t"
-            src.write_text("int main(void){return 0;}\n")
-            r = subprocess.run(["clang", "-fsanitize=address", str(src), "-o", str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            asan_ok = (r.returncode == 0)
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                src = pathlib.Path(td) / "t.c"
+                out = pathlib.Path(td) / "t"
+                src.write_text("int main(void){return 0;}\n")
+                r = subprocess.run(["clang", "-fsanitize=address", str(src), "-o", str(out)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
+                asan_ok = (r.returncode == 0)
+        except (subprocess.TimeoutExpired, OSError):
+            asan_ok = False
 
     def has_mod(mod: str) -> bool:
         try:

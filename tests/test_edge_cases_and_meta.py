@@ -186,3 +186,20 @@ def test_scoring_math_and_boundary_invariants(tmp_path: pathlib.Path) -> None:
     with ckp.open("a", encoding="utf-8") as fh:
         fh.write('{"model": "m1", "task_id": "CORRUPTED_POWER_LOSS')
     assert list(ck.load_for_model("m1").keys()) == ["p01_a"]
+
+
+def test_probe_host_tools_survives_docker_timeout(monkeypatch: Any) -> None:
+    """probe_host_tools must never crash when docker info times out or hangs."""
+    import subprocess
+
+    orig_run = subprocess.run
+
+    def _fake_run(cmd: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(cmd, list) and cmd[:2] == ["docker", "info"]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=5)
+        return orig_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(w1.shutil, "which", lambda name: "/usr/bin/docker" if name == "docker" else None)
+    monkeypatch.setattr(w1.subprocess, "run", _fake_run)
+    tools = w1.probe_host_tools()
+    assert tools["docker_daemon"] is False
