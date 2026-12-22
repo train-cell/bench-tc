@@ -339,7 +339,7 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
     inv_total = round(rng.randint(400, 950) + 0.50, 2)
     c3 = MiniCanvas(460, 200, bg=(255, 255, 255))
     c3.draw_text(20, 20, f"INVOICE: {inv_id}", (0, 0, 0), scale=2)
-    c3.draw_text(20, 65, "VENDOR: L4NE ATHLETICS", (0, 0, 0), scale=2)
+    c3.draw_text(20, 65, "VENDOR: APEX LABS", (0, 0, 0), scale=2)
     c3.draw_text(20, 110, f"TOTAL EUR: {inv_total:.2f}", (0, 0, 0), scale=2)
     c3.draw_text(20, 150, "STATUS: PAID", (0, 0, 0), scale=2)
     tasks.append(TaskSpec(
@@ -351,12 +351,12 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
             "type": "object", "additionalProperties": False, "required": ["invoice_id", "vendor", "total_eur", "paid"],
             "properties": {
                 "invoice_id": {"type": "string", "enum": [inv_id]},
-                "vendor": {"type": "string", "pattern": "(?i)L4NE"},
+                "vendor": {"type": "string", "pattern": "(?i)APEX"},
                 "total_eur": {"type": "number", "enum": [inv_total]},
                 "paid": {"type": "boolean", "enum": [True]},
             },
         }}},
-        oracle={"content": json.dumps({"invoice_id": inv_id, "vendor": "L4NE ATHLETICS", "total_eur": inv_total, "paid": True})},
+        oracle={"content": json.dumps({"invoice_id": inv_id, "vendor": "APEX LABS", "total_eur": inv_total, "paid": True})},
         negative_controls=[{"content": json.dumps({"invoice_id": "INV-0000", "vendor": "Other", "total_eur": 0, "paid": False})}],
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Extract invoice_id, vendor, total_eur, paid into raw JSON.", [c3.to_data_uri()])},
     ))
@@ -1632,7 +1632,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     ra.add_argument("--resume", default=None)
     ra.add_argument("--out-dir", type=pathlib.Path, default=w1.ROOT_DIR / "runs")
-    ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/bench_tc_leaderboard.md").expanduser())
+    ra.add_argument("--report-out", type=pathlib.Path, default=None)
 
     args = p.parse_args(argv)
     if args.cmd == "verify-p15":

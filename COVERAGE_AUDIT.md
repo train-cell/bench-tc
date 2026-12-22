@@ -1,6 +1,6 @@
 # bench-tc (v5.0.0) — Capability Coverage Matrix (51 Domains/Capabilities · 267 Tasks)
 
-- **Generated:** `2026-12-21T13:44:49` · **Source:** `taxonomy.yaml` (100% MIT original)
+- **Generated:** `2026-12-22T11:52:49` · **Source:** `taxonomy.yaml` (100% MIT original)
 - **Status Totals:** PROXIED=**42**, GATED=**8**, NOT_LOCALLY_REPRODUCIBLE=**1** · **Uncovered Tasks:** **0**
 
 | Domain | Entries | PROXIED | GATED | NOT_LOCALLY_REPRODUCIBLE |

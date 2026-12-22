@@ -692,7 +692,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ra.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ra.add_argument("--resume", default=None)
     p_ra.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
-    p_ra.add_argument("--report-out", type=pathlib.Path, default=pathlib.Path("~/Desktop/bench_tc_leaderboard.md").expanduser())
+    p_ra.add_argument("--report-out", type=pathlib.Path, default=None, help="Optional extra path to copy leaderboard.md")
 
     p_rep = sub.add_parser("report", help="Re-render leaderboard.md and report.html from an existing results.json")
     p_rep.add_argument("--results", type=pathlib.Path, required=True, help="Path to saved results.json")
@@ -914,7 +914,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ui = sub.add_parser("ui", help="Interactive benchmark UI: pick a model, run, view full scoring")
     p_ui.add_argument("--base-url", default=DEFAULT_OMLX_BASE_URL)
     p_ui.add_argument("--out-dir", type=pathlib.Path, default=ROOT_DIR / "runs")
-    p_ui.add_argument("--vault-dir", type=pathlib.Path, default=None, help="Vault path for save/find (default $BENCH_TC_VAULT_DIR or ~/AI-Lab/vault)")
+    p_ui.add_argument("--vault-dir", type=pathlib.Path, default=None, help="Vault path for save/find (default $BENCH_TC_VAULT_DIR or ~/vault)")
 
     args = p.parse_args(argv)
 
@@ -991,8 +991,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             "--seed", str(args.seed), "--temperature", str(args.temperature),
             "--concurrency", str(args.concurrency),
             "--backend", args.backend, "--base-url", args.base_url,
-            "--out-dir", str(args.out_dir), "--report-out", str(args.report_out),
+            "--out-dir", str(args.out_dir),
         ]
+        if args.report_out:
+            cmd.extend(["--report-out", str(args.report_out)])
         if args.preset:
             cmd.extend(["--preset", args.preset])
         if args.tasks:
@@ -1221,7 +1223,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         from bench_tc import ui as tcbs_ui
         vd = args.vault_dir
         if vd is None:
-            vd = pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "AI-Lab" / "vault"))
+            vd = pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "vault"))
         return tcbs_ui.main(args.base_url, args.out_dir, vd)
     return 0
 

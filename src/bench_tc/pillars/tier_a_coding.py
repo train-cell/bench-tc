@@ -2312,7 +2312,7 @@ def build_p05_tools(seed: int = 42) -> List[TaskSpec]:
     # 10. RelyToolBench: Hallucinated Tool / Extra-Arg Trap
     r1_user = rng.choice(["demo", "ops", "admin", "lab", "runner"])
     r1_sub = rng.choice(["config", "ledger", "prompts", "models", "checkpoints"])
-    r1_path = f"/Users/{r1_user}/AI-Lab/{r1_sub}"
+    r1_path = f"/workspace/{r1_user}/projects/{r1_sub}"
     r1_sha = rng.choice([True, False])
     r1_tag = rng.choice(["daily", "weekly", "pre-deploy", "audit", "release"])
     r1_extra_k, r1_extra_v = rng.choice([("compression", "gzip"), ("encryption", "aes256"), ("retention_days", 30)])

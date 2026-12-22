@@ -7,7 +7,7 @@ hero welcome panel, gradient ASCII logo, styled prompt glyph, animated spinner,
 color-coded indices & pillars, and boxed help. Stdlib only (ANSI + box-drawing).
 
 Commands: run · judge · calibrate · trend · graph · models · docs · vault save · vault find · help · clear · quit
-Env: BENCH_TC_VAULT_DIR (or --vault-dir; legacy TCBS_VAULT_DIR also supported) sets the Vault; default ~/AI-Lab/vault. NO_COLOR=1 disables color.
+Env: BENCH_TC_VAULT_DIR (or --vault-dir; legacy TCBS_VAULT_DIR also supported) sets the Vault; default ~/vault. NO_COLOR=1 disables color.
 """
 from __future__ import annotations
 
@@ -464,6 +464,6 @@ if __name__ == "__main__":
     ap.add_argument("--base-url", default=w1.DEFAULT_OMLX_BASE_URL)
     ap.add_argument("--out-dir", type=pathlib.Path, default=ROOT / "runs")
     ap.add_argument("--vault-dir", type=pathlib.Path,
-                    default=pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "AI-Lab" / "vault")))
+                    default=pathlib.Path(os.environ.get("BENCH_TC_VAULT_DIR") or os.environ.get("TCBS_VAULT_DIR") or str(pathlib.Path.home() / "vault")))
     a = ap.parse_args()
     sys.exit(main(a.base_url, a.out_dir, a.vault_dir))

@@ -1669,7 +1669,7 @@ class FrontierMemoryEnv(StatefulAgentEnv):
         rng = random.Random(seed + 1601)
         self.policy_violations = []; self.tool_call_count = 0; self.invalid_tool_calls = 0
         self.phase = 1; self.memory = ""; self.answers: Dict[str, str] = {}
-        self.brand = rng.choice(["L4NE", "K9LAB", "V3CTOR", "N0VA"])
+        self.brand = rng.choice(["A7EX", "K9LAB", "V3CTOR", "N0VA"])
         v_new = rng.randint(2, 6)
         self.old_branch = f"release/prod-v{v_new - 1}"
         self.active_branch = f"release/prod-v{v_new}"
