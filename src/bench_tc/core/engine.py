@@ -78,12 +78,12 @@ except ImportError:
 try:
     import numpy as np  # type: ignore
 except ImportError:
-    np = None
+    np = None  # type: ignore[assignment]
 
 try:
     import yaml  # type: ignore
 except ImportError:
-    yaml = None
+    yaml = None  # type: ignore[assignment]
 
 
 # =============================================================================
@@ -208,7 +208,7 @@ def resolve_seed(raw: Any) -> Tuple[int, str]:
         raise ValueError(f"Invalid seed '{raw}'. Use an integer (e.g. 42), 'weekly', or 'YYYY-Www' (e.g. 2026-W50).")
     digest = hashlib.sha256(f"bench-tc-weekly:{week_id}".encode("utf-8")).hexdigest()
     seed_int = (int(digest[:8], 16) % 900_000) + 100_000
-    return seed_int, f"{week_id} (Uncontaminated Weekly)"
+    return seed_int, f"{week_id} (Weekly Seed · {seed_int})"
 
 DEFAULT_MODELS_ORDERED: List[str] = [
     m["id"] for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict) and m.get("id")
@@ -273,6 +273,8 @@ class FailureReason(str, enum.Enum):
     RUNTIME_ERROR = "runtime_error"
     SERVER_ERROR = "server_error"
     HARNESS_ERROR = "harness_error"
+    UNAVAILABLE = "unavailable"
+    INVALID_GRADER = "invalid_grader"
 
 
 @dataclasses.dataclass
@@ -308,10 +310,41 @@ class TaskSpec:
     tools: Optional[List[Dict[str, Any]]] = None
     tool_choice: Optional[Any] = None
     response_format: Optional[Dict[str, Any]] = None
+    language: str = ""  # "en" | "el" | "multi" (auto-inferred if blank)
+    pair_id: Optional[str] = None
+    grader_version: str = "2.0.0"
+    evaluation_mode: str = "direct"  # direct | proxy
+    provenance: str = "bench-tc-original-mit"
+    certified_ranking_eligible: bool = True
+
+    def effective_language(self) -> str:
+        if self.language:
+            return self.language
+        if self.pillar == "p08" or self.id in (
+            "p04_if_gr07", "p05_tool_gr08", "p12_tax_el_eu",
+            "p15_ocr_greek_rot", "p15_gr12_noisy_ocr_01",
+        ):
+            return "el"
+        if self.id in ("p04_multiif_01", "p08_belebele_multi"):
+            return "multi"
+        return "en"
+
+    def asset_hashes(self) -> Dict[str, str]:
+        """Hash multimodal content_parts and prior_messages so removing/altering any image or message changes task identity."""
+        out: Dict[str, str] = {}
+        cparts = (self.budgets or {}).get("content_parts")
+        if cparts is not None:
+            raw_cp = json.dumps(cparts, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+            out["content_parts"] = hashlib.sha256(raw_cp).hexdigest()[:16]
+        pmsgs = (self.budgets or {}).get("prior_messages")
+        if pmsgs is not None:
+            raw_pm = json.dumps(pmsgs, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+            out["prior_messages"] = hashlib.sha256(raw_pm).hexdigest()[:16]
+        return out
 
     def task_hash(self) -> str:
-        # Intentionally EXCLUDES `self.seed` so hash changes measure REAL prompt/grader/env variation.
-        payload = {
+        # Intentionally EXCLUDES `self.seed` so hash changes measure REAL prompt/grader/env/asset variation.
+        payload: Dict[str, Any] = {
             "id": self.id,
             "pillar": self.pillar,
             "version": self.version,
@@ -322,6 +355,11 @@ class TaskSpec:
             "grader": self.grader,
             "tools": self.tools,
         }
+        if self.response_format is not None:
+            payload["response_format"] = self.response_format
+        assets = self.asset_hashes()
+        if assets:
+            payload["assets"] = assets
         raw = json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")
         return hashlib.sha256(raw).hexdigest()[:16]
 
@@ -357,6 +395,8 @@ class TelemetryRecord:
     itl_ms_p95: Optional[float] = None
     itl_ms_p99: Optional[float] = None
     stutter_count: int = 0
+    streamed: bool = True
+    decode_precision: str = "exact"  # exact | batched_proxy | non_streaming_proxy | unavailable
 
 
 def _itl_summary(gaps_ms: List[float], stutter_thresh_ms: float = 250.0) -> Tuple[Optional[float], Optional[float], Optional[float], int]:
@@ -1689,7 +1729,7 @@ def model_missing_api_key_env(model_id: str) -> Optional[str]:
 
 def all_models_with_backends() -> List[Tuple[str, str]]:
     """[(model_id, backend)] for every configured model (local + frontier)."""
-    return [(m.get("id"), m.get("backend") or "omlx")
+    return [(str(m.get("id")), str(m.get("backend") or "omlx"))
             for m in (MODELS_CONFIG.get("models") or []) if isinstance(m, dict) and m.get("id")]
 
 
@@ -1893,7 +1933,7 @@ class OpenAICompatClient:
         powermetrics: bool = False,
     ) -> Tuple[Dict[str, Any], TelemetryRecord]:
         use_prompted_tools = bool(tools) and self.tool_mode == "prompted"
-        eff_messages = inject_prompted_tools(messages, tools) if use_prompted_tools else messages
+        eff_messages = inject_prompted_tools(messages, tools or []) if use_prompted_tools else messages
         eff_tools = None if use_prompted_tools else tools
 
         # Native Anthropic / Gemini wire adapters
@@ -1930,25 +1970,30 @@ class OpenAICompatClient:
             cached = int(u.get("cached_tokens") or 0)
             fin = str(raw_res.get("finish_reason") or "stop")
             cost = estimate_cost_usd(model, pt, ct, MODELS_CONFIG, cached_tokens=cached)
-            gen_window = max(wall_s - (ttft_v or 0.0), 1e-4) if raw_res.get("streamed") else max(wall_s, 1e-4)
-            dec_tps = round(ct / gen_window, 1) if ct > 0 else None
+            gen_window = max(wall_s - (ttft_v or 0.0), 1e-4) if (raw_res.get("streamed") and ttft_v is not None) else max(wall_s, 1e-4)
+            is_streamed = bool(raw_res.get("streamed"))
+            dec_tps = round(max(ct - 1, 1) / gen_window, 1) if (is_streamed and ct >= 2 and ttft_v is not None) else None
+            dec_prec = "exact" if dec_tps is not None else ("non_streaming_proxy" if (not is_streamed and ct > 0) else "unavailable")
             itl50, itl95, itl99, stut = _itl_summary(list(raw_res.get("itl_ms") or []))
             tot_c = max(len(full_th) + len(clean_c), 1)
+            tok_method_native = "server_usage" if ct > 0 else "char_approx_low_confidence"
             th_tok = int(round(ct * (len(full_th) / tot_c))) if ct else max(0, len(full_th) // 4)
             ans_tok = max(0, ct - th_tok) if ct else max(0, len(clean_c) // 4)
             tel = TelemetryRecord(
                 wall_s=round(wall_s, 4),
-                ttft_s=round(ttft_v, 4) if ttft_v is not None else None,
+                ttft_s=round(ttft_v, 4) if (is_streamed and ttft_v is not None) else None,
                 prompt_tokens=pt, completion_tokens=ct,
                 thinking_chars=len(full_th), answer_chars=len(clean_c),
-                prefill_tps=round(pt / ttft_v, 1) if (ttft_v and ttft_v > 1e-4 and pt > 0) else None,
+                prefill_tps=round(pt / ttft_v, 1) if (is_streamed and ttft_v and ttft_v > 1e-4 and pt > 0) else None,
                 decode_tps=dec_tps, finish_reason=fin,
                 truncated_thinking=(fin == "length" and (len(clean_c) == 0 or unclosed) and len(tcs) == 0),
                 tool_calls=len(tcs), cached_tokens=cached,
                 thinking_tokens_est=th_tok, answer_tokens_est=ans_tok,
+                token_count_method=tok_method_native,
                 prefix_cache_hit_rate=(round(cached / pt, 4) if pt > 0 else None),
                 estimated_cost_usd=cost,
                 itl_ms_p50=itl50, itl_ms_p95=itl95, itl_ms_p99=itl99, stutter_count=stut,
+                streamed=is_streamed, decode_precision=dec_prec,
             )
             return {
                 "content": clean_c, "raw_content": raw_c, "reasoning": full_th,
@@ -2058,10 +2103,18 @@ class OpenAICompatClient:
                         if ch.get("finish_reason"):
                             finish_reason = str(ch["finish_reason"])
                         delta = ch.get("delta") or {}
-                        rc = delta.get("reasoning_content")
+                        rc = delta.get("reasoning_content") or delta.get("reasoning")
                         cc = delta.get("content")
                         tc_deltas = delta.get("tool_calls") or []
-                        if rc or cc or tc_deltas:
+                        has_tc_payload = any(
+                            isinstance(tcd, dict) and bool(
+                                tcd.get("id")
+                                or ((tcd.get("function") or {}).get("name"))
+                                or ((tcd.get("function") or {}).get("arguments"))
+                            )
+                            for tcd in tc_deltas
+                        )
+                        if (isinstance(rc, str) and len(rc) > 0) or (isinstance(cc, str) and len(cc) > 0) or has_tc_payload:
                             now_ns = time.perf_counter_ns()
                             if t_first_ns is None:
                                 t_first_ns = now_ns
@@ -2111,14 +2164,15 @@ class OpenAICompatClient:
         if prompt_tokens == 0:
             joined_in = " ".join(str(m.get("content", "")) for m in messages)
             prompt_tokens = max(1, int(round(len(joined_in) / 3.6)))
-        ttft_s = ((t_first_ns - t0_ns) / 1e9) if t_first_ns is not None else None
+        ttft_s = ((t_first_ns - t0_ns) / 1e9) if (eff_stream and t_first_ns is not None) else None
         prefill_tps = round(prompt_tokens / ttft_s, 1) if (ttft_s and ttft_s > 1e-4 and prompt_tokens > 0) else None
         decode_tps = None
-        if completion_tokens > 0:
-            if t_first_ns is not None and t_last_ns is not None and t_last_ns > t_first_ns:
-                decode_tps = round(max(completion_tokens - 1, 1) / ((t_last_ns - t_first_ns) / 1e9), 1)
-            elif wall_s > 1e-3:
-                decode_tps = round(completion_tokens / wall_s, 1)
+        decode_prec = "unavailable"
+        if eff_stream and completion_tokens >= 2 and t_first_ns is not None and t_last_ns is not None and t_last_ns > t_first_ns:
+            decode_tps = round((completion_tokens - 1) / ((t_last_ns - t_first_ns) / 1e9), 1)
+            decode_prec = "exact"
+        elif not eff_stream and completion_tokens > 0 and wall_s > 1e-3:
+            decode_prec = "non_streaming_proxy"
 
         raw_content = "".join(content_parts)
         if use_prompted_tools and not tool_calls:
@@ -2129,6 +2183,8 @@ class OpenAICompatClient:
         trunc_think = finish_reason == "length" and (len(clean_content) == 0 or unclosed) and len(tool_calls) == 0
 
         tot_chars = max(len(full_reasoning) + len(clean_content), 1)
+        if not completion_tokens:
+            token_method = "char_approx_low_confidence"
         think_tok_est = int(round(completion_tokens * (len(full_reasoning) / tot_chars))) if completion_tokens else max(0, len(full_reasoning) // 4)
         ans_tok_est = max(0, completion_tokens - think_tok_est) if completion_tokens else max(0, len(clean_content) // 4)
         est_cost = estimate_cost_usd(model, prompt_tokens, completion_tokens, MODELS_CONFIG, cached_tokens=cached_tokens)
@@ -2168,6 +2224,8 @@ class OpenAICompatClient:
             itl_ms_p95=itl95,
             itl_ms_p99=itl99,
             stutter_count=stut,
+            streamed=eff_stream,
+            decode_precision=decode_prec,
         )
         return response, tel
 
@@ -2414,8 +2472,13 @@ class MockOpenAIServer:
                         chunks.append({"choices": [{"delta": {"content": out["content"][mid:]}, "finish_reason": out.get("finish_reason", "stop")}]})
                     else:
                         chunks.append({"choices": [{"delta": {}, "finish_reason": out.get("finish_reason", "stop")}]})
-                    chunks.append({"choices": [], "usage": {"prompt_tokens": out.get("prompt_tokens", 20), "completion_tokens": out.get("completion_tokens", 10)}})
-                    for ch in chunks:
+                    u_raw = out.get("usage")
+                    u_out: Dict[str, Any] = u_raw if isinstance(u_raw, dict) else {}
+                    p_tok = u_out.get("prompt_tokens", out.get("prompt_tokens", 20))
+                    c_tok = u_out.get("completion_tokens", out.get("completion_tokens", 10))
+                    chunks_any: List[Dict[str, Any]] = list(chunks)
+                    chunks_any.append({"choices": [], "usage": {"prompt_tokens": p_tok, "completion_tokens": c_tok}})
+                    for ch in chunks_any:
                         time.sleep(0.01)
                         self.wfile.write(f"data: {json.dumps(ch)}\n\n".encode("utf-8"))
                         self.wfile.flush()
@@ -2426,9 +2489,13 @@ class MockOpenAIServer:
                         msg["reasoning_content"] = out["reasoning"]
                     if out.get("tool_calls"):
                         msg["tool_calls"] = out["tool_calls"]
+                    u_raw2 = out.get("usage")
+                    u_out2: Dict[str, Any] = u_raw2 if isinstance(u_raw2, dict) else {}
+                    p_tok = u_out2.get("prompt_tokens", out.get("prompt_tokens", 20))
+                    c_tok = u_out2.get("completion_tokens", out.get("completion_tokens", 10))
                     resp = {
                         "choices": [{"message": msg, "finish_reason": out.get("finish_reason", "stop")}],
-                        "usage": {"prompt_tokens": out.get("prompt_tokens", 20), "completion_tokens": out.get("completion_tokens", 10)},
+                        "usage": {"prompt_tokens": p_tok, "completion_tokens": c_tok},
                     }
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
@@ -2661,6 +2728,124 @@ class GraderRegistry:
         else:
             ok = raw == exp
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"got={raw!r} exp={exp!r}")
+
+    # 1b. json_exact (strict recursive JSON equality with separate content vs format compliance)
+    @staticmethod
+    def _grade_json_exact(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+        raw_full = str(resp.get("content") or "")
+        txt = raw_full.strip()
+        if not txt:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Empty JSON response", {"content_correct": False, "format_compliant": False})
+        if params.get("forbid_fences", True) and "```" in txt:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Forbidden markdown fences in JSON output", {"content_correct": False, "format_compliant": False})
+
+        # Strictly reject leading/trailing prose (must be a single JSON object or array)
+        if not ((txt.startswith("{") and txt.endswith("}")) or (txt.startswith("[") and txt.endswith("]"))):
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Non-JSON wrapper or trailing/leading prose", {"content_correct": False, "format_compliant": False})
+
+        ordered_keys_seen: List[Tuple[str, ...]] = []
+
+        def _strict_pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+            keys = [k for k, _ in pairs]
+            if len(set(keys)) != len(keys):
+                raise ValueError("duplicate_json_key")
+            ordered_keys_seen.append(tuple(keys))
+            return dict(pairs)
+
+        def _reject_constant(token: str) -> Any:
+            raise ValueError(f"invalid_json_constant:{token}")
+
+        try:
+            got_obj = json.loads(txt, object_pairs_hook=_strict_pairs, parse_constant=_reject_constant)
+        except ValueError as exc:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"Strict JSON parse rejected: {exc}", {"content_correct": False, "format_compliant": False})
+        except Exception as exc:
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, f"JSON parse error: {exc}", {"content_correct": False, "format_compliant": False})
+
+        if not isinstance(got_obj, (dict, list)):
+            return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Top-level JSON must be object or array", {"content_correct": False, "format_compliant": False})
+
+        exp_raw = params["expected"]
+        if isinstance(exp_raw, str):
+            exp_obj = json.loads(exp_raw, object_pairs_hook=_strict_pairs, parse_constant=_reject_constant)
+        else:
+            exp_obj = exp_raw
+
+        def _exact_eq(a: Any, b: Any, path: str = "$") -> Tuple[bool, str]:
+            # Strict Python type equality: catches bool vs int, int vs float, str vs int!
+            if type(a) is not type(b):
+                return False, f"type mismatch at {path}: got {type(a).__name__} ({a!r}), expected {type(b).__name__} ({b!r})"
+            if isinstance(a, dict):
+                ka, kb = set(a.keys()), set(b.keys())
+                if ka != kb:
+                    extra = sorted(ka - kb)
+                    missing = sorted(kb - ka)
+                    return False, f"key mismatch at {path}: extra={extra} missing={missing}"
+                for k in sorted(kb):
+                    ok_k, msg_k = _exact_eq(a[k], b[k], f"{path}.{k}")
+                    if not ok_k:
+                        return False, msg_k
+                return True, "ok"
+            if isinstance(a, list):
+                if len(a) != len(b):
+                    return False, f"array length mismatch at {path}: got {len(a)}, expected {len(b)}"
+                for idx_i, (va, vb) in enumerate(zip(a, b)):
+                    ok_i, msg_i = _exact_eq(va, vb, f"{path}[{idx_i}]")
+                    if not ok_i:
+                        return False, msg_i
+                return True, "ok"
+            if isinstance(a, float):
+                if math.isnan(a) or math.isinf(a):
+                    return False, f"non-finite float at {path}"
+                if a != b:
+                    return False, f"float mismatch at {path}: got {a!r}, expected {b!r}"
+                return True, "ok"
+            if a != b:
+                return False, f"value mismatch at {path}: got {a!r}, expected {b!r}"
+            return True, "ok"
+
+        content_ok, eq_msg = _exact_eq(got_obj, exp_obj)
+
+        # Evaluate explicit format compliance separately from semantic content correctness
+        format_ok = True
+        format_notes: List[str] = []
+        if params.get("require_key_order") and isinstance(got_obj, dict):
+            exp_order = list(params.get("expected_key_order") or (list(exp_obj.keys()) if isinstance(exp_obj, dict) else []))
+            got_order = list(got_obj.keys())
+            if got_order != exp_order:
+                format_ok = False
+                format_notes.append(f"key_order={got_order}!=expected={exp_order}")
+        if params.get("require_compact") or params.get("compact_preferred"):
+            compact_canonical = json.dumps(got_obj, ensure_ascii=False, separators=(",", ":"))
+            compact_ascii = json.dumps(got_obj, ensure_ascii=True, separators=(",", ":"))
+            is_compact = (txt == compact_canonical) or (txt == compact_ascii) or ("\n" not in txt and ": " not in txt and ", " not in txt)
+            if not is_compact:
+                format_ok = False
+                format_notes.append("not_compact_serialization")
+
+        strict_fmt = bool(params.get("strict_format", False))
+        passed = content_ok and (format_ok if strict_fmt else True)
+        if not content_ok:
+            reason = FailureReason.WRONG_ANSWER
+            det = f"json_exact content mismatch: {eq_msg}"
+        elif not passed:
+            reason = FailureReason.FORMAT_ERROR
+            det = f"json_exact content ok but strict format failed: {', '.join(format_notes)}"
+        else:
+            reason = FailureReason.NONE
+            det = "json_exact PASS" + (f" (format_note: {', '.join(format_notes)})" if format_notes else "")
+
+        return GradeOutcome(
+            passed=passed,
+            score=1.0 if passed else 0.0,
+            failure_reason=reason,
+            details=det,
+            submetrics={
+                "content_correct": content_ok,
+                "format_compliant": format_ok,
+                "strict_format": strict_fmt,
+            },
+        )
 
     # 2. math_sympy
     @staticmethod
@@ -2929,7 +3114,8 @@ class GraderRegistry:
     # 10. f1 / set_f1 (with optional FP penalty)
     @staticmethod
     def _grade_f1(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
-        pred_items = set(params.get("pred_override") if "pred_override" in params else re.findall(r"\b\w+\b", resp.get("content", "").lower()))
+        pred_raw = params.get("pred_override") if "pred_override" in params else re.findall(r"\b\w+\b", resp.get("content", "").lower())
+        pred_items = set(pred_raw or [])
         gold_items = set(params["gold"])
         tp = len(pred_items & gold_items)
         fp = len(pred_items - gold_items)

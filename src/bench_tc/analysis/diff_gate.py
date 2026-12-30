@@ -1,22 +1,25 @@
 """
-bench-tc Regression Gate (`bench-tc diff`) & Overthinking Analytics (ID-02).
+bench-tc Regression Gate (`bench-tc diff`) & Overthinking Analytics (ID-02, v2).
 
-Compares two saved runs (e.g. Q8_0 vs Q4_K_M, base vs DPO/SFT, oMLX v1 vs v2),
-computes exact task-level Regressions (PASS -> FAIL), Improvements (FAIL -> PASS),
-Exact McNemar p-values, paired bootstrap 95% CIs, hardware/cost deltas, and
-test-time compute / overthinking efficiency metrics.
+Built on the unified `bench_tc.core.comparison.compare_models()` engine:
+  - Strict `delta = B - A` direction across Composite, Simple Accuracy, per-pillar
+    deltas, telemetry deltas, and 95% confidence intervals (antisymmetric on A/B swap).
+  - Preserves continuous multi-sample proportions (e.g. 0 -> 0.66) without binary collapse.
+  - Rejects incompatible or zero-overlap runs in CI (`--fail-on-drop`).
+  - Reproducible thinking-budget sweeps (e.g. 2K / 4K / 8K) measuring extra correct answers
+    per +1,000 tokens and per minute, strictly separated from canonical pass@1.
 """
 from __future__ import annotations
 
-import collections
 import json
 import pathlib
 from typing import Any, Dict, List, Optional, Tuple
 
-from bench_tc.core.stats import paired_comparison
+from bench_tc.agents.chaos import compute_chaos_resilience_index
+from bench_tc.core.comparison import compare_models
 
 
-def _load_model_entry(path: pathlib.Path, model_filter: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
+def _load_model_entry(path: pathlib.Path, model_filter: Optional[str] = None) -> Tuple[str, Dict[str, Any], Dict[str, Any]]:
     p = pathlib.Path(path)
     if p.is_dir():
         p = p / "results.json"
@@ -30,7 +33,14 @@ def _load_model_entry(path: pathlib.Path, model_filter: Optional[str] = None) ->
         if not hits:
             raise ValueError(f"Model '{model_filter}' not found in {p}")
         chosen = hits[0]
-    return str(data.get("run_id") or p.parent.name), chosen
+    meta = {
+        "run_id": str(data.get("run_id") or p.parent.name),
+        "version": data.get("version"),
+        "protocol_version": data.get("protocol_version") or data.get("version"),
+        "seed": data.get("seed"),
+        "grader_version": data.get("grader_version"),
+    }
+    return meta["run_id"], chosen, meta
 
 
 def analyze_overthinking(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -50,7 +60,8 @@ def analyze_overthinking(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     b_rows: Dict[str, List[float]] = {lbl: [] for lbl, _, _ in buckets_def}
 
     for t in scored:
-        ok = float(t["pass_at_1"]) >= 1.0
+        pass_rate = float(t["pass_at_1"])
+        ok = pass_rate >= 1.0 - 1e-9
         th = int(t.get("thinking_tokens_est") or 0)
         ans = int(t.get("answer_tokens_est") or max(0, int(t.get("completion_tokens") or 0) - th))
         total_think += th
@@ -63,12 +74,12 @@ def analyze_overthinking(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
             trunc_n += 1
         for lbl, lo, hi in buckets_def:
             if lo <= th <= hi:
-                b_rows[lbl].append(1.0 if ok else 0.0)
+                b_rows[lbl].append(pass_rate)
                 break
 
-    acc_pct = (100.0 * passed_n / len(scored)) if scored else 0.0
+    acc_pct = (100.0 * sum(float(t["pass_at_1"]) for t in scored) / len(scored)) if scored else 0.0
     ratio = round(total_think / max(total_ans, 1), 3)
-    acc_per_1k = round(acc_pct / max(total_think / 1000.0, 0.001), 3) if total_think > 0 else acc_pct
+    acc_per_1k = round(acc_pct / max(total_think / 1000.0, 0.001), 3) if total_think > 0 else round(acc_pct, 3)
     buckets_out = [
         {
             "bucket": lbl,
@@ -80,6 +91,7 @@ def analyze_overthinking(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     ]
     return {
         "scored_tasks": len(scored),
+        "passed_tasks": passed_n,
         "thinking_tokens_total": total_think,
         "answer_tokens_total": total_ans,
         "wasted_thinking_tokens": wasted_think,
@@ -97,141 +109,166 @@ def diff_runs(
     *,
     model_a: Optional[str] = None,
     model_b: Optional[str] = None,
+    delta_threshold: float = 1.0,
+    resamples: int = 5000,
+    seed: int = 42,
 ) -> Dict[str, Any]:
-    """Compare baseline run_a against candidate run_b with exact task diffs & McNemar p-value."""
-    rid_a, ma = _load_model_entry(run_a, model_a)
-    rid_b, mb = _load_model_entry(run_b, model_b)
+    """
+    Compare baseline run_a (A) against candidate run_b (B) in strict `B - A` direction.
+    Delegates all scoring, bootstrap CIs, McNemar, and verdicts to `compare_models`.
+    """
+    rid_a, ma, meta_a = _load_model_entry(run_a, model_a)
+    rid_b, mb, meta_b = _load_model_entry(run_b, model_b)
 
     tasks_a = ma.get("tasks") or []
     tasks_b = mb.get("tasks") or []
+    cmp = compare_models(
+        ma,
+        mb,
+        run_meta_a=meta_a,
+        run_meta_b=meta_b,
+        delta_threshold=delta_threshold,
+        resamples=resamples,
+        seed=seed,
+    )
+
+    regressions = [
+        {
+            "task_id": d["task_id"],
+            "pillar": d["pillar"],
+            "pass_a": d["pass_a"],
+            "pass_b": d["pass_b"],
+            "delta": d["delta"],
+            "reason_b": d["reason_b"],
+            "details_b": d["details_b"],
+        }
+        for d in cmp.disagreements["a_wins"]
+    ]
+    improvements = [
+        {
+            "task_id": d["task_id"],
+            "pillar": d["pillar"],
+            "pass_a": d["pass_a"],
+            "pass_b": d["pass_b"],
+            "delta": d["delta"],
+            "reason_a": d["reason_a"],
+        }
+        for d in cmp.disagreements["b_wins"]
+    ]
+
+    # Paired clean vs chaos resilience on matched common tasks using consistent ratio & pct
     map_a = {t["task_id"]: t for t in tasks_a if t.get("pass_at_1") is not None}
     map_b = {t["task_id"]: t for t in tasks_b if t.get("pass_at_1") is not None}
-    common = sorted(set(map_a) & set(map_b))
-
-    regressions: List[Dict[str, Any]] = []
-    improvements: List[Dict[str, Any]] = []
-    unchanged_pass = 0
-    unchanged_fail = 0
-    pillar_a: Dict[str, List[float]] = collections.defaultdict(list)
-    pillar_b: Dict[str, List[float]] = collections.defaultdict(list)
-
-    for tid in common:
-        ta, tb = map_a[tid], map_b[tid]
-        pa = float(ta["pass_at_1"]) >= 1.0
-        pb = float(tb["pass_at_1"]) >= 1.0
-        pid = str(ta.get("pillar") or tb.get("pillar") or "?")
-        pillar_a[pid].append(1.0 if pa else 0.0)
-        pillar_b[pid].append(1.0 if pb else 0.0)
-        if pa and not pb:
-            regressions.append({
-                "task_id": tid,
-                "pillar": pid,
-                "reason_b": tb.get("failure_reason", "wrong_answer"),
-                "details_b": str(tb.get("details", ""))[:140],
-            })
-        elif (not pa) and pb:
-            improvements.append({
-                "task_id": tid,
-                "pillar": pid,
-                "reason_a": ta.get("failure_reason", "wrong_answer"),
-            })
-        elif pa and pb:
-            unchanged_pass += 1
-        else:
-            unchanged_fail += 1
-
-    cmp = paired_comparison(ma.get("model", rid_a), tasks_a, mb.get("model", rid_b), tasks_b)
-    sa = (ma.get("summary") or {}).get("indices") or {}
-    sb = (mb.get("summary") or {}).get("indices") or {}
-    comp_a = float(sa.get("composite") or 0.0)
-    comp_b = float(sb.get("composite") or 0.0)
-    delta_comp = round(comp_b - comp_a, 2)
-
-    tel_a = (ma.get("summary") or {}).get("telemetry") or {}
-    tel_b = (mb.get("summary") or {}).get("telemetry") or {}
-
-    def _d(k: str, fallback: Optional[str] = None) -> Optional[float]:
-        va = tel_a.get(k) if tel_a.get(k) is not None else (tel_a.get(fallback) if fallback else None)
-        vb = tel_b.get(k) if tel_b.get(k) is not None else (tel_b.get(fallback) if fallback else None)
-        if isinstance(va, (int, float)) and isinstance(vb, (int, float)):
-            return round(float(vb) - float(va), 4)
-        return None
-
-    pillar_deltas: Dict[str, Dict[str, float]] = {}
-    for pid in sorted(set(pillar_a) | set(pillar_b)):
-        va = round(100.0 * sum(pillar_a[pid]) / max(len(pillar_a[pid]), 1), 2)
-        vb = round(100.0 * sum(pillar_b[pid]) / max(len(pillar_b[pid]), 1), 2)
-        pillar_deltas[pid] = {"a": va, "b": vb, "delta": round(vb - va, 2)}
-
     chaos_rows_b = [t for t in tasks_b if t.get("chaos_profile") or int(t.get("chaos_faults_injected") or 0) > 0]
     chaos_resilience: Optional[Dict[str, Any]] = None
     if chaos_rows_b:
+        paired_chaos_ids = [t["task_id"] for t in chaos_rows_b if t["task_id"] in map_a and t["task_id"] in map_b]
+        if paired_chaos_ids:
+            clean_paired = 100.0 * sum(float(map_a[k]["pass_at_1"]) for k in paired_chaos_ids) / len(paired_chaos_ids)
+            chaos_paired = 100.0 * sum(float(map_b[k]["pass_at_1"]) for k in paired_chaos_ids) / len(paired_chaos_ids)
+        else:
+            clean_paired = cmp.score_a or 0.0
+            chaos_paired = cmp.score_b or 0.0
+        res_ratio = compute_chaos_resilience_index(clean_paired, chaos_paired)
         faults_tot = sum(int(t.get("chaos_faults_injected") or 0) for t in chaos_rows_b)
         inj_rows = [t for t in chaos_rows_b if t.get("transient_error_injected") or int(t.get("chaos_faults_injected") or 0) > 0]
         rec_rows = [t for t in inj_rows if t.get("recovered_from_transient_error")]
-        res_idx = round(100.0 * comp_b / comp_a, 2) if comp_a > 0 else None
         chaos_resilience = {
             "chaos_profile": next((str(t["chaos_profile"]) for t in chaos_rows_b if t.get("chaos_profile")), "active"),
-            "resilience_index_pct": res_idx,
+            "paired_tasks": len(paired_chaos_ids),
+            "clean_paired_pct": round(clean_paired, 2),
+            "chaos_paired_pct": round(chaos_paired, 2),
+            "resilience_ratio": res_ratio,
+            "resilience_index_pct": round(res_ratio * 100.0, 2) if clean_paired > 1e-9 else None,
             "faults_injected_total": faults_tot,
+            "fault_injected_tasks": len(inj_rows),
             "recovery_rate_pct": round(100.0 * len(rec_rows) / max(len(inj_rows), 1), 2) if inj_rows else None,
         }
 
+    # Prefer full model summary composites when common overlap is 0 so callers still see baseline/candidate scores
+    sa_idx = ((ma.get("summary") or {}).get("indices") or {}).get("composite")
+    sb_idx = ((mb.get("summary") or {}).get("indices") or {}).get("composite")
+    comp_a = cmp.score_a if cmp.score_a is not None else (float(sa_idx) if isinstance(sa_idx, (int, float)) else None)
+    comp_b = cmp.score_b if cmp.score_b is not None else (float(sb_idx) if isinstance(sb_idx, (int, float)) else None)
+    delta_comp = cmp.delta if cmp.delta is not None else (round(comp_b - comp_a, 2) if (comp_a is not None and comp_b is not None) else None)
+
     return {
+        "direction": "B - A",
+        "metric": cmp.metric_name,
         "run_a": rid_a,
         "run_b": rid_b,
-        "model_a": ma.get("model", rid_a),
-        "model_b": mb.get("model", rid_b),
-        "common_tasks": len(common),
+        "model_a": cmp.model_a,
+        "model_b": cmp.model_b,
+        "protocol_compatible": cmp.protocol_compatible,
+        "incompatibility_reasons": cmp.incompatibility_reasons,
+        "verdict_code": cmp.verdict_code.value,
+        "winner": cmp.winner,
+        "verdict_en": cmp.verdict_en,
+        "verdict_el": cmp.verdict_el,
+        "reason_en": cmp.reason_en,
+        "reason_el": cmp.reason_el,
+        "common_tasks": cmp.coverage["common_tasks"],
+        "weighted_rows": cmp.coverage["weighted_rows"],
+        "base_tasks": cmp.coverage["base_tasks"],
         "composite_a": comp_a,
         "composite_b": comp_b,
         "delta_composite": delta_comp,
-        "mcnemar_p": cmp["mcnemar_p"],
-        "significant_05": cmp["significant_05"],
-        "ci_95_diff": cmp["ci_95_pp"],
+        "unrounded_delta_composite": cmp.unrounded_delta,
+        "ci_95_diff": cmp.ci_95 if cmp.ci_95 is not None else [0.0, 0.0],
+        "simple_accuracy_a": cmp.simple_accuracy_a,
+        "simple_accuracy_b": cmp.simple_accuracy_b,
+        "simple_accuracy_delta_pp": cmp.simple_accuracy_delta_pp,
+        "simple_accuracy_ci_95_pp": cmp.simple_accuracy_ci_95_pp,
+        "mcnemar_p": cmp.mcnemar.get("p_value") if cmp.mcnemar.get("applicable") else None,
+        "mcnemar_applicable": bool(cmp.mcnemar.get("applicable")),
+        "mcnemar_method": cmp.mcnemar.get("method"),
+        "significant_05": bool(cmp.mcnemar.get("significant_05")),
         "regressions": regressions,
         "improvements": improvements,
-        "unchanged_pass": unchanged_pass,
-        "unchanged_fail": unchanged_fail,
-        "pillar_deltas": pillar_deltas,
-        "telemetry_deltas": {
-            "decode_tps_p50": _d("decode_tps_p50"),
-            "ttft_p50_s": _d("ttft_p50_s"),
-            "peak_vram_gb": _d("peak_vram_gb"),
-            "estimated_cost_usd": _d("total_cost_usd", "estimated_cost_usd"),
-        },
+        "unchanged_pass": cmp.coverage["unchanged_pass"],
+        "unchanged_fail": cmp.coverage["unchanged_fail"],
+        "pillar_deltas": cmp.pillar_deltas,
+        "p17_comparison": cmp.p17_comparison,
+        "telemetry_deltas": cmp.telemetry_deltas,
         "overthinking_a": analyze_overthinking(tasks_a),
         "overthinking_b": analyze_overthinking(tasks_b),
         "chaos_resilience": chaos_resilience,
+        "comparison": cmp.to_dict(),
     }
 
 
 def render_diff_markdown(rep: Dict[str, Any]) -> str:
-    sig = "SIGNIFICANT (p < 0.05)" if rep["significant_05"] else "not significant"
+    ca_s = f"{rep['composite_a']:.2f}" if isinstance(rep.get("composite_a"), (int, float)) else "N/A"
+    cb_s = f"{rep['composite_b']:.2f}" if isinstance(rep.get("composite_b"), (int, float)) else "N/A"
+    dc_s = f"{rep['delta_composite']:+.2f} pts" if isinstance(rep.get("delta_composite"), (int, float)) else "N/A"
+    ci_s = str(rep.get("ci_95_diff")) if rep.get("ci_95_diff") is not None else "N/A"
+    mc_s = f"McNemar ({rep.get('mcnemar_method')}) `p={rep['mcnemar_p']}`" if rep.get("mcnemar_applicable") else "McNemar N/A (non-binary or empty)"
+
     lines = [
-        f"# bench-tc Regression Diff: `{rep['model_a']}` → `{rep['model_b']}`",
+        f"# bench-tc Regression Diff (`B − A`): `{rep['model_a']}` → `{rep['model_b']}`",
         "",
-        f"- **Baseline (A):** `{rep['run_a']}` (`{rep['model_a']}`) — Composite **{rep['composite_a']:.2f}**",
-        f"- **Candidate (B):** `{rep['run_b']}` (`{rep['model_b']}`) — Composite **{rep['composite_b']:.2f}**",
-        f"- **Delta:** **{rep['delta_composite']:+.2f} pts** · Exact McNemar `p={rep['mcnemar_p']}` ({sig}) · 95% CI `{rep['ci_95_diff']}`",
-        f"- **Task Transitions ({rep['common_tasks']} common):** Regressions **{len(rep['regressions'])}** · Improvements **{len(rep['improvements'])}** · Unchanged Pass `{rep['unchanged_pass']}` · Unchanged Fail `{rep['unchanged_fail']}`",
+        f"- **Decision:** **{rep['verdict_en']}** (`{rep['verdict_code']}`) — {rep['reason_en']}",
+        f"- **Baseline (A):** `{rep['run_a']}` (`{rep['model_a']}`) — Composite **{ca_s}**",
+        f"- **Candidate (B):** `{rep['run_b']}` (`{rep['model_b']}`) — Composite **{cb_s}**",
+        f"- **Composite Delta (B − A):** **{dc_s}** · Paired Stratified 95% CI `{ci_s}` · {mc_s}",
+        f"- **Coverage:** `{rep['common_tasks']} common` ({rep.get('weighted_rows', 0)} weighted rows across {rep.get('base_tasks', 0)} base tasks) · Regressions **{len(rep['regressions'])}** · Improvements **{len(rep['improvements'])}** · Unchanged Pass `{rep['unchanged_pass']}` · Unchanged Fail `{rep['unchanged_fail']}`",
         "",
-        "## Per-Pillar Delta",
-        "| Pillar | Baseline A | Candidate B | Delta |",
-        "| --- | ---: | ---: | ---: |",
+        "## Per-Pillar Delta (`B − A`)",
+        "| Pillar | Baseline A | Candidate B | Delta (B − A) | Pairs |",
+        "| --- | ---: | ---: | ---: | ---: |",
     ]
     for pid, dv in rep["pillar_deltas"].items():
-        lines.append(f"| `{pid.upper()}` | {dv['a']:.2f} | {dv['b']:.2f} | {dv['delta']:+.2f} |")
+        lines.append(f"| `{pid.upper()}` | {dv['a']:.2f} | {dv['b']:.2f} | {dv['delta']:+.2f} | {dv.get('n_pairs', '—')} |")
 
     if rep["regressions"]:
-        lines += ["", "## Regressions (`PASS → FAIL`)", "| Task | Pillar | Reason | Details |", "| --- | --- | --- | --- |"]
+        lines += ["", "## Regressions (`A > B`)", "| Task | Pillar | A -> B | Reason (B) | Details |", "| --- | --- | --- | --- | --- |"]
         for r in rep["regressions"][:40]:
-            lines.append(f"| `{r['task_id']}` | `{r['pillar'].upper()}` | `{r['reason_b']}` | {r['details_b'].replace('|', '/')} |")
+            lines.append(f"| `{r['task_id']}` | `{r['pillar'].upper()}` | {r.get('pass_a', 1):.2f} -> {r.get('pass_b', 0):.2f} | `{r['reason_b']}` | {r['details_b'].replace('|', '/')} |")
 
     if rep["improvements"]:
-        lines += ["", "## Improvements (`FAIL → PASS`)", "| Task | Pillar | Previous Failure |", "| --- | --- | --- |"]
+        lines += ["", "## Improvements (`B > A`)", "| Task | Pillar | A -> B | Previous Failure |", "| --- | --- | --- | --- |"]
         for r in rep["improvements"][:40]:
-            lines.append(f"| `{r['task_id']}` | `{r['pillar'].upper()}` | `{r['reason_a']}` |")
+            lines.append(f"| `{r['task_id']}` | `{r['pillar'].upper()}` | {r.get('pass_a', 0):.2f} -> {r.get('pass_b', 1):.2f} | `{r['reason_a']}` |")
 
     ot_a, ot_b = rep["overthinking_a"], rep["overthinking_b"]
     lines += [
@@ -248,28 +285,69 @@ def render_diff_markdown(rep: Dict[str, Any]) -> str:
     if cr:
         lines += [
             "",
-            "## Chaos Resilience Index (Clean vs Chaos)",
-            f"- **Chaos Profile:** `{cr['chaos_profile']}`",
-            f"- **Resilience Index (B / A):** `{cr['resilience_index_pct']}%`",
+            "## Chaos Resilience Index (Paired Clean vs Chaos)",
+            f"- **Chaos Profile:** `{cr['chaos_profile']}` ({cr['paired_tasks']} paired tasks)",
+            f"- **Resilience Index (B / A):** `{cr['resilience_index_pct']}%` (ratio `{cr['resilience_ratio']}`)",
             f"- **Total Faults Injected:** `{cr['faults_injected_total']}` · **Tool Recovery Rate:** `{cr['recovery_rate_pct']}%`",
         ]
     return "\n".join(lines) + "\n"
 
 
+def compute_thinking_budget_gains(sweep_rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Compute marginal gain of increasing thinking budget (e.g. 2048 -> 4096 -> 8192):
+      - extra correct answers vs baseline budget
+      - extra correct answers per +1,000 additional completion tokens
+      - extra correct answers per additional wall minute
+    Diagnostic only — NEVER overwrites canonical pass@1!
+    """
+    if not sweep_rows:
+        return []
+    ordered = sorted(sweep_rows, key=lambda r: int(r["max_tokens"]))
+    out: List[Dict[str, Any]] = []
+    prev: Optional[Dict[str, Any]] = None
+    for row in ordered:
+        ot = row.get("overthinking") or {}
+        solved = float(row.get("solved_tasks", ot.get("passed_tasks", 0)))
+        tot_tok = int(row.get("total_completion_tokens", (ot.get("thinking_tokens_total", 0) + ot.get("answer_tokens_total", 0))))
+        wall_s = float(row.get("total_wall_s", 0.0))
+        entry = dict(row)
+        entry["diagnostic_only"] = True
+        if prev is None:
+            entry["delta_solved"] = 0.0
+            entry["extra_solved_per_1k_tokens"] = None
+            entry["extra_solved_per_min"] = None
+        else:
+            d_solved = round(solved - prev["solved"], 4)
+            d_tok = tot_tok - prev["tokens"]
+            d_min = (wall_s - prev["wall_s"]) / 60.0
+            entry["delta_solved"] = d_solved
+            entry["extra_solved_per_1k_tokens"] = round(d_solved / (d_tok / 1000.0), 4) if d_tok > 0 else None
+            entry["extra_solved_per_min"] = round(d_solved / d_min, 4) if d_min > 1e-6 else None
+        out.append(entry)
+        prev = {"solved": solved, "tokens": tot_tok, "wall_s": wall_s}
+    return out
+
+
 def render_thinking_sweep_markdown(model: str, sweep_rows: List[Dict[str, Any]]) -> str:
     """Render Accuracy vs Thinking Token Budget scaling table (`--sweep-max-tokens`, ID-02)."""
+    enriched = compute_thinking_budget_gains(sweep_rows)
     lines = [
-        f"# bench-tc Test-Time Compute Scaling Curve — `{model}`",
+        f"# bench-tc Test-Time Compute Scaling Curve (Diagnostic) — `{model}`",
         "",
-        "| Max Tokens | Composite | Scored | Wasted Thinking Tok | Think/Answer Ratio | Acc / 1K Think Tok | Truncation % |",
-        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "> Diagnostic repeat sweep only — does NOT replace canonical `pass@1`.",
+        "",
+        "| Max Tokens | Composite | Scored | Δ Solved | +Solved / 1K Extra Tok | +Solved / Extra Min | Wasted Thinking Tok | Truncation % |",
+        "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
-    for r in sweep_rows:
+    for r in enriched:
         ot = r["overthinking"]
+        comp_s = f"{r['composite']:.2f}" if isinstance(r.get("composite"), (int, float)) else "N/A"
+        e_tok = f"{r['extra_solved_per_1k_tokens']:+.3f}" if r.get("extra_solved_per_1k_tokens") is not None else "—"
+        e_min = f"{r['extra_solved_per_min']:+.3f}" if r.get("extra_solved_per_min") is not None else "—"
         lines.append(
-            f"| {r['max_tokens']} | **{r['composite']:.2f}** | {ot['scored_tasks']} | "
-            f"{ot['wasted_thinking_tokens']} ({ot['wasted_thinking_pct']}%) | "
-            f"{ot['thinking_to_answer_ratio']}x | {ot['accuracy_per_1k_thinking_tokens']} | {ot['truncation_rate_pct']}% |"
+            f"| {r['max_tokens']} | **{comp_s}** | {ot['scored_tasks']} | {r['delta_solved']:+.2f} | "
+            f"{e_tok} | {e_min} | {ot['wasted_thinking_tokens']} ({ot['wasted_thinking_pct']}%) | {ot['truncation_rate_pct']}% |"
         )
     return "\n".join(lines) + "\n"
 
@@ -290,7 +368,7 @@ def run_thinking_sweep(
     concurrency: int = 0,
     tool_mode: str = "native",
 ) -> Dict[str, Any]:
-    """Run Accuracy vs Thinking Compute scaling sweep across multiple max_tokens budgets (ID-02)."""
+    """Run reproducible Accuracy vs Thinking Compute scaling sweep across max_tokens budgets (e.g. 2048,4096,8192)."""
     from bench_tc import runner as w6
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -319,17 +397,25 @@ def run_thinking_sweep(
             for mr in doc.get("models") or []:
                 m_id = str(mr.get("model") or "")
                 if m_id in per_model:
+                    trows = mr.get("tasks") or []
+                    ot = analyze_overthinking(trows)
+                    tot_ctok = sum(int(t.get("completion_tokens") or 0) for t in trows if t.get("pass_at_1") is not None)
+                    tot_wall = sum(float(t.get("wall_s") or 0.0) for t in trows if t.get("pass_at_1") is not None)
                     per_model[m_id].append({
                         "max_tokens": int(tok_budget),
-                        "composite": float((mr.get("summary") or {}).get("indices", {}).get("composite") or 0.0),
-                        "overthinking": analyze_overthinking(mr.get("tasks") or []),
+                        "composite": (mr.get("summary") or {}).get("indices", {}).get("composite"),
+                        "solved_tasks": sum(float(t["pass_at_1"]) for t in trows if t.get("pass_at_1") is not None),
+                        "total_completion_tokens": tot_ctok,
+                        "total_wall_s": round(tot_wall, 3),
+                        "overthinking": ot,
                     })
 
-    md_parts = [render_thinking_sweep_markdown(m, rows) for m, rows in per_model.items() if rows]
+    enriched_models = {m: compute_thinking_budget_gains(rows) for m, rows in per_model.items() if rows}
+    md_parts = [render_thinking_sweep_markdown(m, rows) for m, rows in enriched_models.items()]
     md_path = out_dir / "thinking_sweep.md"
     json_path = out_dir / "thinking_sweep.json"
     md_path.write_text("\n".join(md_parts), encoding="utf-8")
-    payload = {"budgets": budgets, "models": per_model}
+    payload = {"diagnostic_only": True, "budgets": budgets, "models": enriched_models}
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"[THINK-SWEEP] Wrote {md_path} and {json_path}")
     return payload
@@ -346,7 +432,13 @@ def cmd_diff(
 ) -> int:
     rep = diff_runs(run_a, run_b, model_a=model_a, model_b=model_b)
     md = render_diff_markdown(rep)
-    print(f"\n[DIFF] {rep['model_a']} ({rep['composite_a']:.2f}) -> {rep['model_b']} ({rep['composite_b']:.2f}) | delta={rep['delta_composite']:+.2f} | McNemar p={rep['mcnemar_p']} | regressions={len(rep['regressions'])} improvements={len(rep['improvements'])}")
+    ca_s = f"{rep['composite_a']:.2f}" if isinstance(rep.get("composite_a"), (int, float)) else "N/A"
+    cb_s = f"{rep['composite_b']:.2f}" if isinstance(rep.get("composite_b"), (int, float)) else "N/A"
+    dc_s = f"{rep['delta_composite']:+.2f}" if isinstance(rep.get("delta_composite"), (int, float)) else "N/A"
+    print(
+        f"\n[DIFF] {rep['model_a']} ({ca_s}) -> {rep['model_b']} ({cb_s}) | B-A={dc_s} | CI95={rep['ci_95_diff']} "
+        f"| verdict={rep['verdict_code']} | McNemar p={rep['mcnemar_p']} | regressions={len(rep['regressions'])} improvements={len(rep['improvements'])}"
+    )
     ot_a, ot_b = rep["overthinking_a"], rep["overthinking_b"]
     print(
         f"[OVERTHINK] A: wasted={ot_a['wasted_thinking_tokens']} ({ot_a['wasted_thinking_pct']}%) ratio={ot_a['thinking_to_answer_ratio']}x "
@@ -359,7 +451,11 @@ def cmd_diff(
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(md, encoding="utf-8")
         print(f"[DIFF] wrote {out_path}")
-    if fail_on_drop is not None and rep["delta_composite"] < -abs(float(fail_on_drop)):
-        print(f"[DIFF-GATE] FAILED: Composite dropped by {rep['delta_composite']:+.2f} pts (threshold -{abs(fail_on_drop):.2f}).")
-        return 1
+    if fail_on_drop is not None:
+        if not rep["protocol_compatible"] or rep["common_tasks"] == 0 or rep["delta_composite"] is None:
+            print(f"[DIFF-GATE] FAILED: incompatible or empty comparison (compatible={rep['protocol_compatible']}, common={rep['common_tasks']}).")
+            return 1
+        if rep["delta_composite"] < -abs(float(fail_on_drop)):
+            print(f"[DIFF-GATE] FAILED: Composite dropped by {rep['delta_composite']:+.2f} pts (threshold -{abs(fail_on_drop):.2f}).")
+            return 1
     return 0
