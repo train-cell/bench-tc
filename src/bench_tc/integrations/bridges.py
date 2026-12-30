@@ -1,8 +1,10 @@
 """
-Ecosystem Bridges (`ID-18`):
+Ecosystem Bridges (`ID-18`, v2):
   - HuggingFace Hub `model-index` Model Card export (`bench-tc export-hf`)
   - Obsidian Dataview-ready Vault note export (`bench-tc export-obsidian`)
-  - Inspect AI / lm-eval bidirectional JSON converter (`bench-tc export-inspect`)
+  - Inspect AI / lm-eval lossless round-trip JSON converter (`export-inspect` / `import-inspect`)
+    preserving real `0.0` scores, `None`/N/A skips, `estimated_cost_usd`, `task_hash`,
+    `status`, and explicit `lossiness_notes`!
   - MLflow REST & Weights & Biases experiment logger (`bench-tc log-tracking`)
 """
 from __future__ import annotations
@@ -74,7 +76,7 @@ def export_hf_model_card(results_path: pathlib.Path, out_path: pathlib.Path, mod
 
 
 def export_obsidian_vault_note(results_path: pathlib.Path, vault_dir: pathlib.Path) -> pathlib.Path:
-    """Export Dataview-ready Obsidian Markdown note with YAML frontmatter."""
+    """Export Dataview-ready Obsidian Markdown note with YAML frontmatter (preserving real 0.0 and None)."""
     doc = _load_doc(results_path)
     run_id = str(doc.get("run_id") or "run")
     models = doc.get("models") or []
@@ -100,7 +102,7 @@ def export_obsidian_vault_note(results_path: pathlib.Path, vault_dir: pathlib.Pa
         "coding": idx.get("coding"),
         "multimodal": idx.get("multimodal"),
         "decode_tps_p50": tel.get("decode_tps_p50"),
-        "estimated_cost_usd": float(raw_cost) if isinstance(raw_cost, (int, float)) else 0.0,
+        "estimated_cost_usd": float(raw_cost) if isinstance(raw_cost, (int, float)) else None,
         "seed": doc.get("seed", 42),
         "tags": ["benchmark", "bench-tc", "llm-eval"],
     }
@@ -116,36 +118,69 @@ def export_obsidian_vault_note(results_path: pathlib.Path, vault_dir: pathlib.Pa
     ]
     for mr in models:
         ix = (mr.get("summary") or {}).get("indices") or {}
-        lines.append(f"| `{mr['model']}` | **{ix.get('composite')}** | {ix.get('intelligence')} | {ix.get('agentic')} | {ix.get('coding')} | {ix.get('multimodal')} |")
+        lines.append(
+            f"| `{mr['model']}` | **{ix.get('composite')}** | {ix.get('intelligence')} | "
+            f"{ix.get('agentic')} | {ix.get('coding')} | {ix.get('multimodal')} |"
+        )
     dest.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return dest
 
 
 def export_inspect_ai_log(results_path: pathlib.Path, out_path: pathlib.Path) -> pathlib.Path:
-    """Convert bench-tc results.json to an Inspect AI / lm-eval compatible JSON eval log."""
+    """
+    Convert bench-tc results.json to an Inspect AI / lm-eval compatible JSON eval log,
+    explicitly preserving `0.0` vs `None` (skipped/N/A), `estimated_cost_usd`, `task_hash`,
+    `status`, `execution_status`, `grade_status`, and `lossiness_notes`.
+    """
     doc = _load_doc(results_path)
     models = doc.get("models") or []
     mr: Dict[str, Any] = models[0] if models else {"model": "unknown", "tasks": [], "summary": {}}
     samples = []
-    for i, t in enumerate(mr.get("tasks") or [], 1):
+    for t in mr.get("tasks") or []:
+        raw_val = t.get("pass_at_1")
+        # Strictly distinguish 0.0 (real fail) from None (skipped/N/A/infra_error)
+        score_val: Optional[float] = float(raw_val) if isinstance(raw_val, (int, float)) else None
         samples.append({
             "id": t.get("task_id"),
             "epoch": 1,
-            "metadata": {"pillar": t.get("pillar"), "failure_reason": t.get("failure_reason")},
-            "scores": {"deterministic": {"value": t.get("pass_at_1"), "explanation": t.get("details", "")}},
-            "usage": {"input_tokens": t.get("prompt_tokens", 0), "output_tokens": t.get("completion_tokens", 0)},
+            "metadata": {
+                "pillar": t.get("pillar"),
+                "failure_reason": t.get("failure_reason"),
+                "status": t.get("status"),
+                "execution_status": t.get("execution_status"),
+                "grade_status": t.get("grade_status"),
+                "task_hash": t.get("task_hash"),
+                "estimated_cost_usd": t.get("estimated_cost_usd"),
+                "wall_s": t.get("wall_s"),
+                "ttft_s": t.get("ttft_s"),
+                "decode_tps": t.get("decode_tps"),
+            },
+            "scores": {
+                "deterministic": {
+                    "value": score_val,
+                    "explanation": t.get("details", ""),
+                }
+            },
+            "usage": {
+                "input_tokens": int(t.get("prompt_tokens") or 0),
+                "output_tokens": int(t.get("completion_tokens") or 0),
+            },
         })
     mr_sum: Dict[str, Any] = mr.get("summary") or {}
     results_metrics = mr_sum.get("indices") or {}
     log = {
         "version": 2,
         "status": "success",
+        "lossiness_notes": [
+            "Inspect AI bridge preserves per-task pass_at_1 (distinguishing 0.0 from None/skipped), status, task_hash, tokens, and estimated_cost_usd.",
+            "Raw multi-turn tool traces and full private prompt/response bodies are intentionally omitted from portable eval logs.",
+        ],
         "eval": {
             "run_id": doc.get("run_id"),
             "task": "bench-tc",
             "model": mr.get("model"),
             "backend": mr.get("backend"),
-            "config": {"seed": doc.get("seed", 42)},
+            "config": {"seed": doc.get("seed", 42), "version": doc.get("version")},
         },
         "results": {"scores": [{"name": "bench_tc_indices", "metrics": results_metrics}]},
         "samples": samples,
@@ -156,23 +191,32 @@ def export_inspect_ai_log(results_path: pathlib.Path, out_path: pathlib.Path) ->
 
 
 def import_inspect_ai_log(log_path: pathlib.Path) -> Dict[str, Any]:
-    """Import an Inspect AI JSON log back into bench-tc results.json structure."""
+    """Import an Inspect AI JSON log back into bench-tc results.json structure without losing 0.0/None/costs."""
     log = json.loads(pathlib.Path(log_path).read_text(encoding="utf-8"))
     ev = log.get("eval") or {}
     tasks: List[Dict[str, Any]] = []
     for s in log.get("samples") or []:
         sc_obj: Dict[str, Any] = next(iter((s.get("scores") or {}).values()), {}) if isinstance(s.get("scores"), dict) else {}
         val = sc_obj.get("value")
-        tasks.append({
+        md = s.get("metadata") or {}
+        usage = s.get("usage") or {}
+        row: Dict[str, Any] = {
             "task_id": str(s.get("id")),
-            "pillar": str((s.get("metadata") or {}).get("pillar") or "p01"),
+            "pillar": str(md.get("pillar") or "p01"),
             "pass_at_1": float(val) if isinstance(val, (int, float)) else None,
-            "failure_reason": str((s.get("metadata") or {}).get("failure_reason") or "none"),
+            "failure_reason": str(md.get("failure_reason") or "none"),
             "details": str(sc_obj.get("explanation") or ""),
-        })
+            "prompt_tokens": int(usage.get("input_tokens") or 0),
+            "completion_tokens": int(usage.get("output_tokens") or 0),
+        }
+        for k in ("status", "execution_status", "grade_status", "task_hash", "estimated_cost_usd", "wall_s", "ttft_s", "decode_tps"):
+            if md.get(k) is not None:
+                row[k] = md[k]
+        tasks.append(row)
     return {
         "run_id": ev.get("run_id") or pathlib.Path(log_path).stem,
         "seed": (ev.get("config") or {}).get("seed", 42),
+        "lossiness_notes": list(log.get("lossiness_notes") or ["Imported from Inspect AI JSON log; multi-turn raw traces not present."]),
         "models": [{"model": ev.get("model", "imported-model"), "backend": ev.get("backend", "imported"), "tasks": tasks}],
     }
 
@@ -196,7 +240,6 @@ def log_to_tracking(
         if dry_run:
             logged.append("mlflow")
         else:
-            # Pure stdlib MLflow REST API (no heavy mlflow SDK required)
             base = mlflow_uri.rstrip("/")
             req = urllib.request.Request(
                 f"{base}/api/2.0/mlflow/runs/create",
@@ -206,7 +249,10 @@ def log_to_tracking(
             )
             with urllib.request.urlopen(req, timeout=10) as resp:
                 run_uuid = json.loads(resp.read().decode("utf-8"))["run"]["info"]["run_id"]
-            batch = {"run_id": run_uuid, "metrics": [{"key": k, "value": v, "timestamp": int(datetime.datetime.now().timestamp() * 1000)} for k, v in metrics.items()]}
+            batch = {
+                "run_id": run_uuid,
+                "metrics": [{"key": k, "value": v, "timestamp": int(datetime.datetime.now().timestamp() * 1000)} for k, v in metrics.items()],
+            }
             req2 = urllib.request.Request(
                 f"{base}/api/2.0/mlflow/runs/log-batch",
                 data=json.dumps(batch).encode("utf-8"),

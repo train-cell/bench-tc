@@ -220,42 +220,42 @@ def _synthesize_macos_wav_b64(text: str, voice: Optional[str] = None) -> Optiona
 
 
 # =============================================================================
-# WAVE 6 MULTIMODAL DESIGN2CODE GRADER
+# WAVE 6 MULTIMODAL DESIGN2CODE GRADER (REAL ISOLATED HEADLESS BROWSER v2)
 # =============================================================================
 
 
-def _render_simple_html_to_gray(html_text: str) -> Tuple[List[List[float]], str]:
-    """Deterministic lightweight HTML/CSS layout + color block rasterizer for Design2Code SSIM + text recall."""
-    canvas = MiniCanvas(320, 200, bg=(245, 247, 250))
-    low = html_text.lower()
-    # Detect header dark bar, primary button color, and card layout
-    if any(k in low for k in ("<header", "background:#111", "background: #111", "background-color:#111", "#1e293b", "navy", "dark")):
-        canvas.fill_rect(0, 0, 319, 44, (30, 41, 59))
-    if any(k in low for k in ("<button", "btn", "#2563eb", "blue")):
-        canvas.fill_rect(100, 130, 220, 168, (37, 99, 235))
-    if any(k in low for k in ("<section", "<main", "card", "grid", "flex")):
-        canvas.fill_rect(24, 60, 296, 118, (255, 255, 255))
-    visible_txt = re.sub(r"<[^>]+>", " ", html_text)
-    visible_txt = re.sub(r"\s+", " ", visible_txt).strip()
-    return canvas.downsample_gray(16, 16), visible_txt
-
-
 def _grade_design2code(resp: Dict[str, Any], params: Dict[str, Any]) -> GradeOutcome:
+    from bench_tc.core.design2code_renderer import evaluate_design2code_real
+
     raw = resp.get("content", "")
     m = re.search(r"```(?:html)?\s*\n(.*?)```", raw, re.DOTALL | re.IGNORECASE)
     html_src = m.group(1).strip() if m else raw.strip()
     if "<html" not in html_src.lower() and "<body" not in html_src.lower() and "<header" not in html_src.lower():
         return GradeOutcome(False, 0.0, FailureReason.FORMAT_ERROR, "Missing HTML structure")
-    gray, vis_txt = _render_simple_html_to_gray(html_src)
-    ssim_val = compute_ssim_2d(gray, params["ref_gray"])
-    req_tokens: List[str] = params["required_text"]
-    hits = sum(1 for tok in req_tokens if tok.lower() in vis_txt.lower())
-    txt_rec = hits / max(len(req_tokens), 1)
-    ok = ssim_val >= float(params.get("ssim_thr", 0.80)) and txt_rec >= float(params.get("text_thr", 0.99))
-    # score is the task score (1.0 on pass, consistent with every other grader);
-    # the continuous SSIM/text-recall quality values stay in submetrics for reporting.
-    score = 1.0 if ok else 0.0
-    return GradeOutcome(ok, score, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"SSIM={ssim_val:.3f} text_recall={txt_rec:.2f}", submetrics={"ssim": round(ssim_val, 4), "text_recall": round(txt_rec, 4)})
+
+    res = evaluate_design2code_real(
+        html_src,
+        required_text=list(params.get("required_text") or []),
+        reference_html=params.get("reference_html"),
+        ssim_threshold=float(params.get("ssim_thr", 0.65)),
+        text_threshold=float(params.get("text_thr", 0.99)),
+    )
+    if res["status"] == "unavailable":
+        return GradeOutcome(
+            False,
+            0.0,
+            FailureReason.UNAVAILABLE,
+            res["details"],
+            submetrics=res["submetrics"],
+        )
+    ok = bool(res["passed"])
+    return GradeOutcome(
+        ok,
+        1.0 if ok else 0.0,
+        FailureReason.NONE if ok else FailureReason.WRONG_ANSWER,
+        res["details"],
+        submetrics=res["submetrics"],
+    )
 
 
 GraderRegistry._grade_design2code = staticmethod(_grade_design2code)  # type: ignore
@@ -471,14 +471,25 @@ def build_p15_multimodal(seed: int = 42) -> List[TaskSpec]:
     c9.fill_rect(100, 130, 220, 168, (37, 99, 235))
     c9.draw_text(122, 142, cta_txt, (255, 255, 255), scale=2)
     ref_gray = c9.downsample_gray(16, 16)
+    ref_html = (
+        "<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'>"
+        "<style>body{margin:0;background:#f5f7fa;font-family:sans-serif;color:#0f172a}"
+        "header{background:#1e293b;color:#fff;padding:14px 20px;font-weight:700;font-size:18px}"
+        "main.card{background:#fff;margin:18px 20px;padding:18px;border-radius:8px;box-shadow:0 1px 3px rgba(0,0,0,.08)}"
+        ".cta-wrap{text-align:center;margin:16px 0}button{background:#2563eb;color:#fff;border:none;padding:10px 28px;border-radius:6px;font-weight:700;font-size:15px}</style></head>"
+        f"<body><header>{hdr_txt}</header><main class='card'>{card_txt}</main><div class='cta-wrap'><button type='button'>{cta_txt}</button></div></body></html>"
+    )
     tasks.append(TaskSpec(
-        id="p15_design2code_01", pillar="p15", title="Design2Code: Screenshot -> HTML (SSIM + Text Recall)",
+        id="p15_design2code_01", pillar="p15", title="Design2Code: Screenshot -> HTML (Real Browser DOM + 2-Viewport SSIM)",
         family_aliases=["Design2Code", "Vision2Web"], difficulty="frontier", capabilities_required=["vision"], seed=seed,
         system=f"Recreate the attached webpage screenshot as a single clean HTML document inside a ```html``` block with dark header, white main card, and blue {cta_txt} button.",
         prompt="Turn the attached UI screenshot into working HTML/CSS matching the header, card text, and blue button.",
-        grader={"type": "design2code", "params": {"ref_gray": ref_gray, "required_text": [hdr_txt, card_txt, cta_txt], "ssim_thr": 0.85, "text_thr": 0.99}},
-        oracle={"content": f"```html\n<html><body style='background:#f5f7fa'><header style='background:#1e293b;color:#fff'>{hdr_txt}</header><main class='card'>{card_txt}</main><button style='background:#2563eb'>{cta_txt}</button></body></html>\n```"},
-        negative_controls=[{"content": "```html\n<html><body>Empty page</body></html>\n```"}],
+        grader={"type": "design2code", "params": {"ref_gray": ref_gray, "reference_html": ref_html, "required_text": [hdr_txt, card_txt, cta_txt], "ssim_thr": 0.65, "text_thr": 0.99}},
+        oracle={"content": f"```html\n{ref_html}\n```"},
+        negative_controls=[
+            {"content": "```html\n<html><body>Empty page</body></html>\n```"},
+            {"content": f"<html><body>dark blue card {hdr_txt} {card_txt} {cta_txt}</body></html>"},
+        ],
         budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 180, "content_parts": img_content("Recreate this screenshot as a single HTML document inside ```html```.", [c9.to_data_uri()])},
     ))
 
@@ -606,59 +617,93 @@ def percentile(xs: Sequence[float], q: float) -> Optional[float]:
 
 def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict[str, Any]:
     """
-    Computes per-pillar pass@1 (0-100) + bootstrap 95% CIs, and all 5 AFMBS indices
-    with transparent N/A renormalization:
+    Computes per-pillar pass@1 (0-100) + bootstrap 95% CIs, and all AFMBS v2 indices
+    with NO premature intermediate rounding and transparent N/A handling:
       - Intelligence (P1–P8 weighted 18/14/13/12/13/12/12/6)
       - Agentic (P9–P14 + P16 equal-weighted)
       - Coding (P1 + coding tasks of P9 & P13)
       - Multimodal (P15)
-      - Composite (45% Intelligence + 40% Agentic + 15% Multimodal, renormalized if gated)
+      - Composite (45% Intelligence + 40% Agentic + 15% Multimodal, renormalized if gated;
+        strictly `None` when no weighted Composite tiers are present, NEVER 0.0!)
+      - P17 Multi-Agent standalone index (strictly OUTSIDE Composite!)
     """
+    from bench_tc.core.comparison import _is_valid_scored_row
+    from bench_tc.core.schema import ExecutionStatus, GradeStatus
+
     by_pillar: Dict[str, List[float]] = collections.defaultdict(list)
     coding_vals: List[float] = []
+    scored_rows: List[Dict[str, Any]] = []
+    infra_error_n = 0
+    unavailable_n = 0
+    skipped_n = 0
     for r in task_rows:
-        if r.get("pass_at_1") is None:
+        es = r.get("execution_status")
+        gs = r.get("grade_status")
+        if es == ExecutionStatus.INFRA_ERROR.value or gs == GradeStatus.PENDING.value:
+            infra_error_n += 1
             continue
-        p = r["pillar"]
+        if es == ExecutionStatus.UNAVAILABLE.value or gs == GradeStatus.UNAVAILABLE.value or r.get("failure_reason") == FailureReason.UNAVAILABLE.value:
+            unavailable_n += 1
+            continue
+        if not _is_valid_scored_row(r):
+            skipped_n += 1
+            continue
+        scored_rows.append(r)
+        p = str(r["pillar"]).lower()
         v = float(r["pass_at_1"]) * 100.0
         by_pillar[p].append(v)
-        base_id = re.sub(r"_s\d+$", "", r["task_id"])
+        base_id = re.sub(r"_s\d+$", "", str(r["task_id"]))
         if p == "p01" or base_id in CODING_INDEX_P9_IDS or base_id in CODING_INDEX_P13_IDS:
             coding_vals.append(v)
 
+    pillar_means_raw: Dict[str, Optional[float]] = {}
     pillar_means: Dict[str, Optional[float]] = {}
     pillar_cis: Dict[str, Optional[Tuple[float, float]]] = {}
     for pid in ALL_16_PILLARS:
         vals = by_pillar.get(pid, [])
         if vals:
-            pillar_means[pid] = round(sum(vals) / len(vals), 2)
+            raw_m = sum(vals) / len(vals)
+            pillar_means_raw[pid] = raw_m
+            pillar_means[pid] = round(raw_m, 2)
             pillar_cis[pid] = bootstrap_ci_95(vals, seed=seed)
         else:
+            pillar_means_raw[pid] = None
             pillar_means[pid] = None
             pillar_cis[pid] = None
 
-    # 1. Intelligence Index (P1-P8)
-    act_iw = {p: INTELLIGENCE_WEIGHTS[p] for p in INTELLIGENCE_WEIGHTS if pillar_means.get(p) is not None}
-    tot_iw = sum(act_iw.values())
-    intel_idx = round(sum(pillar_means[p] * (w / tot_iw) for p, w in act_iw.items()), 2) if tot_iw > 0 else None  # type: ignore
+    # Standalone P17 Multi-Agent index (strictly excluded from Composite 45/40/15 weights)
+    p17_vals = by_pillar.get("p17", [])
+    p17_idx: Optional[float] = round(sum(p17_vals) / len(p17_vals), 2) if p17_vals else None
+    if p17_vals:
+        pillar_means["p17"] = p17_idx
+        pillar_cis["p17"] = bootstrap_ci_95(p17_vals, seed=seed)
 
-    # 2. Agentic Index (P9-P14 + P16)
+    # 1. Intelligence Index (P1-P8) — unrounded intermediate computation
+    act_iw = {p: INTELLIGENCE_WEIGHTS[p] for p in INTELLIGENCE_WEIGHTS if pillar_means_raw.get(p) is not None}
+    tot_iw = sum(act_iw.values())
+    intel_raw: Optional[float] = sum(float(pillar_means_raw[p]) * (w / tot_iw) for p, w in act_iw.items()) if tot_iw > 0 else None  # type: ignore[arg-type]
+    intel_idx = round(intel_raw, 2) if intel_raw is not None else None
+
+    # 2. Agentic Index (P9-P14 + P16) — unrounded intermediate computation
     ag_pillars = ["p09", "p10", "p11", "p12", "p13", "p14", "p16"]
-    ag_vals = [pillar_means[p] for p in ag_pillars if pillar_means.get(p) is not None]
-    agentic_idx = round(sum(ag_vals) / len(ag_vals), 2) if ag_vals else None
+    ag_vals_raw = [float(pillar_means_raw[p]) for p in ag_pillars if pillar_means_raw.get(p) is not None]
+    agentic_raw: Optional[float] = (sum(ag_vals_raw) / len(ag_vals_raw)) if ag_vals_raw else None
+    agentic_idx = round(agentic_raw, 2) if agentic_raw is not None else None
 
     # 3. Coding Index
     coding_idx = round(sum(coding_vals) / len(coding_vals), 2) if coding_vals else None
 
     # 4. Multimodal Index
-    mm_idx = pillar_means.get("p15")
+    mm_raw = pillar_means_raw.get("p15")
+    mm_idx = round(mm_raw, 2) if mm_raw is not None else None
 
-    # 5. Composite Index (45/40/15 renormalized across non-N/A tiers)
-    tier_map = {"intelligence": intel_idx, "agentic": agentic_idx, "multimodal": mm_idx}
-    act_cw = {k: COMPOSITE_WEIGHTS[k] for k, v in tier_map.items() if v is not None}
+    # 5. Composite Index (45/40/15 renormalized across non-N/A tiers, NO premature rounding; None when empty!)
+    tier_map_raw = {"intelligence": intel_raw, "agentic": agentic_raw, "multimodal": mm_raw}
+    act_cw = {k: COMPOSITE_WEIGHTS[k] for k, v in tier_map_raw.items() if v is not None}
     tot_cw = sum(act_cw.values())
     renorm_cw = {k: round(w / tot_cw, 4) for k, w in act_cw.items()} if tot_cw > 0 else {}
-    composite = round(sum(tier_map[k] * (w / tot_cw) for k, w in act_cw.items()), 2) if tot_cw > 0 else 0.0  # type: ignore
+    composite_raw: Optional[float] = sum(float(tier_map_raw[k]) * (w / tot_cw) for k, w in act_cw.items()) if tot_cw > 0 else None  # type: ignore[arg-type]
+    composite: Optional[float] = round(composite_raw, 2) if composite_raw is not None else None
 
     # Telemetry stats (kept strictly OUT of accuracy indices)
     ttfts = [r["ttft_s"] for r in task_rows if r.get("ttft_s") is not None]
@@ -669,7 +714,6 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
     energies = [r["energy_joules"] for r in task_rows if r.get("energy_joules") is not None]
     cache_rates = [r["prefix_cache_hit_rate"] for r in task_rows if r.get("prefix_cache_hit_rate") is not None]
     cached_toks = [r["cached_tokens"] for r in task_rows if r.get("cached_tokens")]
-    scored_rows = [r for r in task_rows if r.get("pass_at_1") is not None]
     scored_n = len(scored_rows)
     trunc_n = sum(1 for r in scored_rows if r.get("failure_reason") == FailureReason.TRUNCATED_THINKING.value or int(r.get("truncated_thinking_turns") or 0) > 0)
     mean_wall = statistics.mean(walls) if walls else 0.0
@@ -752,13 +796,16 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
     partials = [float(r.get("partial_score", r["pass_at_1"])) for r in scored_rows]
     mean_partial = round(100.0 * sum(partials) / len(partials), 2) if partials else None
 
+    pillars_scored_16 = [p for p in ALL_16_PILLARS if pillar_means.get(p) is not None]
     out_summary: Dict[str, Any] = {
         "indices": {
             "composite": composite,
+            "composite_unrounded": round(composite_raw, 5) if composite_raw is not None else None,
             "intelligence": intel_idx,
             "agentic": agentic_idx,
             "coding": coding_idx,
             "multimodal": mm_idx,
+            "p17_multi_agent": p17_idx,
             "pass_pow_k": pass_pow_k_mean,
             "pass_at_k": pass_at_k_mean,
             "partial_score_mean": mean_partial,
@@ -767,7 +814,21 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
         "pillar_scores": pillar_means,
         "pillar_cis_95": pillar_cis,
         "scored_tasks": scored_n,
-        "skipped_tasks": len(task_rows) - scored_n,
+        "skipped_tasks": skipped_n,
+        "infra_error_tasks": infra_error_n,
+        "unavailable_tasks": unavailable_n,
+        "coverage": {
+            "planned_tasks": len(task_rows),
+            "scored_tasks": scored_n,
+            "skipped_tasks": skipped_n,
+            "infra_error_tasks": infra_error_n,
+            "unavailable_tasks": unavailable_n,
+            "pillars_scored_16": len(pillars_scored_16),
+            "pillars_total_16": 16,
+            "pillars_present": pillars_scored_16,
+            "p17_scored": len(p17_vals),
+            "complete_for_composite": (len(pillars_scored_16) == 16 and infra_error_n == 0),
+        },
         "paired_deltas": paired_deltas,
         "overthinking": overthinking_summary,
         "long_context_curve": long_context_curve,
@@ -782,8 +843,8 @@ def compute_all_indices(task_rows: List[Dict[str, Any]], seed: int = 42) -> Dict
             "prefill_tps_p90": percentile(ptps, 90),
             "peak_vram_gb": round(peak_vram, 2),
             "thinking_truncation_rate": round(100.0 * trunc_n / max(scored_n, 1), 2),
-            "quality_per_sec": round(composite / mean_wall, 3) if mean_wall > 0 else None,
-            "quality_per_gb": round(composite / peak_vram, 3) if peak_vram > 0 else None,
+            "quality_per_sec": round(composite / mean_wall, 3) if (composite is not None and mean_wall > 0) else None,
+            "quality_per_gb": round(composite / peak_vram, 3) if (composite is not None and peak_vram > 0) else None,
             "total_energy_joules": round(sum(energies), 2) if energies else None,
             "prefix_cache_hit_rate_p50": percentile(cache_rates, 50),
             "prefix_cache_hit_rate_mean": round(sum(cache_rates) / len(cache_rates), 4) if cache_rates else None,
@@ -894,59 +955,27 @@ def render_reports(run_id: str, run_dir: pathlib.Path, model_reports: List[Dict[
 
     md_text = "\n".join(md) + "\n"
 
-    # --- HTML ---
-    rows_html = []
-    cost_pts: List[Tuple[str, float, float]] = []
-    speed_pts: List[Tuple[str, float, float]] = []
-    for idx, mr in enumerate(ranked, 1):
-        ind = mr["summary"]["indices"]
-        tel = mr["summary"]["telemetry"]
-        cost_usd = float(tel.get("total_cost_usd") or 0.0)
-        cost_str = f"${cost_usd:.3f}" if cost_usd > 0 else "$0.00"
-        if ind.get("composite") is not None:
-            cost_pts.append((mr["model"], cost_usd, float(ind["composite"])))
-            if tel.get("decode_tps_p50"):
-                speed_pts.append((mr["model"], float(tel["decode_tps_p50"]), float(ind["composite"])))
-        rows_html.append(
-            f"<tr><td>{idx}</td><td><code>{html_lib.escape(mr['model'])}</code></td><td>{html_lib.escape(mr['backend'])}</td>"
-            f"<td><b>{fmt(ind['composite'])}</b></td><td>{fmt(ind['intelligence'])}</td><td>{fmt(ind['agentic'])}</td>"
-            f"<td>{fmt(ind['coding'])}</td><td>{fmt(ind['multimodal'])}</td><td>{fmt(ind.get('pass_at_k'))}</td><td>{fmt(ind.get('pass_pow_k'))}</td>"
-            f"<td>{fmt(tel.get('ttft_p50_s'))}s / {fmt(tel.get('ttft_p99_s'))}s</td>"
-            f"<td>{fmt(tel.get('decode_tps_p50'))}</td><td>{fmt(tel.get('prefill_tps_p50'))}</td>"
-            f"<td>{tel['peak_vram_gb']:.1f} GB</td><td>{cost_str}</td><td>{tel['thinking_truncation_rate']:.1f}%</td></tr>"
-        )
-    radars = "".join(_svg_radar_chart(mr["model"], mr["summary"]["pillar_scores"]) for mr in ranked)
-    pareto_html = ""
-    if cost_pts or speed_pts:
-        charts = []
-        if cost_pts:
-            charts.append(svg_pareto_chart(cost_pts, title="Pareto Frontier: Quality vs Estimated Run Cost", x_label="Estimated Run Cost ($ USD, lower is better)", lower_x_better=True))
-        if speed_pts:
-            charts.append(svg_pareto_chart(speed_pts, title="Pareto Frontier: Quality vs Decode Speed", x_label="Median Decode Speed (tok/s, higher is better)", lower_x_better=False))
-        pareto_html = f'<h2>Efficiency Pareto Frontiers (Quality vs Cost &amp; Speed)</h2><div class="radars">{"".join(charts)}</div>'
-    sig_html = render_significance_html(sig_pairs)
-    html_text = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>bench-tc v{html_lib.escape(AFMBS_VERSION)} Leaderboard — {html_lib.escape(run_id)}</title>
-<style>
-body{{font-family:-apple-system,BlinkMacSystemFont,Segoe UI,sans-serif;background:#0f172a;color:#e2e8f0;margin:28px;}}
-h1,h2{{color:#38bdf8;}} table{{border-collapse:collapse;width:100%;margin:16px 0;background:#1e293b;}}
-th,td{{border:1px solid #334155;padding:8px 10px;text-align:right;font-size:13px;}}
-th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3){{text-align:left;}}
-th{{background:#0b1220;color:#93c5fd;}} .radars{{display:flex;flex-wrap:wrap;gap:16px;margin-top:20px;}}
-.radar-card{{background:#1e293b;border:1px solid #334155;border-radius:10px;padding:12px;text-align:center;}}
-.meta{{color:#94a3b8;font-size:13px;}}
-</style></head><body>
-<h1>bench-tc v{html_lib.escape(AFMBS_VERSION)} — Frontier LLM Benchmark Leaderboard</h1>
-<p class="meta">Run ID: <code>{html_lib.escape(run_id)}</code> | 267 Tasks · 16 Pillars | Host: {html_lib.escape(str(hw.get('chip')))} ({hw.get('ram_gb')} GB, {html_lib.escape(str(hw.get('macos_version')))})</p>
-<h2>Overall &amp; Domain Indices</h2>
-<table><thead><tr><th>#</th><th>Model</th><th>Backend</th><th>Composite</th><th>Intel</th><th>Agentic</th><th>Coding</th><th>MM</th><th>pass@k</th><th>pass^k</th><th>TTFT p50/p99</th><th>Decode p50</th><th>Prefill p50</th><th>Peak VRAM</th><th>Est. Cost</th><th>Trunc%</th></tr></thead>
-<tbody>{"".join(rows_html)}</tbody></table>
-{pareto_html}
-{sig_html}
-<h2>16-Pillar Radar Profiles</h2>
-<div class="radars">{radars}</div>
-{__import__('bench_tc.reports.interactive_spa', fromlist=['render_interactive_spa_section']).render_interactive_spa_section(model_reports)}
-</body></html>"""
+    # --- Editorial Light Self-Contained HTML Report (Section D) ---
+    from bench_tc.reports.editorial_report import render_editorial_report_html
+
+    seed_lbl = "42"
+    manifest_h = ""
+    manifest_p = run_dir / "run_manifest.json"
+    if manifest_p.exists():
+        try:
+            m_doc = json.loads(manifest_p.read_text(encoding="utf-8"))
+            seed_lbl = str(m_doc.get("seed_label") or m_doc.get("seed") or "42")
+            manifest_h = str(m_doc.get("manifest_hash") or "")[:12]
+        except Exception:
+            pass
+    html_text = render_editorial_report_html(
+        run_id=run_id,
+        model_reports=model_reports,
+        hw=hw,
+        version=AFMBS_VERSION,
+        seed_label=seed_lbl,
+        manifest_hash=manifest_h,
+    )
 
     (run_dir / "leaderboard.md").write_text(md_text, encoding="utf-8")
     (run_dir / "report.html").write_text(html_text, encoding="utf-8")
@@ -962,8 +991,10 @@ def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
     print(f"================ bench-tc v{AFMBS_VERSION} MASTER VERIFICATION (267 TASKS + TAXONOMY, seed={seed}) ================")
     rc = 0
     if source_md and source_md.exists():
-        out_dir = w1.ROOT_DIR if (w1.ROOT_DIR / "pyproject.toml").exists() else source_md.parent
-        cov = generate_coverage_artifacts(source_md, out_dir)
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="bench_tc_verify_cov_") as td:
+            cov = generate_coverage_artifacts(source_md, pathlib.Path(td))
         assert cov["unmapped_count"] == 0
         if source_md.suffix.lower() in (".yaml", ".yml"):
             assert cov["total_tasks_covered"] == len(w1.STANDARD_TASK_INVENTORY)
@@ -982,6 +1013,46 @@ def verify_all(source_md: Optional[pathlib.Path], seed: int = 42) -> int:
 verify_all_160 = verify_all
 
 
+def _is_infra_error_text(err: Optional[str]) -> bool:
+    if not err:
+        return False
+    low = err.lower()
+    return any(
+        tok in low
+        for tok in (
+            "http 500", "http 502", "http 503", "http 504", "http 507", "http 429",
+            "http 52", "connection", "timeout", "timed out", "urlopen", "remotedisconnected",
+            "brokenpipe", "eof", "server_error", "insufficient storage", "out of memory",
+        )
+    )
+
+
+def _is_safe_transient_error(err: Optional[str]) -> bool:
+    if not err:
+        return False
+    low = err.lower()
+    return any(tok in low for tok in ("http 429", "http 502", "http 503", "http 504", "connectionreset", "remotedisconnected"))
+
+
+def _save_private_artifact(
+    artifacts_dir: Optional[pathlib.Path],
+    model_slug: str,
+    task_id: str,
+    sample_idx: int,
+    payload: Dict[str, Any],
+) -> Optional[str]:
+    """Save full un-truncated private response artifact atomically and return relative path."""
+    if artifacts_dir is None:
+        return None
+    from bench_tc.core.manifest import atomic_write_json
+
+    safe_tid = re.sub(r"[^a-zA-Z0-9._-]+", "_", task_id)
+    rel = f"artifacts/{model_slug}/{safe_tid}_s{sample_idx}.json"
+    dest = artifacts_dir.parent / rel
+    atomic_write_json(dest, payload)
+    return rel
+
+
 def _eval_single_turn_task(
     client: OpenAICompatClient,
     model: str,
@@ -990,29 +1061,50 @@ def _eval_single_turn_task(
     samples: int,
     temperature: float,
     max_tokens_override: Optional[int] = None,
+    *,
+    budget_ledger: Optional[Any] = None,
+    artifacts_dir: Optional[pathlib.Path] = None,
+    model_slug: str = "model",
+    prior_trials: Optional[List[Dict[str, Any]]] = None,
+    on_sample_done: Optional[Callable[[int, Dict[str, Any]], None]] = None,
+    enable_powermetrics: bool = False,
+    max_transient_retries: int = 1,
 ) -> Dict[str, Any]:
-    # Capability & context gating
+    from bench_tc.core.schema import ExecutionStatus, GradeStatus
+
     for req in task.capabilities_required:
         m_c = re.match(r"ctx>=(\d+)k", req)
         if m_c and cap.max_context and cap.max_context < int(m_c.group(1)) * 1024:
-            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_ctx", "pass_at_1": None}
+            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_ctx", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
         if req == "vision" and not cap.vision:
-            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_vision", "pass_at_1": None}
+            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_vision", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
         if req == "multi_image" and not cap.multi_image:
-            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_multi_image", "pass_at_1": None}
+            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_multi_image", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
         if req == "audio" and not cap.audio:
-            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_audio", "pass_at_1": None}
+            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_audio", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
         if req == "tools" and not cap.tools:
-            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_tools", "pass_at_1": None}
+            return {"task_id": task.id, "pillar": task.pillar, "status": "skipped_no_tools", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
         if req in cap.host_tools and not cap.host_tools[req]:
-            return {"task_id": task.id, "pillar": task.pillar, "status": f"skipped_host_{req}", "pass_at_1": None}
+            return {"task_id": task.id, "pillar": task.pillar, "status": f"skipped_host_{req}", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
 
     base_max = int(max_tokens_override) if max_tokens_override else int(task.budgets.get("max_tokens", 6144))
     if cap.reasoning and max_tokens_override is None:
         base_max = max(base_max, 4096)
 
-    trials = []
-    for k in range(samples):
+    trials: List[Dict[str, Any]] = list(prior_trials or [])
+    budget_stopped_reason: Optional[str] = None
+    est_in_tok = max(128, len(str(task.prompt or "")) // 4)
+
+    for k in range(len(trials), samples):
+        reserved = 0.0
+        if budget_ledger is not None:
+            ok_b, reserved, b_reason = budget_ledger.try_reserve(
+                model, est_prompt_tokens=est_in_tok, est_max_tokens=base_max,
+            )
+            if not ok_b:
+                budget_stopped_reason = b_reason
+                break
+
         msgs: List[Dict[str, Any]] = []
         if task.system:
             msgs.append({"role": "system", "content": task.system})
@@ -1021,57 +1113,194 @@ def _eval_single_turn_task(
         user_content: Any = task.budgets.get("content_parts") if "content_parts" in task.budgets else task.prompt
         msgs.append({"role": "user", "content": user_content})
 
-        resp, tel = client.chat(
-            model=model,
-            messages=msgs,
-            max_tokens=base_max,
-            temperature=0.0 if samples == 1 else temperature,
-            stream=True,
-            tools=task.tools,
-            tool_choice=task.tool_choice,
-            response_format=task.response_format,
-            timeout=float(task.budgets.get("wall_s", 300)),
+        resp: Dict[str, Any] = {}
+        tel: Optional[TelemetryRecord] = None
+        for attempt_i in range(max_transient_retries + 1):
+            resp, tel = client.chat(
+                model=model,
+                messages=msgs,
+                max_tokens=base_max,
+                temperature=0.0 if samples == 1 else temperature,
+                stream=True,
+                tools=task.tools,
+                tool_choice=task.tool_choice,
+                response_format=task.response_format,
+                timeout=float(task.budgets.get("wall_s", 300)),
+                powermetrics=enable_powermetrics,
+            )
+            if not _is_safe_transient_error(resp.get("error")) or attempt_i >= max_transient_retries:
+                break
+            time.sleep(0.25 * (attempt_i + 1))
+
+        assert tel is not None
+        if budget_ledger is not None:
+            budget_ledger.settle(reserved, float(tel.estimated_cost_usd or 0.0))
+
+        art_ref = _save_private_artifact(
+            artifacts_dir,
+            model_slug,
+            task.id,
+            k,
+            {
+                "task_id": task.id,
+                "pillar": task.pillar,
+                "task_hash": task.task_hash(),
+                "sample_index": k,
+                "model": model,
+                "content": resp.get("content") or "",
+                "raw_content": resp.get("raw_content") or resp.get("content") or "",
+                "reasoning": resp.get("reasoning") or "",
+                "tool_calls": resp.get("tool_calls") or [],
+                "finish_reason": resp.get("finish_reason"),
+                "error": resp.get("error"),
+                "telemetry": dataclasses.asdict(tel),
+            },
         )
-        out = GraderRegistry.grade(resp, task.grader, telemetry=tel)
-        trials.append({
-            "passed": out.passed,
-            "score": out.score,
-            "failure_reason": out.failure_reason.value,
-            "details": out.details,
-            "content": (resp.get("content") or "")[:1200],
-            "thinking": (resp.get("reasoning") or "")[:800],
-            "tool_calls": resp.get("tool_calls") or [],
-            "tel": dataclasses.asdict(tel),
-        })
+
+        if _is_infra_error_text(resp.get("error")):
+            tr_obj = {
+                "sample_index": k,
+                "execution_status": ExecutionStatus.INFRA_ERROR.value,
+                "grade_status": GradeStatus.PENDING.value,
+                "passed": None,
+                "score": None,
+                "failure_reason": FailureReason.SERVER_ERROR.value,
+                "details": str(resp.get("error") or "infra_error")[:400],
+                "content": (resp.get("content") or "")[:1200],
+                "thinking": (resp.get("reasoning") or "")[:800],
+                "tool_calls": resp.get("tool_calls") or [],
+                "artifact_ref": art_ref,
+                "tel": dataclasses.asdict(tel),
+            }
+        else:
+            out = GraderRegistry.grade(resp, task.grader, telemetry=tel)
+            if out.failure_reason == FailureReason.UNAVAILABLE:
+                tr_obj = {
+                    "sample_index": k,
+                    "execution_status": ExecutionStatus.UNAVAILABLE.value,
+                    "grade_status": GradeStatus.UNAVAILABLE.value,
+                    "passed": None,
+                    "score": None,
+                    "failure_reason": FailureReason.UNAVAILABLE.value,
+                    "details": out.details,
+                    "content": (resp.get("content") or "")[:1200],
+                    "thinking": (resp.get("reasoning") or "")[:800],
+                    "tool_calls": resp.get("tool_calls") or [],
+                    "artifact_ref": art_ref,
+                    "tel": dataclasses.asdict(tel),
+                }
+            else:
+                tr_obj = {
+                    "sample_index": k,
+                    "execution_status": ExecutionStatus.OK.value,
+                    "grade_status": GradeStatus.VALID.value,
+                    "passed": out.passed,
+                    "score": out.score,
+                    "failure_reason": out.failure_reason.value,
+                    "details": out.details,
+                    "content": (resp.get("content") or "")[:1200],
+                    "thinking": (resp.get("reasoning") or "")[:800],
+                    "tool_calls": resp.get("tool_calls") or [],
+                    "artifact_ref": art_ref,
+                    "tel": dataclasses.asdict(tel),
+                }
+        trials.append(tr_obj)
+        if on_sample_done is not None:
+            on_sample_done(k, tr_obj)
+
+    if not trials:
+        return {
+            "task_id": task.id,
+            "pillar": task.pillar,
+            "task_hash": task.task_hash(),
+            "status": "budget_stopped",
+            "execution_status": ExecutionStatus.SKIPPED.value,
+            "grade_status": GradeStatus.PENDING.value,
+            "pass_at_1": None,
+            "failure_reason": FailureReason.BUDGET_EXHAUSTED.value,
+            "details": budget_stopped_reason or "budget_exhausted_before_first_call",
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "trials": [],
+        }
+
+    graded_trials = [t for t in trials if t.get("grade_status") == GradeStatus.VALID.value and t.get("passed") is not None]
+    infra_trials = [t for t in trials if t.get("execution_status") == ExecutionStatus.INFRA_ERROR.value]
+    unavail_trials = [t for t in trials if t.get("execution_status") == ExecutionStatus.UNAVAILABLE.value]
+
+    t0 = trials[0]["tel"]
+    tot_prompt_tokens = sum(int(t["tel"].get("prompt_tokens") or 0) for t in trials)
+    tot_comp_tokens = sum(int(t["tel"].get("completion_tokens") or 0) for t in trials)
+    tot_cost = round(sum(float(t["tel"].get("estimated_cost_usd") or 0.0) for t in trials), 6)
+
+    if not graded_trials:
+        exec_st = ExecutionStatus.INFRA_ERROR.value if infra_trials else (ExecutionStatus.UNAVAILABLE.value if unavail_trials else ExecutionStatus.SKIPPED.value)
+        grade_st = GradeStatus.PENDING.value if infra_trials else GradeStatus.UNAVAILABLE.value
+        return {
+            "task_id": task.id,
+            "pillar": task.pillar,
+            "language": task.effective_language(),
+            "pair_id": task.pair_id,
+            "task_hash": task.task_hash(),
+            "status": exec_st,
+            "execution_status": exec_st,
+            "grade_status": grade_st,
+            "pass_at_1": None,
+            "pass_at_k": None,
+            "partial_score": None,
+            "failure_reason": trials[0]["failure_reason"],
+            "details": trials[0]["details"],
+            "content": trials[0]["content"],
+            "thinking": trials[0]["thinking"],
+            "tool_calls": trials[0]["tool_calls"],
+            "artifact_ref": trials[0].get("artifact_ref"),
+            "ttft_s": t0["ttft_s"],
+            "prefill_tps": t0["prefill_tps"],
+            "decode_tps": t0["decode_tps"],
+            "wall_s": round(sum(float(t["tel"].get("wall_s") or 0.0) for t in trials), 4),
+            "peak_footprint_gb": max(float(t["tel"].get("peak_footprint_gb") or 0.0) for t in trials),
+            "prompt_tokens": tot_prompt_tokens,
+            "completion_tokens": tot_comp_tokens,
+            "estimated_cost_usd": tot_cost,
+            "trials": trials,
+        }
 
     from bench_tc.core.stats import estimate_pass_at_k
-    n_pass = sum(1 for t in trials if t["passed"])
-    p1 = round(n_pass / len(trials), 4)
-    pak = estimate_pass_at_k(len(trials), n_pass, samples)
-    pk = 1.0 if all(t["passed"] for t in trials) else 0.0
-    partial_mean = round(sum(float(t["score"]) for t in trials) / len(trials), 4)
-    t0 = trials[0]["tel"]
+    n_pass = sum(1 for t in graded_trials if t["passed"])
+    n_tr = len(graded_trials)
+    p1 = round(n_pass / n_tr, 4)
+    pak = estimate_pass_at_k(n_tr, n_pass, min(samples, n_tr))
+    pk = 1.0 if all(t["passed"] for t in graded_trials) else 0.0
+    partial_mean = round(sum(float(t["score"] or 0.0) for t in graded_trials) / n_tr, 4)
     row: Dict[str, Any] = {
         "task_id": task.id,
         "pillar": task.pillar,
+        "language": task.effective_language(),
+        "pair_id": task.pair_id,
         "task_hash": task.task_hash(),
+        "execution_status": ExecutionStatus.OK.value if not budget_stopped_reason else "partial_budget_stopped",
+        "grade_status": GradeStatus.VALID.value,
         "pass_at_1": p1,
         "pass_at_k": pak,
         "partial_score": partial_mean,
         f"pass_pow_{samples}": pk,
+        "n_samples_completed": n_tr,
+        "n_samples_planned": samples,
         "failure_reason": trials[0]["failure_reason"],
         "details": trials[0]["details"],
         "content": trials[0]["content"],
         "thinking": trials[0]["thinking"],
         "tool_calls": trials[0]["tool_calls"],
+        "artifact_ref": trials[0].get("artifact_ref"),
         "ttft_s": t0["ttft_s"],
         "prefill_tps": t0["prefill_tps"],
         "decode_tps": t0["decode_tps"],
-        "wall_s": t0["wall_s"],
-        "peak_footprint_gb": t0["peak_footprint_gb"],
-        "prompt_tokens": t0.get("prompt_tokens", 0),
-        "completion_tokens": t0.get("completion_tokens", 0),
-        "estimated_cost_usd": round(sum(float(t["tel"].get("estimated_cost_usd") or 0.0) for t in trials), 6),
+        "wall_s": round(sum(float(t["tel"].get("wall_s") or 0.0) for t in trials), 4),
+        "peak_footprint_gb": max(float(t["tel"].get("peak_footprint_gb") or 0.0) for t in trials),
+        "prompt_tokens": tot_prompt_tokens,
+        "completion_tokens": tot_comp_tokens,
+        "estimated_cost_usd": tot_cost,
         "thinking_tokens_est": t0.get("thinking_tokens_est"),
         "answer_tokens_est": t0.get("answer_tokens_est"),
         "token_count_method": t0.get("token_count_method"),
@@ -1086,25 +1315,35 @@ def _eval_single_turn_task(
     }
     if "target_tokens" in task.budgets:
         row["target_tokens"] = int(task.budgets["target_tokens"])
+    if "needle_depth_pct" in task.budgets:
+        row["needle_depth_pct"] = float(task.budgets["needle_depth_pct"])
 
-    # Paired English control execution for Greek-vs-English gap measurement (P08.5)
-    if "paired_en_prompt" in task.budgets:
-        en_msgs: List[Dict[str, Any]] = []
-        if task.budgets.get("paired_en_system"):
-            en_msgs.append({"role": "system", "content": task.budgets["paired_en_system"]})
-        en_msgs.append({"role": "user", "content": task.budgets["paired_en_prompt"]})
-        en_resp, en_tel = client.chat(
-            model=model,
-            messages=en_msgs,
-            max_tokens=base_max,
-            temperature=0.0,
-            stream=True,
-            timeout=float(task.budgets.get("wall_s", 300)),
-        )
-        en_out = GraderRegistry.grade(en_resp, task.grader, telemetry=en_tel)
-        en_p = 1.0 if en_out.passed else 0.0
-        row["en_control_pass"] = en_p
-        row["language_gap_el_minus_en"] = round(p1 - en_p, 4)
+    # Paired English control execution for Greek-vs-English gap measurement (P08.5) — ALSO budget-gated!
+    if "paired_en_prompt" in task.budgets and budget_stopped_reason is None:
+        can_en, en_res = (True, 0.0)
+        if budget_ledger is not None:
+            can_en, en_res, _ = budget_ledger.try_reserve(model, est_prompt_tokens=est_in_tok, est_max_tokens=base_max)
+        if can_en:
+            en_msgs: List[Dict[str, Any]] = []
+            if task.budgets.get("paired_en_system"):
+                en_msgs.append({"role": "system", "content": task.budgets["paired_en_system"]})
+            en_msgs.append({"role": "user", "content": task.budgets["paired_en_prompt"]})
+            en_resp, en_tel = client.chat(
+                model=model,
+                messages=en_msgs,
+                max_tokens=base_max,
+                temperature=0.0,
+                stream=True,
+                timeout=float(task.budgets.get("wall_s", 300)),
+                powermetrics=enable_powermetrics,
+            )
+            if budget_ledger is not None:
+                budget_ledger.settle(en_res, float(en_tel.estimated_cost_usd or 0.0))
+            if not _is_infra_error_text(en_resp.get("error")):
+                en_out = GraderRegistry.grade(en_resp, task.grader, telemetry=en_tel)
+                en_p = 1.0 if en_out.passed else 0.0
+                row["en_control_pass"] = en_p
+                row["language_gap_el_minus_en"] = round(p1 - en_p, 4)
 
     return row
 
@@ -1120,12 +1359,18 @@ def _eval_agentic_task(
     max_tokens_override: Optional[int] = None,
     chaos_profile: Optional[str] = None,
     agent_cmd: Optional[str] = None,
+    *,
+    budget_ledger: Optional[Any] = None,
+    artifacts_dir: Optional[pathlib.Path] = None,
+    model_slug: str = "model",
 ) -> Dict[str, Any]:
+    from bench_tc.core.schema import ExecutionStatus, GradeStatus
+
     if not agent_cmd and not cap.tools:
-        return {"task_id": sp["id"], "pillar": sp["pillar"], "status": "skipped_no_tools", "pass_at_1": None}
+        return {"task_id": sp["id"], "pillar": sp["pillar"], "status": "skipped_no_tools", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
     for req in sp["caps"]:
         if req in cap.host_tools and not cap.host_tools[req]:
-            return {"task_id": sp["id"], "pillar": sp["pillar"], "status": f"skipped_host_{req}", "pass_at_1": None}
+            return {"task_id": sp["id"], "pillar": sp["pillar"], "status": f"skipped_host_{req}", "execution_status": ExecutionStatus.SKIPPED.value, "grade_status": GradeStatus.UNAVAILABLE.value, "pass_at_1": None}
 
     harness = AgentHarness(client, model)
     base_id = re.sub(r"_s\d+$", "", sp["id"])
@@ -1133,41 +1378,103 @@ def _eval_agentic_task(
     turn_max_tok = int(max_tokens_override) if max_tokens_override else 4096
 
     trials: List[EpisodeResult] = []
+    budget_stopped_reason: Optional[str] = None
     for k in range(samples):
+        reserved = 0.0
+        if budget_ledger is not None:
+            ok_b, reserved, b_reason = budget_ledger.try_reserve(
+                model, est_prompt_tokens=6500, est_max_tokens=turn_max_tok,
+            )
+            if not ok_b:
+                budget_stopped_reason = b_reason
+                break
         env_inst = sp["env_factory"]()
-        if agent_cmd and hasattr(env_inst, "root"):
-            from bench_tc.agents.external_agent import run_external_agent_episode
-            ep = run_external_agent_episode(
-                env_inst,
-                agent_cmd,
-                task_id=sp["id"],
-                pillar=sp["pillar"],
-                seed=seed + k,
-            )
-        else:
-            ep = harness.run_episode(
-                env_inst,
-                task_id=sp["id"],
-                pillar=sp["pillar"],
-                seed=seed + k,
-                max_turns=max_turns,
-                max_tokens_per_turn=turn_max_tok,
-                temperature=0.0 if samples == 1 else temperature,
-                chaos_profile=chaos_profile,
-            )
+        try:
+            if agent_cmd and hasattr(env_inst, "root"):
+                from bench_tc.agents.external_agent import run_external_agent_episode
+                ep = run_external_agent_episode(
+                    env_inst,
+                    agent_cmd,
+                    task_id=sp["id"],
+                    pillar=sp["pillar"],
+                    seed=seed + k,
+                    turn_budget=max_turns,
+                )
+            else:
+                ep = harness.run_episode(
+                    env_inst,
+                    task_id=sp["id"],
+                    pillar=sp["pillar"],
+                    seed=seed + k,
+                    max_turns=max_turns,
+                    max_tokens_per_turn=turn_max_tok,
+                    temperature=0.0 if samples == 1 else temperature,
+                    chaos_profile=chaos_profile,
+                )
+        finally:
+            if hasattr(env_inst, "cleanup"):
+                try:
+                    env_inst.cleanup()
+                except Exception:
+                    pass
+        if budget_ledger is not None:
+            ep_cost = w1.estimate_cost_usd(model, int(ep.tokens_in or 0), int(ep.tokens_out or 0), w1.MODELS_CONFIG)
+            budget_ledger.settle(reserved, ep_cost)
+        _save_private_artifact(artifacts_dir, model_slug, sp["id"], k, dataclasses.asdict(ep))
         trials.append(ep)
-    from bench_tc.core.stats import estimate_pass_at_k
-    n_pass = sum(1 for t in trials if t.passed)
-    p1 = round(n_pass / len(trials), 4)
-    pak = estimate_pass_at_k(len(trials), n_pass, samples)
-    pk = 1.0 if all(t.passed for t in trials) else 0.0
-    partial_mean = round(sum(float(t.score) for t in trials) / len(trials), 4)
+
+    if not trials:
+        return {
+            "task_id": sp["id"],
+            "pillar": sp["pillar"],
+            "status": "budget_stopped",
+            "execution_status": ExecutionStatus.SKIPPED.value,
+            "grade_status": GradeStatus.PENDING.value,
+            "pass_at_1": None,
+            "failure_reason": FailureReason.BUDGET_EXHAUSTED.value,
+            "details": budget_stopped_reason or "budget_exhausted_before_episode",
+            "prompt_tokens": 0,
+            "completion_tokens": 0,
+            "estimated_cost_usd": 0.0,
+            "trials": [],
+        }
+
+    infra_eps = [t for t in trials if str(t.failure_reason) == FailureReason.SERVER_ERROR.value or _is_infra_error_text(t.details)]
+    valid_eps = [t for t in trials if t not in infra_eps]
     e0 = trials[0]
     tot_in = sum(int(getattr(t, "tokens_in", 0) or 0) for t in trials)
     tot_out = sum(int(getattr(t, "tokens_out", 0) or 0) for t in trials)
+    tot_cost = w1.estimate_cost_usd(model, tot_in, tot_out, w1.MODELS_CONFIG)
+
+    if not valid_eps:
+        return {
+            "task_id": sp["id"],
+            "pillar": sp["pillar"],
+            "status": ExecutionStatus.INFRA_ERROR.value,
+            "execution_status": ExecutionStatus.INFRA_ERROR.value,
+            "grade_status": GradeStatus.PENDING.value,
+            "pass_at_1": None,
+            "failure_reason": FailureReason.SERVER_ERROR.value,
+            "details": e0.details,
+            "prompt_tokens": tot_in,
+            "completion_tokens": tot_out,
+            "estimated_cost_usd": tot_cost,
+            "wall_s": round(sum(float(t.wall_s or 0.0) for t in trials), 4),
+            "trials": [dataclasses.asdict(t) for t in trials],
+        }
+
+    from bench_tc.core.stats import estimate_pass_at_k
+    n_pass = sum(1 for t in valid_eps if t.passed)
+    p1 = round(n_pass / len(valid_eps), 4)
+    pak = estimate_pass_at_k(len(valid_eps), n_pass, min(samples, len(valid_eps)))
+    pk = 1.0 if all(t.passed for t in valid_eps) else 0.0
+    partial_mean = round(sum(float(t.score) for t in valid_eps) / len(valid_eps), 4)
     row: Dict[str, Any] = {
         "task_id": sp["id"],
         "pillar": sp["pillar"],
+        "execution_status": ExecutionStatus.OK.value if not budget_stopped_reason else "partial_budget_stopped",
+        "grade_status": GradeStatus.VALID.value,
+        "execution_mode": "external_agent" if agent_cmd else "internal_harness",
         "pass_at_1": p1,
         "pass_at_k": pak,
         "partial_score": partial_mean,
@@ -1177,11 +1484,11 @@ def _eval_agentic_task(
         "ttft_s": e0.ttft_s,
         "prefill_tps": e0.prefill_tps,
         "decode_tps": e0.decode_tps if e0.decode_tps is not None else (round(e0.tokens_out / max(e0.wall_s, 0.1), 1) if e0.tokens_out else None),
-        "wall_s": e0.wall_s,
-        "peak_footprint_gb": e0.peak_footprint_gb,
+        "wall_s": round(sum(float(t.wall_s or 0.0) for t in trials), 4),
+        "peak_footprint_gb": max(float(t.peak_footprint_gb or 0.0) for t in trials),
         "prompt_tokens": tot_in,
         "completion_tokens": tot_out,
-        "estimated_cost_usd": w1.estimate_cost_usd(model, tot_in, tot_out, w1.MODELS_CONFIG),
+        "estimated_cost_usd": tot_cost,
         "avg_turns": round(sum(t.turns for t in trials) / len(trials), 2),
         "truncated_thinking_turns": e0.truncated_thinking_turns,
         "context_tokens_per_turn": e0.context_tokens_per_turn,
@@ -1192,41 +1499,89 @@ def _eval_agentic_task(
         "trials": [dataclasses.asdict(t) for t in trials],
     }
 
-    # Paired SkillsBench control (WITHOUT SKILL.md) to measure exact skill lift delta
-    if "paired_baseline_env_factory" in sp:
-        base_ep = harness.run_episode(
-            sp["paired_baseline_env_factory"](),
-            task_id=f"{sp['id']}__no_skill",
-            pillar=sp["pillar"],
-            seed=seed,
-            max_turns=max_turns,
-            max_tokens_per_turn=turn_max_tok,
-            temperature=0.0,
-        )
-        base_p = 1.0 if base_ep.passed else 0.0
-        row["baseline_pass_at_1"] = base_p
-        row["skill_lift_delta"] = round(p1 - base_p, 4)
+    # Paired SkillsBench control (WITHOUT SKILL.md) — ALSO budget-gated!
+    if "paired_baseline_env_factory" in sp and budget_stopped_reason is None:
+        can_b, b_res = (True, 0.0)
+        if budget_ledger is not None:
+            can_b, b_res, _ = budget_ledger.try_reserve(model, est_prompt_tokens=6500, est_max_tokens=turn_max_tok)
+        if can_b:
+            base_env = sp["paired_baseline_env_factory"]()
+            try:
+                base_ep = harness.run_episode(
+                    base_env,
+                    task_id=f"{sp['id']}__no_skill",
+                    pillar=sp["pillar"],
+                    seed=seed,
+                    max_turns=max_turns,
+                    max_tokens_per_turn=turn_max_tok,
+                    temperature=0.0,
+                )
+            finally:
+                if hasattr(base_env, "cleanup"):
+                    try:
+                        base_env.cleanup()
+                    except Exception:
+                        pass
+            if budget_ledger is not None:
+                budget_ledger.settle(
+                    b_res,
+                    w1.estimate_cost_usd(model, int(base_ep.tokens_in or 0), int(base_ep.tokens_out or 0), w1.MODELS_CONFIG),
+                )
+            base_p = 1.0 if base_ep.passed else 0.0
+            row["baseline_pass_at_1"] = base_p
+            row["skill_lift_delta"] = round(p1 - base_p, 4)
 
     return row
 
 
 class CheckpointStore:
-    """Crash-safe, fsync-backed per-task JSONL checkpoint store for atomic --resume (ID-03)."""
+    """Crash-safe, fsync-backed per-task & per-sample JSONL checkpoint store for atomic --resume (ID-03)."""
 
-    def __init__(self, path: pathlib.Path) -> None:
+    def __init__(self, path: pathlib.Path, sample_path: Optional[pathlib.Path] = None) -> None:
         self.path = pathlib.Path(path)
+        self.sample_path = pathlib.Path(sample_path) if sample_path else (self.path.parent / "sample_checkpoints.jsonl")
+        self._lock = __import__("threading").Lock()
 
     def append(self, model: str, row: Dict[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        rec = {"model": model, **row}
-        line = json.dumps(rec, ensure_ascii=False) + "\n"
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
+        with self._lock:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            rec = {"model": model, **row}
+            line = json.dumps(rec, ensure_ascii=False) + "\n"
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+
+    def append_sample(self, model: str, task_id: str, sample_idx: int, trial: Dict[str, Any]) -> None:
+        with self._lock:
+            self.sample_path.parent.mkdir(parents=True, exist_ok=True)
+            rec = {"model": model, "task_id": task_id, "sample_index": sample_idx, "trial": trial}
+            line = json.dumps(rec, ensure_ascii=False) + "\n"
+            with self.sample_path.open("a", encoding="utf-8") as fh:
+                fh.write(line)
+                fh.flush()
+                try:
+                    os.fsync(fh.fileno())
+                except OSError:
+                    pass
+
+    def load_samples_for_model(self, model: str) -> Dict[str, List[Dict[str, Any]]]:
+        by_tid: Dict[str, Dict[int, Dict[str, Any]]] = collections.defaultdict(dict)
+        if not self.sample_path.exists():
+            return {}
+        for ln in self.sample_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            if not ln.strip():
+                continue
             try:
-                os.fsync(fh.fileno())
-            except OSError:
-                pass
+                d = json.loads(ln)
+            except Exception:
+                continue
+            if d.get("model") == model and d.get("task_id") and isinstance(d.get("trial"), dict):
+                by_tid[str(d["task_id"])][int(d.get("sample_index", 0))] = d["trial"]
+        return {tid: [m[k] for k in sorted(m)] for tid, m in by_tid.items()}
 
     def load_for_model(self, model: str) -> Dict[str, Dict[str, Any]]:
         out: Dict[str, Dict[str, Any]] = {}
@@ -1238,7 +1593,7 @@ class CheckpointStore:
             try:
                 d = json.loads(ln)
             except Exception:
-                continue  # ignore partially written trailing line after hard power loss
+                continue
             if d.get("model") == model or ("model" not in d):
                 tid = d.get("task_id")
                 if tid:
@@ -1319,83 +1674,51 @@ def run_master_suite(
     adaptive: bool = False,
     agent_cmd: Optional[str] = None,
     with_v5_extensions: bool = False,
+    with_v6_expansion: bool = False,
+    with_frontier_ceiling: bool = False,
+    language: str = "all",
+    offload_mode: str = "shared",
+    strict_budget: bool = False,
+    allow_py_pack: bool = True,
+    endpoint_overrides: Optional[Dict[str, Tuple[str, str]]] = None,
+    calibration_map: Optional[Dict[str, Dict[str, Any]]] = None,
+    per_call_reserve_override: Optional[float] = None,
+    repair_only_infra_errors: bool = False,
 ) -> int:
-    seeds_to_run = [seed, seed + 100, seed + 200] if profile == "full" else [seed]
-    filter_set = set(task_filter) if task_filter else None
+    from bench_tc.core.manifest import atomic_write_json, atomic_write_text, build_run_manifest, load_or_create_manifest
+    from bench_tc.core.planner import BudgetLedger, estimate_run_budget, select_budgeted_worklist
+    from bench_tc.core.profiles import build_worklist, compute_worklist_manifest_hash
+    from bench_tc.core.schema import ExecutionStatus, GradeStatus, PROTOCOL_VERSION, SCHEMA_VERSION
+
     diff_by_id = {t["id"]: t.get("difficulty", "frontier") for t in w1.STANDARD_TASK_INVENTORY}
-    ceiling_set = {"hard", "ceiling"} if profile == "ceiling" else None
 
-    # Build unified worklist across selected pillars (+ optional external holdout pack)
-    worklist: List[Tuple[str, Any]] = []  # ("single", TaskSpec) | ("agentic", spec_dict)
-    for s_cur in seeds_to_run:
-        if not pack_only:
-            for pid in pillars:
-                if pid in w5.TIER_B_BUILDERS:
-                    items = w5.TIER_B_BUILDERS[pid](s_cur)
-                    if profile == "quick" and not filter_set:
-                        items = items[:2]
-                    for sp in items:
-                        if filter_set and sp["id"] not in filter_set:
-                            continue
-                        if ceiling_set and diff_by_id.get(sp["id"], "frontier") not in ceiling_set:
-                            continue
-                        sp_copy = dict(sp)
-                        sp_copy["seed"] = s_cur
-                        if len(seeds_to_run) > 1:
-                            sp_copy["id"] = f"{sp['id']}_s{s_cur}"
-                        worklist.append(("agentic", sp_copy))
-                elif pid in PILLAR_REGISTRY:
-                    items_t = PILLAR_REGISTRY[pid](s_cur)
-                    if profile == "quick" and not filter_set:
-                        items_t = items_t[:3]
-                    for t in items_t:
-                        if filter_set and t.id not in filter_set:
-                            continue
-                        if ceiling_set and t.difficulty not in ceiling_set and diff_by_id.get(t.id, "frontier") not in ceiling_set:
-                            continue
-                        if len(seeds_to_run) > 1:
-                            t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
-                        worklist.append(("single", t))
-        if pack_path:
-            p_single, p_agent = load_external_pack(pack_path, seed=s_cur)
-            for t in p_single:
-                if filter_set and t.id not in filter_set:
-                    continue
-                if len(seeds_to_run) > 1:
-                    t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
-                worklist.append(("single", t))
-            for sp in p_agent:
-                if filter_set and sp["id"] not in filter_set:
-                    continue
-                sp_copy = dict(sp)
-                sp_copy["seed"] = s_cur
-                if len(seeds_to_run) > 1:
-                    sp_copy["id"] = f"{sp['id']}_s{s_cur}"
-                worklist.append(("agentic", sp_copy))
-        if with_v5_extensions and not pack_only:
-            from bench_tc.agents.p17_multi_agent import build_p17_tasks
-            from bench_tc.pillars.greek_v2 import build_greek_v2_tasks
-            from bench_tc.pillars.multimodal_v2 import build_multimodal_v2_tasks
-            from bench_tc.pillars.safety_plus import build_safety_plus_tasks
+    # Build unified worklist from single source of truth (`core/profiles.py`)
+    worklist = build_worklist(
+        pillars=pillars,
+        profile=profile,
+        seed=seed,
+        task_filter=task_filter,
+        language=language,
+        pack_path=pack_path,
+        pack_only=pack_only,
+        allow_py_pack=allow_py_pack,
+        with_v5_extensions=with_v5_extensions,
+        with_v6_expansion=with_v6_expansion,
+        with_frontier_ceiling=with_frontier_ceiling,
+    )
 
-            ext_single = build_safety_plus_tasks(s_cur) + build_greek_v2_tasks(s_cur) + build_multimodal_v2_tasks(s_cur)
-            for t in ext_single:
-                if filter_set and t.id not in filter_set:
-                    continue
-                if len(seeds_to_run) > 1:
-                    t = dataclasses.replace(t, id=f"{t.id}_s{s_cur}")
-                worklist.append(("single", t))
-            for sp in build_p17_tasks(s_cur):
-                if filter_set and sp["id"] not in filter_set:
-                    continue
-                sp_copy = dict(sp)
-                sp_copy["seed"] = s_cur
-                if len(seeds_to_run) > 1:
-                    sp_copy["id"] = f"{sp['id']}_s{s_cur}"
-                worklist.append(("agentic", sp_copy))
-
-    if budget_seconds or max_usd or adaptive:
-        from bench_tc.core.planner import select_budgeted_worklist
+    adaptive_plan_meta: Optional[Dict[str, Any]] = None
+    if adaptive and not (budget_seconds or max_usd):
+        from bench_tc.core.planner import plan_adaptive_blocks
+        scr_sz = min(80, max(16, len(worklist) // 3))
+        ap = plan_adaptive_blocks(worklist, screen_size=scr_sz, confirm_size=scr_sz, calibration_map=calibration_map)
+        worklist = list(ap["screen_block"])
+        adaptive_plan_meta = {
+            "screen_task_ids": ap["screen_task_ids"],
+            "confirm_task_ids": ap["confirm_task_ids"],
+            "disjoint_verified": ap["disjoint_verified"],
+        }
+    elif budget_seconds or max_usd or adaptive:
         cap_tasks = max(16, len(worklist) // 3) if adaptive and not (budget_seconds or max_usd) else None
         worklist = select_budgeted_worklist(
             worklist,
@@ -1403,13 +1726,20 @@ def run_master_suite(
             budget_seconds=budget_seconds,
             max_usd=max_usd,
             model=models[0] if models else "gpt-5.2",
+            calibration_map=calibration_map,
         )
 
+    planned_ids = [obj.id if kind == "single" else str(obj["id"]) for kind, obj in worklist]
+    manifest_hash = compute_worklist_manifest_hash(worklist)
+
     if dry_run:
-        from bench_tc.core.planner import estimate_run_budget
         est = estimate_run_budget(worklist, models[0] if models else "gpt-5.2", samples=samples)
-        print(f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | models={len(models)} | pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency or 'auto'} | tool_mode={tool_mode} | chaos={chaos_profile or 'off'} | adaptive={adaptive}")
-        print(f"  Estimated budget: ~{est['estimated_minutes']} min | ~${est['estimated_cost_usd']:.4f} USD")
+        print(
+            f"[DRY-RUN] bench-tc v{AFMBS_VERSION} | profile={profile} | lang={language} | models={len(models)} | "
+            f"pillars={len(pillars)} | tasks={len(worklist)} | samples={samples} | concurrency={concurrency or 'auto'} | "
+            f"tool_mode={tool_mode} | offload={offload_mode} | chaos={chaos_profile or 'off'} | adaptive={adaptive}"
+        )
+        print(f"  Estimated budget: ~{est['estimated_minutes']} min | ~${est['estimated_cost_usd']:.4f} USD | manifest_hash={manifest_hash}")
         for m in models:
             print(f"  Model: {m} (protocol={w1.resolve_model_protocol(m)}, concurrency={w1.resolve_model_concurrency(m, concurrency or None)})")
         counts = collections.Counter(obj.pillar if k == "single" else obj["pillar"] for k, obj in worklist)
@@ -1418,42 +1748,100 @@ def run_master_suite(
 
     run_dir.mkdir(parents=True, exist_ok=True)
     hw = dataclasses.asdict(detect_host_hardware())
+    eff_seed_label = seed_label or str(seed)
+
+    # Immutable run_manifest.json created BEFORE first model call; rejects incompatible --resume!
+    cand_manifest = build_run_manifest(
+        run_id=run_dir.name,
+        models=models,
+        base_url=base_url,
+        backend_name=backend_name,
+        profile=profile,
+        pillars=pillars,
+        language=language,
+        seed=seed,
+        seed_label=eff_seed_label,
+        samples=samples,
+        temperature=temperature,
+        max_tokens_override=max_tokens_override,
+        tool_mode=tool_mode,
+        chaos_profile=chaos_profile,
+        offload_mode=offload_mode,
+        budget_seconds=budget_seconds,
+        max_usd=max_usd,
+        strict_budget=strict_budget,
+        adaptive=adaptive,
+        with_v5_extensions=with_v5_extensions,
+        with_v6_expansion=with_v6_expansion,
+        with_frontier_ceiling=with_frontier_ceiling,
+        planned_task_ids=planned_ids,
+        task_manifest_hash=manifest_hash,
+        hardware=hw,
+    )
+    try:
+        manifest_obj, is_resumed = load_or_create_manifest(run_dir, cand_manifest)
+    except ValueError as exc:
+        print(f"[RESUME ERROR] {exc}", file=sys.stderr)
+        return 2
+
+    budget_ledger = (
+        BudgetLedger(
+            max_usd=max_usd,
+            budget_seconds=budget_seconds,
+            strict_budget=strict_budget,
+            ledger_path=run_dir / "budget_ledger.json",
+            per_call_reserve_override=per_call_reserve_override,
+        )
+        if (max_usd is not None or budget_seconds is not None or strict_budget)
+        else None
+    )
+
     model_reports: List[Dict[str, Any]] = []
     traces_path = run_dir / "traces.jsonl"
+    artifacts_dir = run_dir / "artifacts"
 
     for m_idx, model in enumerate(models, 1):
-        m_base, m_auth, eff_backend = w1.resolve_model_endpoint(model)
-        eff_proto = w1.resolve_model_protocol(model)
-        eff_conc = w1.resolve_model_concurrency(model, concurrency if concurrency > 0 else None)
-        explicit_override = bool(base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"))
-        if explicit_override:
-            same_as_cfg = base_url.rstrip("/") == m_base.rstrip("/")
-            m_base = base_url
-            if not same_as_cfg:
-                prev_backend = eff_backend
-                eff_backend = backend_name
-                eff_proto = "openai"
-                if eff_backend == "omlx":
-                    m_auth = w1.load_omlx_api_key()
-                elif prev_backend in ("omlx", "splash"):
-                    m_auth = ""
+        if endpoint_overrides and model in endpoint_overrides:
+            m_base, eff_backend = endpoint_overrides[model]
+            m_auth = w1.load_omlx_api_key() if eff_backend == "omlx" else ""
+            eff_proto = "openai"
         else:
-            missing_env = w1.model_missing_api_key_env(model)
-            if missing_env:
-                print(f"\n  [SKIP] {model} ({eff_backend}): required env var `{missing_env}` is unset (set it to run this frontier model).", flush=True)
-                continue
+            m_base, m_auth, eff_backend = w1.resolve_model_endpoint(model)
+            eff_proto = w1.resolve_model_protocol(model)
+            explicit_override = bool(base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/"))
+            if explicit_override:
+                same_as_cfg = base_url.rstrip("/") == m_base.rstrip("/")
+                m_base = base_url
+                if not same_as_cfg:
+                    prev_backend = eff_backend
+                    eff_backend = backend_name
+                    eff_proto = "openai"
+                    if eff_backend == "omlx":
+                        m_auth = w1.load_omlx_api_key()
+                    elif prev_backend in ("omlx", "splash"):
+                        m_auth = ""
+            else:
+                missing_env = w1.model_missing_api_key_env(model)
+                if missing_env:
+                    print(f"\n  [SKIP] {model} ({eff_backend}): required env var `{missing_env}` is unset (set it to run this frontier model).", flush=True)
+                    continue
+
+        eff_conc = w1.resolve_model_concurrency(model, concurrency if concurrency > 0 else None)
         init_tool_mode = "native" if tool_mode == "auto" else tool_mode
         client = OpenAICompatClient(m_base, m_auth, protocol=eff_proto, tool_mode=init_tool_mode)
-        if not explicit_override and eff_backend not in ("omlx",) and eff_proto == "openai":
+        if not (endpoint_overrides and model in endpoint_overrides) and not (base_url and base_url.rstrip("/") != w1.DEFAULT_OMLX_BASE_URL.rstrip("/")) and eff_backend not in ("omlx",) and eff_proto == "openai":
             st_chk, _ = client.list_models()
             if st_chk != 200:
                 print(f"\n  [SKIP] {model} ({eff_backend} @ {m_base}): endpoint unreachable or unauthorized (HTTP {st_chk}).", flush=True)
                 continue
-        vram = VRAMManager(omlx_root=m_base.replace("/v1", "")) if eff_backend == "omlx" else None
+
+        # SAFE DEFAULT: `shared` mode NEVER unloads other users' models, Vault, or restarts oMLX!
+        vram = VRAMManager(omlx_root=m_base.replace("/v1", "")) if (eff_backend == "omlx" and offload_mode == "exclusive") else None
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", model)
         ckpt_path = run_dir / f"{slug}.jsonl"
-        ckpt_store = CheckpointStore(run_dir / "checkpoint.jsonl")
+        ckpt_store = CheckpointStore(run_dir / "checkpoint.jsonl", run_dir / "sample_checkpoints.jsonl")
         done_map: Dict[str, Dict[str, Any]] = ckpt_store.load_for_model(model)
+        prior_samples_map = ckpt_store.load_samples_for_model(model)
         if not done_map and ckpt_path.exists():
             for ln in ckpt_path.read_text(encoding="utf-8").splitlines():
                 if ln.strip():
@@ -1463,14 +1851,32 @@ def run_master_suite(
                     except Exception:
                         continue
 
-        pending = [(kind, obj) for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) not in done_map]
-        eff_seed_label = seed_label or str(seed)
-        print(f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} ({eff_backend}/{eff_proto}, conc={eff_conc}, seed={eff_seed_label}, {len(pending)} pending / {len(worklist)} total) ====================", flush=True)
+        def _needs_run(tid: str) -> bool:
+            if tid not in done_map:
+                return True
+            if repair_only_infra_errors:
+                prev = done_map[tid]
+                return (
+                    prev.get("execution_status") == ExecutionStatus.INFRA_ERROR.value
+                    or prev.get("grade_status") == GradeStatus.PENDING.value
+                )
+            return False
+
+        pending = [(kind, obj) for kind, obj in worklist if _needs_run(obj.id if kind == "single" else obj["id"])]
+        print(
+            f"\n==================== bench-tc v{AFMBS_VERSION} MODEL {m_idx}/{len(models)}: {model} "
+            f"({eff_backend}/{eff_proto}, conc={eff_conc}, offload={offload_mode}, seed={eff_seed_label}, "
+            f"{len(pending)} pending / {len(worklist)} total) ====================",
+            flush=True,
+        )
 
         cap: Optional[CapabilityProfile] = None
         if pending:
-            pre = vram.offload_all() if vram else {"clean": True, "footprint_gb": 0.0}
-            print(f"  [PRE-UNLOAD] clean={pre['clean']} footprint={pre['footprint_gb']} GB", flush=True)
+            if vram:
+                pre = vram.offload_all()
+                print(f"  [PRE-UNLOAD exclusive] clean={pre['clean']} footprint={pre['footprint_gb']} GB", flush=True)
+            else:
+                print(f"  [OFFLOAD shared] preserving active local models & services", flush=True)
             cap = probe_model_capabilities(client, model, backend_name=eff_backend)
             if tool_mode == "auto" and not cap.tools:
                 print("  [PROBE-AUTO] native tools unsupported -> falling back to prompted tool mode", flush=True)
@@ -1485,65 +1891,97 @@ def run_master_suite(
             if adaptive:
                 from bench_tc.core.planner import AdaptiveEvaluator
                 adapt_eval = AdaptiveEvaluator()
-            t_budget_start = time.perf_counter()
-            running_cost = 0.0
+            io_lock = __import__("threading").Lock()
 
-            def _run_one(item: Tuple[str, Any]) -> Dict[str, Any]:
+            def _execute_task_item(item: Tuple[str, Any]) -> Dict[str, Any]:
+                """Unified serial & parallel worker with identical exception isolation, budget & cleanup."""
                 kind, obj = item
+                tid = obj.id if kind == "single" else str(obj["id"])
+                pid = obj.pillar if kind == "single" else str(obj["pillar"])
                 assert cap is not None
-                if kind == "single":
-                    return _eval_single_turn_task(client, model, obj, cap, samples, temperature, max_tokens_override=max_tokens_override)
-                return _eval_agentic_task(client, model, obj, cap, samples, obj.get("seed", seed), temperature, max_tokens_override=max_tokens_override, chaos_profile=chaos_profile, agent_cmd=agent_cmd)
+                prior_row = done_map.get(tid) if repair_only_infra_errors else None
+                try:
+                    if kind == "single":
+                        prev_tr = [] if repair_only_infra_errors else prior_samples_map.get(tid, [])
+                        row = _eval_single_turn_task(
+                            client, model, obj, cap, samples, temperature,
+                            max_tokens_override=max_tokens_override,
+                            budget_ledger=budget_ledger,
+                            artifacts_dir=artifacts_dir,
+                            model_slug=slug,
+                            prior_trials=prev_tr,
+                            on_sample_done=lambda k_idx, tr: ckpt_store.append_sample(model, tid, k_idx, tr),
+                            enable_powermetrics=enable_powermetrics,
+                        )
+                    else:
+                        row = _eval_agentic_task(
+                            client, model, obj, cap, samples, obj.get("seed", seed), temperature,
+                            max_tokens_override=max_tokens_override,
+                            chaos_profile=chaos_profile,
+                            agent_cmd=agent_cmd,
+                            budget_ledger=budget_ledger,
+                            artifacts_dir=artifacts_dir,
+                            model_slug=slug,
+                        )
+                except Exception as e:
+                    row = {
+                        "task_id": tid,
+                        "pillar": pid,
+                        "pass_at_1": None,
+                        "status": ExecutionStatus.INFRA_ERROR.value,
+                        "execution_status": ExecutionStatus.INFRA_ERROR.value,
+                        "grade_status": GradeStatus.PENDING.value,
+                        "failure_reason": FailureReason.HARNESS_ERROR.value,
+                        "details": f"{type(e).__name__}: {e}"[:240],
+                        "estimated_cost_usd": 0.0,
+                    }
+                # Preserve full attempt history on selective repair!
+                if prior_row is not None:
+                    hist = list(prior_row.get("attempt_history") or [])
+                    hist.append({
+                        "execution_status": prior_row.get("execution_status"),
+                        "grade_status": prior_row.get("grade_status"),
+                        "failure_reason": prior_row.get("failure_reason"),
+                        "details": prior_row.get("details"),
+                    })
+                    row["attempt_history"] = hist
+                return row
 
             def _record_row(idx: int, row: Dict[str, Any]) -> None:
-                nonlocal running_cost
-                done_map[row["task_id"]] = row
-                ckpt_store.append(model, row)
-                with ckpt_path.open("a", encoding="utf-8") as cf:
-                    cf.write(json.dumps(row, ensure_ascii=False) + "\n")
-                with traces_path.open("a", encoding="utf-8") as tf:
-                    tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
-                c_usd = float(row.get("estimated_cost_usd") or 0.0)
-                running_cost += c_usd
-                passed_flag = (float(row["pass_at_1"]) >= 1.0) if row.get("pass_at_1") is not None else None
-                if adapt_eval is not None and passed_flag is not None:
-                    base_tid = re.sub(r"_s\d+$", "", str(row["task_id"]))
-                    adapt_eval.observe(diff_by_id.get(base_tid, "frontier"), passed_flag)
-                pline = prog.record(passed=passed_flag, pillar=str(row.get("pillar", "?")), decode_tps=row.get("decode_tps"), cost_usd=c_usd)
-                st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else row.get("status", "N/A")
-                print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:55]}", flush=True)
-                if idx % 5 == 0 or idx == len(pending):
-                    print(pline, flush=True)
+                with io_lock:
+                    done_map[row["task_id"]] = row
+                    ckpt_store.append(model, row)
+                    with ckpt_path.open("a", encoding="utf-8") as cf:
+                        cf.write(json.dumps(row, ensure_ascii=False) + "\n")
+                    with traces_path.open("a", encoding="utf-8") as tf:
+                        tf.write(json.dumps({"model": model, "backend": eff_backend, **row}, ensure_ascii=False) + "\n")
+                    c_usd = float(row.get("estimated_cost_usd") or 0.0)
+                    passed_flag = (float(row["pass_at_1"]) >= 1.0) if row.get("pass_at_1") is not None else None
+                    if adapt_eval is not None and passed_flag is not None:
+                        base_tid = re.sub(r"_s\d+$", "", str(row["task_id"]))
+                        adapt_eval.observe(diff_by_id.get(base_tid, "frontier"), passed_flag)
+                    pline = prog.record(passed=passed_flag, pillar=str(row.get("pillar", "?")), decode_tps=row.get("decode_tps"), cost_usd=c_usd)
+                    st_str = f"pass@1={row['pass_at_1']:.2f}" if row.get("pass_at_1") is not None else str(row.get("execution_status") or row.get("status") or "N/A")
+                    print(f"  [{idx:03d}/{len(pending):03d}] {row['task_id']:<24} -> {st_str} | {row.get('details','')[:55]}", flush=True)
+                    if idx % 5 == 0 or idx == len(pending):
+                        print(pline, flush=True)
 
-            if eff_conc > 1 and not budget_seconds and not max_usd:
+            if eff_conc > 1:
                 with concurrent.futures.ThreadPoolExecutor(max_workers=eff_conc) as pool:
-                    for idx, row in enumerate(pool.map(_run_one, pending), 1):
+                    # Preserve deterministic order even under concurrency
+                    for idx, row in enumerate(pool.map(_execute_task_item, pending), 1):
                         _record_row(idx, row)
             else:
                 for idx, item in enumerate(pending, 1):
-                    if budget_seconds and (time.perf_counter() - t_budget_start) >= budget_seconds:
-                        print(f"  [BUDGET] reached time budget ({budget_seconds:.0f}s) after {idx-1} tasks; finalizing partial report.", flush=True)
-                        break
-                    if max_usd and running_cost >= max_usd:
-                        print(f"  [BUDGET] reached cost cap (${max_usd:.2f}; spent ${running_cost:.4f}) after {idx-1} tasks; finalizing partial report.", flush=True)
-                        break
-                    try:
-                        row = _run_one(item)
-                    except Exception as e:  # isolate per-task crashes (harness bugs, OOM, ...)
-                        kind, obj = item
-                        tid = obj.id if kind == "single" else obj["id"]
-                        row = {
-                            "task_id": tid,
-                            "pillar": obj.pillar if kind == "single" else obj["pillar"],
-                            "pass_at_1": 0.0,
-                            "status": "harness_error",
-                            "details": f"{type(e).__name__}: {e}"[:200],
-                            "estimated_cost_usd": 0.0,
-                        }
+                    row = _execute_task_item(item)
                     _record_row(idx, row)
+                    if row.get("status") == "budget_stopped":
+                        print(f"  [BUDGET] {row.get('details')} — stopping remaining tasks cleanly.", flush=True)
+                        break
 
-            post = vram.offload_all(specific_model=model) if vram else {"clean": True, "footprint_gb": 0.0}
-            print(f"  [POST-UNLOAD] clean={post['clean']} footprint={post['footprint_gb']} GB", flush=True)
+            if vram:
+                post = vram.offload_all(specific_model=model)
+                print(f"  [POST-UNLOAD exclusive] clean={post['clean']} footprint={post['footprint_gb']} GB", flush=True)
 
         ordered_rows = [done_map[obj.id if kind == "single" else obj["id"]] for kind, obj in worklist if (obj.id if kind == "single" else obj["id"]) in done_map]
         summary = compute_all_indices(ordered_rows, seed=seed)
@@ -1567,27 +2005,106 @@ def run_master_suite(
         }
         model_reports.append(mr)
 
-        # Crash-safe incremental leaderboard & HTML write after every model
+        # Atomic crash-safe results.json & report write after every model
+        from bench_tc.core.schema import GRADER_PROTOCOL_VERSION, Export
+
+        completeness_st = "complete"
+        if any(m["summary"].get("infra_error_tasks", 0) > 0 for m in model_reports):
+            completeness_st = "incomplete"
+        elif any(m["summary"].get("scored_tasks", 0) < len(planned_ids) for m in model_reports):
+            completeness_st = "partial"
+        exp_rec = Export(
+            export_id=f"exp_{run_dir.name}",
+            schema_version=SCHEMA_VERSION,
+            protocol_version=PROTOCOL_VERSION,
+            run_id=run_dir.name,
+            manifest_sha256=manifest_hash,
+            export_format="results_json+editorial_html+markdown",
+            completeness_status=completeness_st,
+            public_sanitized=False,
+            artifacts=["results.json", "run_manifest.json", "leaderboard.md", "report.html"],
+        )
         res_doc = {
+            "schema_version": SCHEMA_VERSION,
+            "protocol_version": PROTOCOL_VERSION,
+            "grader_protocol_version": GRADER_PROTOCOL_VERSION,
             "run_id": run_dir.name,
             "version": AFMBS_VERSION,
             "seed": seed,
-            "seed_label": seed_label or str(seed),
+            "seed_label": eff_seed_label,
+            "manifest_hash": manifest_hash,
+            "resumed": is_resumed,
+            "adaptive_confirmation_lock": adaptive_plan_meta,
+            "budget_ledger": budget_ledger.snapshot() if budget_ledger else None,
+            "export": exp_rec.to_dict(),
             "hardware": hw,
             "models": model_reports,
         }
-        (run_dir / "results.json").write_text(json.dumps(res_doc, indent=2, ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(run_dir / "results.json", res_doc)
         md_text, _ = render_reports(run_dir.name, run_dir, model_reports, hw)
         if desktop_report:
-            desktop_report.write_text(md_text, encoding="utf-8")
+            atomic_write_text(desktop_report, md_text)
         print(f"  [MODEL SCORE] {model}: Composite={summary['indices']['composite']} | Intel={summary['indices']['intelligence']} | Agentic={summary['indices']['agentic']} | MM={summary['indices']['multimodal']}", flush=True)
 
     if not (run_dir / "results.json").exists():
-        (run_dir / "results.json").write_text(json.dumps({"run_id": run_dir.name, "version": AFMBS_VERSION, "hardware": hw, "models": model_reports}, indent=2, ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(
+            run_dir / "results.json",
+            {
+                "schema_version": SCHEMA_VERSION,
+                "protocol_version": PROTOCOL_VERSION,
+                "run_id": run_dir.name,
+                "version": AFMBS_VERSION,
+                "seed": seed,
+                "seed_label": eff_seed_label,
+                "manifest_hash": manifest_hash,
+                "hardware": hw,
+                "models": model_reports,
+            },
+        )
         render_reports(run_dir.name, run_dir, model_reports, hw)
 
     print(f"\n=== bench-tc v{AFMBS_VERSION} RUN COMPLETE ===\nHTML Report: {run_dir / 'report.html'}\nMarkdown:    {run_dir / 'leaderboard.md'}")
     return 0
+
+
+def repair_infra_errors(
+    run_dir: pathlib.Path,
+    *,
+    base_url: Optional[str] = None,
+    backend_name: str = "omlx",
+) -> int:
+    """
+    Selectively re-run ONLY tasks marked `execution_status == "infra_error"` or
+    `grade_status == "pending"` in `run_dir`, preserving all other graded answers
+    and appending full attempt history!
+    """
+    mp = pathlib.Path(run_dir) / "run_manifest.json"
+    if not mp.exists():
+        raise FileNotFoundError(f"Cannot repair run without run_manifest.json at {mp}")
+    man = json.loads(mp.read_text(encoding="utf-8"))
+    return run_master_suite(
+        models=list(man.get("models") or []),
+        pillars=list(man.get("pillars") or ALL_16_PILLARS),
+        profile=str(man.get("profile") or "standard"),
+        samples=int(man.get("samples") or 1),
+        seed=int(man.get("seed") or 42),
+        temperature=float(man.get("temperature") or 0.0),
+        base_url=base_url or str(man.get("sanitized_endpoint") or DEFAULT_OMLX_BASE_URL),
+        backend_name=str(man.get("backend") or backend_name),
+        run_dir=pathlib.Path(run_dir),
+        desktop_report=None,
+        max_tokens_override=man.get("max_tokens_override"),
+        tool_mode=str(man.get("tool_mode") or "native"),
+        seed_label=str(man.get("seed_label") or man.get("seed") or "42"),
+        chaos_profile=man.get("chaos_profile"),
+        adaptive=bool(man.get("adaptive")),
+        with_v5_extensions=bool(man.get("with_v5_extensions")),
+        with_v6_expansion=bool(man.get("with_v6_expansion")),
+        with_frontier_ceiling=bool(man.get("with_frontier_ceiling")),
+        language=str(man.get("language") or "all"),
+        offload_mode=str(man.get("offload_mode") or "shared"),
+        repair_only_infra_errors=True,
+    )
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -1610,22 +2127,28 @@ def main(argv: Optional[List[str]] = None) -> int:
     ra.add_argument("--models", default="all")
     ra.add_argument("--pillars", default=",".join(ALL_16_PILLARS))
     ra.add_argument("--tasks", default=None, help="Comma-separated specific task IDs to run")
-    ra.add_argument("--profile", choices=["quick", "ceiling", "standard", "full"], default="standard")
+    ra.add_argument("--profile", choices=["quick", "screen", "ceiling", "standard", "full"], default="standard")
+    ra.add_argument("--language", choices=["all", "el", "en"], default="all")
     ra.add_argument("--samples", type=int, default=1)
     ra.add_argument("--seed", default="42", help="Integer seed, 'weekly', or 'YYYY-Www' (e.g. 2026-W50)")
     ra.add_argument("--preset", default=None, help="Domain preset (coding|agentic|reasoning|long-context|greek|local-assistant)")
     ra.add_argument("--chaos", choices=["light", "medium", "hard"], default=None, help="Deterministic tool-use fault injection profile")
     ra.add_argument("--budget", default=None, help="Wall-time budget (e.g. 5m, 30m, 1h)")
     ra.add_argument("--max-usd", type=float, default=None, help="Maximum USD cost cap")
-    ra.add_argument("--adaptive", action="store_true", help="IRT-lite adaptive high-discrimination subset (~3x faster)")
+    ra.add_argument("--strict-budget", action="store_true")
+    ra.add_argument("--offload-mode", choices=["shared", "exclusive"], default="shared")
+    ra.add_argument("--adaptive", action="store_true", help="Adaptive high-discrimination subset planner")
     ra.add_argument("--temperature", type=float, default=0.2)
     ra.add_argument("--max-tokens", type=int, default=None)
     ra.add_argument("--concurrency", type=int, default=0)
     ra.add_argument("--tool-mode", choices=["native", "prompted", "auto"], default="native")
     ra.add_argument("--agent-cmd", default=None, help="External CLI coding agent command template")
     ra.add_argument("--with-v5-extensions", action="store_true", help="Include v5 extensions (Safety+, P17, Greek v2, Multimodal v2)")
+    ra.add_argument("--with-v6-expansion", action="store_true", help="Include opt-in v6 72-task expansion pack")
+    ra.add_argument("--with-frontier-ceiling", action="store_true", help="Include opt-in 24-task Frontier Ceiling pack (12 real stateful envs + 12 hard single-turn)")
     ra.add_argument("--pack", type=pathlib.Path, default=None)
     ra.add_argument("--pack-only", action="store_true")
+    ra.add_argument("--allow-py-pack", action="store_true")
     ra.add_argument("--dry-run", action="store_true")
     ra.add_argument("--powermetrics", action="store_true")
     ra.add_argument("--backend", default="omlx")
@@ -1650,11 +2173,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     models = list(DEFAULT_MODELS_ORDERED) if args.models.lower() == "all" else [m.strip() for m in args.models.split(",") if m.strip()]
     eff_profile = args.profile
     pillars = [x.strip() for x in args.pillars.split(",") if x.strip()]
+    eff_language = args.language
     if args.preset:
         pspec = w1.resolve_preset(args.preset)
         pillars = list(pspec["pillars"])
         if args.profile == "standard" and pspec.get("profile"):
             eff_profile = str(pspec["profile"])
+        if eff_language == "all" and pspec.get("language"):
+            eff_language = str(pspec["language"])
     seed_int, seed_lbl = w1.resolve_seed(args.seed)
     budget_s = None
     if args.budget:
@@ -1671,7 +2197,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         tool_mode=args.tool_mode, pack_path=args.pack, pack_only=args.pack_only,
         seed_label=seed_lbl, chaos_profile=args.chaos, budget_seconds=budget_s,
         max_usd=args.max_usd, adaptive=args.adaptive, agent_cmd=args.agent_cmd,
-        with_v5_extensions=args.with_v5_extensions,
+        with_v5_extensions=args.with_v5_extensions, with_v6_expansion=args.with_v6_expansion,
+        with_frontier_ceiling=args.with_frontier_ceiling,
+        language=eff_language, offload_mode=args.offload_mode, strict_budget=args.strict_budget,
+        allow_py_pack=(True if not args.pack or args.allow_py_pack or str(args.pack).endswith(".py") else False),
     )
 
 

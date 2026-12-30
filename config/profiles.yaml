@@ -1,19 +1,25 @@
-# bench-tc v4 — Run Profiles
+# bench-tc — Run Profiles (synchronized with src/bench_tc/core/profiles.py)
 profiles:
   quick:
-    description: "Fast 16-pillar smoke & regression run (~57 tasks across all 3 tiers)"
+    description: "Fast 16-pillar smoke & regression slice (3/pillar Tier A, 2/pillar Tier B, 3 Tier C = 41 tasks)"
     seeds_offset: [0]
-    tier_a_per_pillar: 4
-    tier_b_per_pillar: 3
-    tier_c_per_pillar: 4
-    target_tasks: 57
+    tier_a_per_pillar: 3
+    tier_b_per_pillar: 2
+    tier_c_per_pillar: 3
+    target_tasks: 41
+  screen:
+    description: "Balanced 16-pillar screening slice (5/pillar x 16 pillars = 80 tasks shared across models)"
+    seeds_offset: [0]
+    tier_a_per_pillar: 5
+    tier_b_per_pillar: 5
+    tier_c_per_pillar: 5
+    target_tasks: 80
   ceiling:
-    description: "Non-saturated frontier differentiation slice (only hard + ceiling difficulty tasks)"
+    description: "Non-saturated frontier differentiation slice (hard + ceiling difficulty tasks)"
     seeds_offset: [0]
     difficulty_filter: ["hard", "ceiling"]
-    target_tasks: 130
   standard:
-    description: "Default full 16-pillar frontier evaluation (267 tasks: 162 Tier A, 87 Tier B, 18 Tier C)"
+    description: "Default canonical 16-pillar frontier evaluation (267 tasks: 162 Tier A, 87 Tier B, 18 Tier C)"
     seeds_offset: [0]
     target_tasks: 267
     pillar_counts:
@@ -43,23 +49,29 @@ presets:
     description: "Software engineering, algorithms, autonomous terminal & code security"
     pillars: ["p01", "p09", "p13"]
     profile: "standard"
+    language: "all"
   agentic:
     description: "Multi-turn tool calling, MCP, offline browsing, planning & memory"
     pillars: ["p05", "p09", "p10", "p11", "p14", "p16"]
     profile: "standard"
+    language: "all"
   reasoning:
     description: "Competition math, graduate STEM, logic puzzles & calibration"
     pillars: ["p02", "p03", "p07"]
     profile: "standard"
+    language: "all"
   long-context:
     description: "Long-context 8K–256K needles, offline corpus search & continual memory"
     pillars: ["p06", "p11", "p16"]
     profile: "standard"
+    language: "all"
   greek:
-    description: "Greek technical fidelity, bilingual QA, instruction following & Greek tools/tax"
-    pillars: ["p04", "p05", "p08", "p12"]
+    description: "Native Greek & bilingual technical evaluation across P04, P05, P08, P12, P15"
+    pillars: ["p04", "p05", "p08", "p12", "p15"]
     profile: "standard"
+    language: "el"
   local-assistant:
     description: "Balanced daily-driver slice for local Apple Silicon / CUDA assistants"
     pillars: ["p01", "p04", "p05", "p07", "p08", "p09", "p10", "p13"]
-    profile: "quick"
+    profile: "screen"
+    language: "all"

@@ -1,6 +1,8 @@
-# Reproducible Hermetic Evaluation Container for bench-tc (ID-04)
+# Reproducible Hermetic Evaluation Container for bench-tc (v6 / Protocol v2.0.0)
 # Build: docker build -f Dockerfile.eval -t bench-tc-eval:latest .
 # Run:   docker run --rm --network=none bench-tc-eval:latest verify --seed 42
+# Note:  For real headless Chromium Design2Code visual grading inside Docker,
+#        install `chromium` or `playwright install chromium` in a derived image.
 
 FROM python:3.11-slim
 

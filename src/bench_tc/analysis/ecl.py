@@ -1,11 +1,13 @@
 """
 Effective Context Length (ECL) & 2D Needle-Depth Heatmap (`bench-tc ecl`, ID-08).
 
-Computes:
-  - ECL@90: largest context length maintaining >= 90% of baseline (4K/8K) accuracy
-  - Lost-in-the-Middle Dip: edge depth (10%/90%) accuracy minus middle depth (30-70%) accuracy
-  - TTFT & VRAM scaling per context bucket
-  - Standalone valid XML 2D SVG Heatmap (Context Length x Needle Depth)
+v2 Rigor Guarantees:
+  - Strictly order-invariant: shuffling input rows produces identical output.
+  - NEVER fabricates `needle_depth_pct` from row index when depth is absent.
+  - NEVER defaults missing `target_tokens` to 8192 silently; tracks unknown-length rows separately.
+  - Tracks requested `target_tokens`, actual `prompt_tokens`, `token_count_method`, and deviation %.
+  - Explicitly distinguishes `mode = "live_sweep"` vs `"reconstructed_from_run"`.
+  - When depth data is absent, hides/replaces the 2D heatmap with an explicit unavailable notice.
 """
 from __future__ import annotations
 
@@ -17,20 +19,42 @@ import random
 from typing import Any, Dict, List, Optional, Sequence
 
 
-def build_ecl_analysis(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    ctx_rows = [t for t in task_rows if t.get("pass_at_1") is not None and (t.get("target_tokens") or t.get("pillar") == "p06")]
+def build_ecl_analysis(
+    task_rows: List[Dict[str, Any]],
+    *,
+    mode: str = "reconstructed_from_run",
+) -> Dict[str, Any]:
+    # Sort deterministically by task_id so row order NEVER influences any metric
+    ctx_rows = sorted(
+        [
+            t for t in task_rows
+            if t.get("pass_at_1") is not None and (t.get("target_tokens") is not None or str(t.get("pillar") or "").lower() == "p06")
+        ],
+        key=lambda t: (str(t.get("task_id") or ""), int(t.get("target_tokens") or 0), int(t.get("needle_depth_pct") or -1)),
+    )
     by_ctx: Dict[int, List[Dict[str, Any]]] = collections.defaultdict(list)
+    unknown_ctx_rows: List[Dict[str, Any]] = []
     grid_vals: Dict[tuple[int, int], List[float]] = collections.defaultdict(list)
+    rows_with_depth = 0
+    rows_missing_depth = 0
 
-    for idx, t in enumerate(ctx_rows):
-        ctx = int(t.get("target_tokens") or 8192)
-        raw_d = t.get("needle_depth_pct")
-        depth = int(raw_d) if raw_d is not None else [10, 30, 50, 70, 90][idx % 5]
+    for t in ctx_rows:
+        raw_ctx = t.get("target_tokens")
+        if raw_ctx is None:
+            unknown_ctx_rows.append(t)
+            continue
+        ctx = int(raw_ctx)
         by_ctx[ctx].append(t)
-        grid_vals[(ctx, depth)].append(float(t["pass_at_1"]) * 100.0)
+        raw_d = t.get("needle_depth_pct")
+        if raw_d is not None:
+            rows_with_depth += 1
+            grid_vals[(ctx, int(raw_d))].append(float(t["pass_at_1"]) * 100.0)
+        else:
+            rows_missing_depth += 1
 
     contexts = sorted(by_ctx.keys())
-    depths = sorted({d for _, d in grid_vals.keys()}) or [10, 30, 50, 70, 90]
+    has_depth_data = rows_with_depth > 0
+    depths = sorted({d for _, d in grid_vals.keys()}) if has_depth_data else []
 
     bucket_stats: List[Dict[str, Any]] = []
     for ctx in contexts:
@@ -38,8 +62,16 @@ def build_ecl_analysis(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         acc = round(100.0 * sum(float(r["pass_at_1"]) for r in rows) / len(rows), 2)
         ttfts = [float(r["ttft_s"]) for r in rows if r.get("ttft_s") is not None]
         vrams = [float(r["peak_footprint_gb"]) for r in rows if r.get("peak_footprint_gb")]
+        actual_toks = [int(r["prompt_tokens"]) for r in rows if r.get("prompt_tokens") and int(r["prompt_tokens"]) > 0]
+        methods = sorted({str(r.get("token_count_method") or "unknown") for r in rows})
+        mean_actual = round(sum(actual_toks) / len(actual_toks), 1) if actual_toks else None
+        dev_pct = round(100.0 * (mean_actual - ctx) / max(ctx, 1), 2) if mean_actual is not None else None
         bucket_stats.append({
             "context_tokens": ctx,
+            "target_tokens": ctx,
+            "actual_prompt_tokens_mean": mean_actual,
+            "token_deviation_pct": dev_pct,
+            "token_count_methods": methods,
             "label": f"{ctx // 1024}K" if ctx >= 1024 else str(ctx),
             "n_tasks": len(rows),
             "accuracy_pct": acc,
@@ -59,26 +91,34 @@ def build_ecl_analysis(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
     edge_scores: List[float] = []
     mid_scores: List[float] = []
     matrix: Dict[str, Dict[str, Optional[float]]] = {}
-    for ctx in contexts:
-        ck = str(ctx)
-        matrix[ck] = {}
-        for d in depths:
-            vals = grid_vals.get((ctx, d))
-            v = round(sum(vals) / len(vals), 1) if vals else None
-            matrix[ck][str(d)] = v
-            if v is not None:
-                if d <= 20 or d >= 80:
-                    edge_scores.append(v)
-                elif 30 <= d <= 70:
-                    mid_scores.append(v)
+    if has_depth_data:
+        for ctx in contexts:
+            ck = str(ctx)
+            matrix[ck] = {}
+            for d in depths:
+                vals = grid_vals.get((ctx, d))
+                v = round(sum(vals) / len(vals), 1) if vals else None
+                matrix[ck][str(d)] = v
+                if v is not None:
+                    if d <= 20 or d >= 80:
+                        edge_scores.append(v)
+                    elif 30 <= d <= 70:
+                        mid_scores.append(v)
 
-    edge_mean = (sum(edge_scores) / len(edge_scores)) if edge_scores else 0.0
-    mid_mean = (sum(mid_scores) / len(mid_scores)) if mid_scores else 0.0
-    litm_dip = round(edge_mean - mid_mean, 2)
+    litm_dip: Optional[float] = None
+    if has_depth_data and edge_scores and mid_scores:
+        edge_mean = sum(edge_scores) / len(edge_scores)
+        mid_mean = sum(mid_scores) / len(mid_scores)
+        litm_dip = round(edge_mean - mid_mean, 2)
 
     return {
+        "mode": mode,
         "contexts": contexts,
         "depths": depths,
+        "has_depth_data": has_depth_data,
+        "rows_with_depth": rows_with_depth,
+        "rows_missing_depth": rows_missing_depth,
+        "unknown_context_tasks": len(unknown_ctx_rows),
         "baseline_accuracy_pct": base_acc,
         "ecl_90_tokens": ecl_90,
         "ecl_90_label": f"{ecl_90 // 1024}K" if ecl_90 >= 1024 else str(ecl_90),
@@ -90,11 +130,11 @@ def build_ecl_analysis(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 
 def _cell_color(val: Optional[float]) -> str:
     if val is None:
-        return "#1e293b"
+        return "#405463"
     if val >= 90:
-        return "#16a34a"
+        return "#00634f"
     if val >= 70:
-        return "#65a30d"
+        return "#2e8b57"
     if val >= 45:
         return "#d97706"
     return "#dc2626"
@@ -103,29 +143,46 @@ def _cell_color(val: Optional[float]) -> str:
 def render_ecl_svg_heatmap(ecl: Dict[str, Any], title: str = "Effective Context Length (ECL) Heatmap") -> str:
     contexts = ecl.get("contexts") or []
     depths = ecl.get("depths") or []
+    has_depth = bool(ecl.get("has_depth_data")) and bool(depths)
+    mode_lbl = str(ecl.get("mode") or "reconstructed_from_run")
+
+    if not has_depth:
+        w, h = 620, 140
+        dip_s = "N/A (no needle_depth_pct recorded)"
+        return "\n".join([
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
+            f'<rect width="{w}" height="{h}" rx="12" fill="#101f2a"/>',
+            f'<text x="20" y="34" fill="#f6f3eb" font-family="ui-sans-serif,sans-serif" font-size="16" font-weight="700">{html_lib.escape(title)}</text>',
+            f'<text x="20" y="60" fill="#becad1" font-family="ui-monospace,monospace" font-size="11">ECL@90: {html_lib.escape(str(ecl.get("ecl_90_label", "0")))}  |  Mode: {html_lib.escape(mode_lbl)}  |  LITM Dip: {dip_s}</text>',
+            '<text x="20" y="96" fill="#ffd083" font-family="ui-sans-serif,sans-serif" font-size="12">2D depth heatmap hidden: source rows contain no explicit needle_depth_pct. Run `bench-tc ecl --model ...` for a live depth sweep.</text>',
+            "</svg>",
+        ])
+
     cell_w, cell_h = 92, 46
-    pad_l, pad_t, pad_r, pad_b = 110, 74, 30, 48
+    pad_l, pad_t, pad_r, pad_b = 110, 78, 30, 48
     w = pad_l + max(1, len(contexts)) * cell_w + pad_r
     h = pad_t + max(1, len(depths)) * cell_h + pad_b
+    dip = ecl.get("lost_in_the_middle_dip_pp")
+    dip_txt = f"{dip:+.1f} pp" if isinstance(dip, (int, float)) else "N/A"
 
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">',
-        f'<rect width="{w}" height="{h}" rx="12" fill="#0b1220"/>',
-        f'<text x="20" y="32" fill="#f1f5f9" font-family="ui-sans-serif,sans-serif" font-size="16" font-weight="700">{html_lib.escape(title)}</text>',
-        f'<text x="20" y="54" fill="#94a3b8" font-family="ui-monospace,monospace" font-size="11">ECL@90: {html_lib.escape(ecl["ecl_90_label"])}  |  Lost-in-the-Middle Dip: {ecl["lost_in_the_middle_dip_pp"]:+.1f} pp</text>',
+        f'<rect width="{w}" height="{h}" rx="12" fill="#101f2a"/>',
+        f'<text x="20" y="32" fill="#f6f3eb" font-family="ui-sans-serif,sans-serif" font-size="16" font-weight="700">{html_lib.escape(title)}</text>',
+        f'<text x="20" y="54" fill="#becad1" font-family="ui-monospace,monospace" font-size="11">ECL@90: {html_lib.escape(str(ecl["ecl_90_label"]))}  |  LITM Dip: {dip_txt}  |  Mode: {html_lib.escape(mode_lbl)}</text>',
     ]
     for ci, ctx in enumerate(contexts):
         x = pad_l + ci * cell_w
         lbl = f"{ctx // 1024}K" if ctx >= 1024 else str(ctx)
-        parts.append(f'<text x="{x + cell_w/2:.1f}" y="{pad_t - 10}" fill="#cbd5e1" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11" font-weight="700">{lbl}</text>')
+        parts.append(f'<text x="{x + cell_w/2:.1f}" y="{pad_t - 10}" fill="#f6f3eb" text-anchor="middle" font-family="ui-monospace,monospace" font-size="11" font-weight="700">{lbl}</text>')
     for ri, d in enumerate(depths):
         y = pad_t + ri * cell_h
-        parts.append(f'<text x="{pad_l - 12}" y="{y + cell_h/2 + 4:.1f}" fill="#cbd5e1" text-anchor="end" font-family="ui-monospace,monospace" font-size="11">Depth {d}%</text>')
+        parts.append(f'<text x="{pad_l - 12}" y="{y + cell_h/2 + 4:.1f}" fill="#becad1" text-anchor="end" font-family="ui-monospace,monospace" font-size="11">Depth {d}%</text>')
         for ci, ctx in enumerate(contexts):
             x = pad_l + ci * cell_w
             v = (ecl["matrix"].get(str(ctx)) or {}).get(str(d))
             col = _cell_color(v)
-            txt = f"{v:.0f}%" if v is not None else "—"
+            txt = f"{v:.0f}%" if v is not None else "N/A"
             parts.append(f'<rect x="{x + 3}" y="{y + 3}" width="{cell_w - 6}" height="{cell_h - 6}" rx="6" fill="{col}"/>')
             parts.append(f'<text x="{x + cell_w/2:.1f}" y="{y + cell_h/2 + 4:.1f}" fill="#ffffff" text-anchor="middle" font-family="ui-monospace,monospace" font-size="12" font-weight="700">{txt}</text>')
     parts.append("</svg>")
@@ -161,7 +218,6 @@ def run_live_ecl_sweep(
     rng = random.Random(seed + 8080)
     rows: List[Dict[str, Any]] = []
     for ctx_tok in contexts:
-        # ~3.6 chars/token conservative haystack filler
         n_lines = max(20, int(ctx_tok * 3.2 // 72))
         for depth in depths:
             needle_code = f"ECL-{rng.randint(1000, 9999)}-{depth}"
@@ -186,6 +242,8 @@ def run_live_ecl_sweep(
                 "task_id": f"ecl_{ctx_tok}_d{depth}",
                 "pillar": "p06",
                 "target_tokens": int(ctx_tok),
+                "prompt_tokens": tel.prompt_tokens,
+                "token_count_method": tel.token_count_method,
                 "needle_depth_pct": int(depth),
                 "pass_at_1": 1.0 if out.passed else 0.0,
                 "failure_reason": out.failure_reason.value,
@@ -217,6 +275,7 @@ def cmd_ecl(
         chosen = next((m for m in models if not model_filter or model_filter.lower() in m["model"].lower()), models[0])
         model_name = str(chosen["model"])
         task_rows = chosen.get("tasks") or []
+        mode = "reconstructed_from_run"
     else:
         if not model_filter:
             raise ValueError("Specify either --from-results <results.json> or --model <model_id> for live ECL sweep.")
@@ -224,24 +283,31 @@ def cmd_ecl(
         deps = [int(x.strip()) for x in (depths_raw or "10,50,90").split(",") if x.strip()]
         model_name = model_filter
         task_rows = run_live_ecl_sweep(model_name, contexts=ctxs, depths=deps, base_url=base_url, seed=seed)
+        mode = "live_sweep"
 
-    ecl = build_ecl_analysis(task_rows)
+    ecl = build_ecl_analysis(task_rows, mode=mode)
     out_dir.mkdir(parents=True, exist_ok=True)
     svg = render_ecl_svg_heatmap(ecl, title=f"ECL Heatmap — {model_name}")
     (out_dir / "ecl_heatmap.svg").write_text(svg, encoding="utf-8")
     (out_dir / "ecl_report.json").write_text(json.dumps({"model": model_name, "ecl": ecl, "tasks": task_rows}, indent=2), encoding="utf-8")
+    dip = ecl["lost_in_the_middle_dip_pp"]
+    dip_s = f"{dip:+.2f} pp" if isinstance(dip, (int, float)) else "N/A (depth not recorded)"
     md_lines = [
         f"# Effective Context Length (ECL) Report — `{model_name}`",
         "",
+        f"- **Mode:** `{mode}`",
         f"- **ECL@90:** **{ecl['ecl_90_label']}** (`{ecl['ecl_90_tokens']}` tokens)",
         f"- **Baseline Accuracy:** {ecl['baseline_accuracy_pct']:.2f}%",
-        f"- **Lost-in-the-Middle Dip (Edges − Middle):** `{ecl['lost_in_the_middle_dip_pp']:+.2f} pp`",
+        f"- **Lost-in-the-Middle Dip (Edges − Middle):** `{dip_s}`",
+        f"- **Depth Coverage:** {ecl['rows_with_depth']} with explicit depth, {ecl['rows_missing_depth']} missing depth, {ecl['unknown_context_tasks']} without target_tokens",
         "",
-        "| Context | Tasks | Accuracy % | Mean TTFT (s) | Peak VRAM (GB) |",
-        "| --- | ---: | ---: | ---: | ---: |",
+        "| Context Target | Mean Actual Tokens | Deviation % | Tasks | Accuracy % | Mean TTFT (s) | Peak VRAM (GB) |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for b in ecl["buckets"]:
-        md_lines.append(f"| `{b['label']}` | {b['n_tasks']} | {b['accuracy_pct']:.1f}% | {b['ttft_mean_s'] or '—'} | {b['vram_peak_gb'] or '—'} |")
+        dev = f"{b['token_deviation_pct']:+.1f}%" if b["token_deviation_pct"] is not None else "N/A"
+        act = f"{b['actual_prompt_tokens_mean']:.0f}" if b["actual_prompt_tokens_mean"] is not None else "N/A"
+        md_lines.append(f"| `{b['label']}` | {act} | {dev} | {b['n_tasks']} | {b['accuracy_pct']:.1f}% | {b['ttft_mean_s'] or 'N/A'} | {b['vram_peak_gb'] or 'N/A'} |")
     (out_dir / "ecl_report.md").write_text("\n".join(md_lines) + "\n", encoding="utf-8")
-    print(f"[ECL] {model_name}: ECL@90={ecl['ecl_90_label']} | LITM dip={ecl['lost_in_the_middle_dip_pp']:+.2f}pp -> {out_dir}")
+    print(f"[ECL] {model_name} ({mode}): ECL@90={ecl['ecl_90_label']} | LITM dip={dip_s} -> {out_dir}")
     return 0

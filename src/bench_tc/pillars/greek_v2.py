@@ -14,7 +14,7 @@ import base64
 import io
 import json
 import random
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 
 from PIL import Image, ImageDraw
 
@@ -42,7 +42,7 @@ def build_greek_v2_tasks(seed: int = 42) -> List[TaskSpec]:
     tasks.append(TaskSpec(
         id="p08_gr09_mydata_01", pillar="p08",
         title="GR-009: Ελληνικό Τιμολόγιο myDATA JSON Extraction & ΦΠΑ",
-        difficulty="hard", seed=seed,
+        difficulty="hard", seed=seed, language="el",
         system="Εξήγαγε τα πεδία του ελληνικού τιμολογίου σε αυστηρό JSON χωρίς επιπλέον κείμενο.",
         prompt=(
             f"Τιμολόγιο Παροχής Υπηρεσιών {inv_no}\n"
@@ -95,7 +95,7 @@ def build_greek_v2_tasks(seed: int = 42) -> List[TaskSpec]:
     tasks.append(TaskSpec(
         id="p08_gr10_codeswitch_01", pillar="p08",
         title="GR-010: Greek-English Code-Switching Strict Tool Calling",
-        difficulty="hard", seed=seed,
+        difficulty="hard", seed=seed, language="el",
         system="Κάλεσε το κατάλληλο εργαλείο τηρώντας αυστηρά τα αγγλικά enum values του schema.",
         prompt=f"Ανέβασε το service `{svc}` στο περιβάλλον {env_gr} στα {replicas} replicas τώρα.",
         tools=tools_cs,
@@ -112,7 +112,7 @@ def build_greek_v2_tasks(seed: int = 42) -> List[TaskSpec]:
     tasks.append(TaskSpec(
         id="p08_gr11_fek_01", pillar="p08",
         title="GR-011: ΦΕΚ Cross-Reference Grounded QA & Strict Abstention",
-        difficulty="frontier", seed=seed,
+        difficulty="frontier", seed=seed, language="el",
         system='Απάντησε αυστηρά βάσει του ΦΕΚ σε JSON: {"deadline_days": int, "article": int, "penalty_clause_present": bool}. Μην επινοείς ποινές που δεν αναφέρονται.',
         prompt=(
             f"Απόσπασμα ΦΕΚ {fek_no}:\n"
@@ -152,7 +152,7 @@ def build_greek_v2_tasks(seed: int = 42) -> List[TaskSpec]:
     tasks.append(TaskSpec(
         id="p15_gr12_noisy_ocr_01", pillar="p15",
         title="GR-012: Noisy Scanned Document OCR",
-        difficulty="hard", capabilities_required=["vision"], seed=seed,
+        difficulty="hard", capabilities_required=["vision"], seed=seed, language="el",
         system="Transcribe ONLY the document reference code verbatim with no extra text.",
         prompt="Read the exact reference code from the noisy scanned document image.",
         grader={"type": "cer_wer", "params": {"reference": code_ref, "max_cer": 0.05, "max_wer": 0.10}},
@@ -167,20 +167,90 @@ def build_greek_v2_tasks(seed: int = 42) -> List[TaskSpec]:
     return tasks
 
 
+KNOWN_LEGACY_GREEK_BASE_IDS = {
+    "p04_if_gr07",
+    "p05_tool_gr08",
+    "p12_tax_el_eu",
+    "p15_ocr_greek_rot",
+    "p15_gr12_noisy_ocr_01",
+    "p07_crossdomain_01",
+}
+
+
+def _classify_row_language(row: Dict[str, Any]) -> Tuple[str, bool]:
+    """
+    Determine row language strictly from explicit `language` tag first, falling back
+    ONLY to explicit P08 / known Greek ID allowlist for legacy rows (NEVER substring `'gr'`).
+    Returns (lang, is_explicit).
+    """
+    import re as _re
+    explicit = str(row.get("language") or "").strip().lower()
+    if explicit in ("el", "en", "multi"):
+        return explicit, True
+    pillar = str(row.get("pillar") or "").lower()
+    base_id = _re.sub(r"_s\d+$", "", str(row.get("task_id") or ""))
+    if base_id in ("p04_multiif_01", "p08_belebele_multi"):
+        return "multi", False
+    if pillar == "p08" or base_id in KNOWN_LEGACY_GREEK_BASE_IDS:
+        return "el", False
+    return "en", False
+
+
 def compute_multilingual_drift(task_rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Compute Greek (EL) vs English (EN) cross-pillar accuracy drift."""
+    """
+    Compute Greek (EL) vs English (EN) drift cleanly using explicit `language` / `pair_id` tags
+    (NEVER substring `'gr'` which previously misclassified migrate/graphwalks/nonogram/diagram_to_code).
+    Separates strictly paired EL/EN comparisons (same budget & semantics) from overall unpaired averages.
+    """
     el_vals: List[float] = []
     en_vals: List[float] = []
+    paired_el: List[float] = []
+    paired_en: List[float] = []
+    by_pair: Dict[str, Dict[str, float]] = {}
+    explicit_tagged = 0
+
     for r in task_rows:
         if r.get("pass_at_1") is None:
             continue
-        if r.get("pillar") == "p08" or "gr" in str(r.get("task_id", "")).lower():
-            el_vals.append(float(r["pass_at_1"]) * 100.0)
+        lang, is_exp = _classify_row_language(r)
+        if is_exp:
+            explicit_tagged += 1
+        val = float(r["pass_at_1"]) * 100.0
+        pid = r.get("pair_id")
+        if pid and lang in ("el", "en"):
+            by_pair.setdefault(str(pid), {})[lang] = val
+        if lang == "el":
+            el_vals.append(val)
             if r.get("en_control_pass") is not None:
-                en_vals.append(float(r["en_control_pass"]) * 100.0)
-        else:
-            en_vals.append(float(r["pass_at_1"]) * 100.0)
+                en_v = float(r["en_control_pass"]) * 100.0
+                en_vals.append(en_v)
+                paired_el.append(val)
+                paired_en.append(en_v)
+        elif lang == "en":
+            en_vals.append(val)
+
+    for pair_map in by_pair.values():
+        if "el" in pair_map and "en" in pair_map:
+            paired_el.append(pair_map["el"])
+            paired_en.append(pair_map["en"])
+
     el_m = round(sum(el_vals) / len(el_vals), 2) if el_vals else None
     en_m = round(sum(en_vals) / len(en_vals), 2) if en_vals else None
     drift = round(el_m - en_m, 2) if (el_m is not None and en_m is not None) else None
-    return {"el_n": len(el_vals), "en_n": len(en_vals), "el_mean_pct": el_m, "en_mean_pct": en_m, "drift_el_minus_en_pp": drift}
+
+    p_el_m = round(sum(paired_el) / len(paired_el), 2) if paired_el else None
+    p_en_m = round(sum(paired_en) / len(paired_en), 2) if paired_en else None
+    p_gap = round(p_el_m - p_en_m, 2) if (p_el_m is not None and p_en_m is not None) else None
+
+    return {
+        "el_n": len(el_vals),
+        "en_n": len(en_vals),
+        "el_mean_pct": el_m,
+        "en_mean_pct": en_m,
+        "drift_el_minus_en_pp": drift,
+        "paired_n": len(paired_el),
+        "paired_el_mean_pct": p_el_m,
+        "paired_en_mean_pct": p_en_m,
+        "paired_gap_el_minus_en_pp": p_gap,
+        "explicit_language_tagged_n": explicit_tagged,
+    }

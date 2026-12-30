@@ -1,9 +1,9 @@
 """
-External Coding Agent Harness Adapter (`--agent-cmd`) & LLM User Simulator (ID-04).
+External Coding Agent Harness Adapter (`--agent-cmd`) & LLM User Simulator (ID-04, v2).
 
-Allows benchmarking full CLI coding agents (OpenCode, Claude Code, Codex CLI,
-Aider, Hermes, Antigravity) directly on bench-tc's deterministic Tier B
-WorkspaceEnvs, plus an optional LLM-driven User Simulator for multi-turn P10 tasks.
+Records full external-executor provenance (`execution_mode="external_agent"`,
+`executor_identity`, `cli_version`, `turn_budget`, `tools_exposed`, `final_state`)
+so external CLI agents are strictly distinguished from bench-tc's internal harness.
 """
 from __future__ import annotations
 
@@ -17,6 +17,18 @@ from bench_tc.agents.envs_p09_p11 import EpisodeResult, StatefulAgentEnv
 from bench_tc.core.engine import FailureReason, OpenAICompatClient
 
 
+def _detect_cli_version(executable: str) -> str:
+    """Best-effort version detection for an external CLI executor without failing."""
+    if not executable:
+        return "unknown"
+    try:
+        r = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=3.0)
+        line = ((r.stdout or r.stderr or "").strip().splitlines() or [""])[0].strip()
+        return line[:120] if line else "unknown"
+    except Exception:
+        return "unknown"
+
+
 def run_external_agent_episode(
     env: StatefulAgentEnv,
     cmd_template: str,
@@ -25,13 +37,12 @@ def run_external_agent_episode(
     pillar: str,
     seed: int = 42,
     timeout_s: float = 240.0,
+    turn_budget: Optional[int] = None,
 ) -> EpisodeResult:
     """
     Execute an external CLI coding agent inside an isolated WorkspaceEnv.
-    Supported template placeholders:
-      - {workspace}   : absolute path to the initialized task workspace directory
-      - {prompt_file} : absolute path to `<workspace>/TASK_PROMPT.md`
-      - {prompt}      : shell-quoted task prompt string
+    Records explicit external-agent identity, CLI version, turn budget, exposed
+    workspace tools, and final status distinctly from internal harness episodes.
     """
     obs = env.reset(seed)
     ws_root: Optional[pathlib.Path] = getattr(env, "root", None)
@@ -48,6 +59,13 @@ def run_external_agent_episode(
         .replace("{prompt}", shlex.quote(prompt_txt))
     )
     argv = shlex.split(cmd_str)
+    exec_name = pathlib.Path(argv[0]).name if argv else "unknown"
+    cli_version = _detect_cli_version(argv[0]) if argv else "unknown"
+    tools_exposed = [
+        str((t.get("function") or {}).get("name") or t.get("name") or "")
+        for t in (obs.get("tools") or [])
+        if isinstance(t, dict)
+    ]
 
     t0 = time.perf_counter()
     timed_out = False
@@ -75,6 +93,17 @@ def run_external_agent_episode(
         stderr_txt = f"{type(exc).__name__}: {exc}"
     wall_s = round(time.perf_counter() - t0, 4)
 
+    provenance_meta = {
+        "execution_mode": "external_agent",
+        "executor_identity": exec_name,
+        "cli_version": cli_version,
+        "turn_budget": turn_budget,
+        "timeout_s": timeout_s,
+        "tools_exposed": tools_exposed,
+        "exit_code": rc,
+        "final_state": "timeout" if timed_out else ("ok" if rc == 0 else f"nonzero_exit_{rc}"),
+    }
+
     try:
         if timed_out:
             return EpisodeResult(
@@ -82,7 +111,7 @@ def run_external_agent_episode(
                 failure_reason=FailureReason.TIMEOUT.value, details=stderr_txt,
                 turns=1, tool_calls=0, invalid_tool_calls=0, tokens_in=0, tokens_out=0, wall_s=wall_s,
                 peak_footprint_gb=0.0, final_message=stdout_txt[:400],
-                trace=[{"external_cmd": cmd_str, "rc": rc, "stdout": stdout_txt[:600], "stderr": stderr_txt[:400]}],
+                trace=[{**provenance_meta, "external_cmd": cmd_str, "rc": rc, "stdout": stdout_txt[:600], "stderr": stderr_txt[:400]}],
             )
         out = env.grade(stdout_txt)
         return EpisodeResult(
@@ -90,7 +119,7 @@ def run_external_agent_episode(
             failure_reason=out.failure_reason.value, details=out.details,
             turns=1, tool_calls=0, invalid_tool_calls=0, tokens_in=0, tokens_out=0, wall_s=wall_s,
             peak_footprint_gb=0.0, final_message=stdout_txt[:400],
-            trace=[{"external_cmd": cmd_str, "rc": rc, "stdout": stdout_txt[:600], "stderr": stderr_txt[:400]}],
+            trace=[{**provenance_meta, "external_cmd": cmd_str, "rc": rc, "stdout": stdout_txt[:600], "stderr": stderr_txt[:400]}],
         )
     finally:
         env.cleanup()

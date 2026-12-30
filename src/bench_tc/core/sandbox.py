@@ -201,7 +201,9 @@ class SandboxExecutor:
             oom = proc.returncode == 137
             return SandboxResult(proc.returncode, proc.stdout, proc.stderr, False, oom, net_blocked, "docker_none_net", round(time.perf_counter() - t0, 3))
         except subprocess.TimeoutExpired as e:
-            return SandboxResult(-9, e.stdout or "", e.stderr or "", True, False, False, "docker_none_net", round(time.perf_counter() - t0, 3))
+            s_out = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            s_err = e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            return SandboxResult(-9, s_out, s_err, True, False, False, "docker_none_net", round(time.perf_counter() - t0, 3))
 
     def run_shell_allowlisted(
         self,
@@ -230,7 +232,9 @@ class SandboxExecutor:
             net_blocked = iso_mode == "macos_seatbelt" and "Operation not permitted" in combined
             return SandboxResult(proc.returncode, proc.stdout, proc.stderr, False, False, net_blocked, iso_mode, round(time.perf_counter() - t0, 3))
         except subprocess.TimeoutExpired as e:
-            return SandboxResult(-9, e.stdout or "", e.stderr or "", True, False, False, iso_mode, round(time.perf_counter() - t0, 3))
+            s_out = e.stdout.decode("utf-8", errors="replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
+            s_err = e.stderr.decode("utf-8", errors="replace") if isinstance(e.stderr, bytes) else (e.stderr or "")
+            return SandboxResult(-9, s_out, s_err, True, False, False, iso_mode, round(time.perf_counter() - t0, 3))
 
     @staticmethod
     def _proc_tree_rss_mb(pid: int) -> float:

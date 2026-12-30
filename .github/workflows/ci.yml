@@ -2,9 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main, "feat/**"]
+    branches: [main]
   pull_request:
     branches: [main]
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -26,26 +30,47 @@ jobs:
         uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+          cache-dependency-glob: pyproject.toml
 
       - name: Set up Python 3.11 & sync dependencies
         run: uv sync --python 3.11 --extra full --group dev
 
-      - name: Run coverage taxonomy audit
-        run: uv run bench-tc coverage
+      - name: Run coverage taxonomy audit (isolated temp output)
+        run: |
+          TMP_COV=$(mktemp -d)
+          uv run bench-tc coverage --out-dir "$TMP_COV"
+          rm -rf "$TMP_COV"
 
-      - name: Run Wave 1 core selftests (graders, SSE, sandbox)
-        run: uv run bench-tc selftest
+      - name: Run core selftests & local-only doctor
+        run: |
+          TMP_ST=$(mktemp -d)
+          uv run bench-tc selftest --out-dir "$TMP_ST"
+          uv run bench-tc doctor --local-only --json
+          rm -rf "$TMP_ST"
 
       - name: Lint & type-check (ruff + mypy)
         run: |
           uv run ruff check src/ tests/
-          uv run mypy src/bench_tc/analysis src/bench_tc/automation src/bench_tc/integrations src/bench_tc/core/bundles.py src/bench_tc/core/planner.py src/bench_tc/core/packs.py src/bench_tc/core/stats.py src/bench_tc/core/hardware.py src/bench_tc/agents/chaos.py src/bench_tc/agents/external_agent.py src/bench_tc/reports/social_cards.py src/bench_tc/reports/share_pack.py src/bench_tc/reports/server.py src/bench_tc/reports/pages_builder.py src/bench_tc/reports/interactive_spa.py
+          uv run mypy src/bench_tc/core src/bench_tc/analysis src/bench_tc/automation src/bench_tc/integrations src/bench_tc/reports src/bench_tc/agents/chaos.py src/bench_tc/agents/external_agent.py src/bench_tc/agents/expansion_v6_envs.py src/bench_tc/cli.py src/bench_tc/ui.py --ignore-missing-imports
 
-      - name: Verify all 267 tasks (seed 42 & seed 99) + v5 extensions
+      - name: Verify 267 standard + v5 + v6 + Frontier Ceiling tasks (382 total)
         run: |
           uv run bench-tc verify --seed 42
           uv run bench-tc verify --seed 99
           uv run bench-tc verify-v5 --seed 42
+          uv run bench-tc verify-v6 --seed 42
+          uv run bench-tc verify-frontier --seed 42
 
-      - name: Run full pytest acceptance suite
+      - name: Run full pytest suite (including 12 mandatory regressions)
         run: uv run pytest -v
+
+      - name: Build clean wheel and verify isolated offline CLI install
+        run: |
+          TMP_W=$(mktemp -d)
+          uv build --wheel --out-dir "$TMP_W/dist"
+          uv venv "$TMP_W/venv" --python 3.11
+          uv pip install --python "$TMP_W/venv/bin/python" "$TMP_W/dist"/*.whl
+          "$TMP_W/venv/bin/bench-tc" --help >/dev/null
+          "$TMP_W/venv/bin/bench-tc" doctor --local-only --json >/dev/null
+          "$TMP_W/venv/bin/bench-tc" verify-v6 --seed 42
+          rm -rf "$TMP_W"
