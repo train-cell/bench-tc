@@ -1986,7 +1986,7 @@ def build_p04_ifeval(seed: int = 42) -> List[TaskSpec]:
                 {"role": "assistant", "content": f"Got it, cache_gb={mc2_c_new} and mode stays {mc2_keep}."},
             ],
         },
-        grader={"type": "exact", "params": {"expected": mc2_final_json, "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": {"port": mc2_port, "cache_gb": mc2_c_new, "mode": mc2_keep}, "require_key_order": True, "expected_key_order": ["port", "cache_gb", "mode"], "strict_format": True}},
         oracle={"content": mc2_final_json},
         negative_controls=[{"content": mc2_wrong_json}],
     ))
@@ -2397,23 +2397,34 @@ def verify_pillars(pillar_list: List[str], seed: int = 42, label: str = "Wave 3"
     print(f"=== bench-tc {label} Self-Verification (seed={seed}) ===")
     total = 0
     failed = 0
+    skipped_total = 0
     for pid in pillar_list:
         tasks = PILLAR_REGISTRY[pid](seed)
         p_ok = 0
+        p_skip = 0
+        p_fail = 0
         for t in tasks:
             total += 1
             if t.id not in w1.VALID_TASK_IDS:
                 print(f"  [FAIL] {t.id}: not in Wave 1 STANDARD_TASK_INVENTORY")
                 failed += 1
+                p_fail += 1
                 continue
             if "node" in t.capabilities_required and shutil.which("node") is None:
                 print(f"  [SKIP] {t.id}: node not installed (gated)")
-                p_ok += 1
+                p_skip += 1
+                skipped_total += 1
                 continue
             o_res = GraderRegistry.grade(t.oracle, t.grader)
+            if o_res.failure_reason == w1.FailureReason.UNAVAILABLE:
+                print(f"  [BLOCKED] {t.id}: {o_res.details}")
+                p_skip += 1
+                skipped_total += 1
+                continue
             if not (o_res.passed and o_res.score >= 0.999):
                 print(f"  [FAIL] {t.id}: ORACLE failed -> {o_res}")
                 failed += 1
+                p_fail += 1
                 continue
             neg_ok = True
             for i, neg in enumerate(t.negative_controls):
@@ -2423,10 +2434,21 @@ def verify_pillars(pillar_list: List[str], seed: int = 42, label: str = "Wave 3"
                     neg_ok = False
             if not neg_ok:
                 failed += 1
+                p_fail += 1
                 continue
             p_ok += 1
-        print(f"  [PASS] {pid.upper()}: {p_ok}/{len(tasks)} tasks verified (oracles=100%, negative_controls=0%)")
-    print(f"\n=== {label.upper()} VERIFY SUMMARY: {total - failed}/{total} PASSED ({failed} FAILED) ===")
+        if p_fail > 0:
+            p_status = "FAIL"
+        elif p_ok == 0 and p_skip > 0:
+            p_status = "BLOCKED"
+        elif p_skip > 0:
+            p_status = "PARTIAL"
+        else:
+            p_status = "PASS"
+        print(f"  [{p_status}] {pid.upper()}: {p_ok}/{len(tasks)} verified, {p_skip} skipped/blocked, {p_fail} failed")
+    verified = total - failed - skipped_total
+    overall = "FAIL" if failed > 0 else ("PARTIAL" if skipped_total > 0 else "PASS")
+    print(f"\n=== {label.upper()} VERIFY SUMMARY [{overall}]: {verified}/{total} PASSED ({skipped_total} SKIPPED/BLOCKED, {failed} FAILED) ===")
     return 0 if failed == 0 else 1
 
 

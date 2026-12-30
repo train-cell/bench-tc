@@ -119,7 +119,10 @@ def build_p09_v3_extras(seed: int = 42) -> List[Dict[str, Any]]:
         bin_p = root / ctx["bin_name"]
         if not bin_p.exists():
             return GradeOutcome(False, 0.0, FailureReason.WRONG_ANSWER, f"Missing compiled binary ./{ctx['bin_name']}")
-        r = subprocess.run([str(bin_p)], cwd=str(root), capture_output=True, text=True, timeout=5)
+        try:
+            r = subprocess.run([str(bin_p)], cwd=str(root), capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return GradeOutcome(False, 0.0, FailureReason.TIMEOUT, f"Binary ./{ctx['bin_name']} timed out")
         m = re.search(rf"{re.escape(ctx['tag'])}=([0-9]+\.[0-9]+)", r.stdout)
         ok = r.returncode == 0 and m is not None and math.isclose(float(m.group(1)), ctx["expected_rms"], abs_tol=1e-3)
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"out={r.stdout.strip()} exp={ctx['expected_rms']:.4f}")
@@ -1181,7 +1184,7 @@ def build_p11_v3_extras(seed: int = 42) -> List[Dict[str, Any]]:
                 setup_fn=lambda c, s: {
                     "prompt": f"Search the offline corpus for ALL 8 {c.meta['v3_wandr']['mesh_name']} nodes ({c.meta['v3_wandr']['first_node']} through {c.meta['v3_wandr']['last_node']}). Return ONLY raw JSON mapping each node name to {{\"country\": str, \"qubits\": int|null}} (use null whenever qubits is undisclosed — do NOT hallucinate).",
                 },
-                grade_fn=lambda msg, tc, corp: w1.GraderRegistry._grade_exact({"content": msg}, {"expected": json.dumps(corp.meta["v3_wandr"]["gold"], sort_keys=True), "extract": False}),
+                grade_fn=lambda msg, tc, corp: w1.GraderRegistry._grade_json_exact({"content": msg}, {"expected": corp.meta["v3_wandr"]["gold"]}),
             ),
             "oracle_steps": [("search", {"query": f"{wd['mesh_name']} Directory"}), ("open", {"doc_id": wd["dw1"]}), ("open", {"doc_id": wd["dw2"]})],
             "oracle_final": json.dumps(wandr_gold, sort_keys=True),

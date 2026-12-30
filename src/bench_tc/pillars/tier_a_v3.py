@@ -2884,7 +2884,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
             f"Categories and values: {json.dumps(cats5)}.\nClues:\n"
             + "\n".join(f"- {c}" for c in z_clues)
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(z_sol, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": z_sol}},
         oracle={"content": json.dumps(z_sol, sort_keys=True)},
         negative_controls=[{"content": json.dumps(z_wrong, sort_keys=True)}],
     ))
@@ -2947,8 +2947,8 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
             f"Example 3 Input: {json.dumps(ex3)}\nExample 3 Output: {json.dumps(_arc_transform(ex3))}\n\n"
             f"Test Input: {json.dumps(test_g)}\nReturn ONLY the exact Test Output JSON matrix."
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(test_out), "extract": False}},
-        oracle={"content": json.dumps(test_out)},
+        grader={"type": "json_exact", "params": {"expected": test_out, "compact_preferred": True}},
+        oracle={"content": json.dumps(test_out, separators=(",", ":"))},
         negative_controls=[{"content": json.dumps(test_g)}],
     ))
 
@@ -3092,7 +3092,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
             "Classify each claim strictly against the excerpt:\n"
             + "\n".join(f"C{i + 1}: {txt}" for i, (txt, _) in enumerate(cb_claims_raw))
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(cb_gold, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": cb_gold}},
         oracle={"content": json.dumps(cb_gold, sort_keys=True)},
         negative_controls=[{"content": json.dumps({k: "SUPPORTED" for k in cb_gold}, sort_keys=True)}],
     ))
@@ -3203,7 +3203,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
             "Verify each statement:\n"
             + "\n".join(f"T{i + 1}: {txt}" for i, (txt, _) in enumerate(tf_stmts))
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(tf_gold, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": tf_gold}},
         oracle={"content": json.dumps(tf_gold, sort_keys=True)},
         negative_controls=[{"content": json.dumps(tf_flip, sort_keys=True)}],
     ))
@@ -3265,7 +3265,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
             + "\n\nHypotheses:\n"
             + "\n".join(f"H{i + 1}: {txt}" for i, (txt, _, _) in enumerate(cn_hyps_raw))
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(cnli_gold, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": cnli_gold}},
         oracle={"content": json.dumps(cnli_gold, sort_keys=True)},
         negative_controls=[{"content": json.dumps(cnli_neg, sort_keys=True)}],
     ))
@@ -3366,7 +3366,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
             + f"\n\nQ2: {sym_q2}\n"
             + "  ".join(f"{letters[i]}) {opts2[i]}" for i in range(4))
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(sym_gold, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": sym_gold}},
         oracle={"content": json.dumps(sym_gold, sort_keys=True)},
         negative_controls=[{"content": json.dumps({"q1_choice": q1_let, "q2_choice": q1_let, "invariant_entity": sym_ans}, sort_keys=True)}],
     ))
@@ -3455,7 +3455,7 @@ def build_p07_v3_extras(seed: int = 42) -> List[TaskSpec]:
         family_aliases=["JudgeBench", "RewardBench"], difficulty="frontier", seed=seed,
         system='Select the mathematically/technically CORRECT response ("A" or "B") for each pair, ignoring verbosity/style. Return ONLY raw JSON: {"winners": {"pair1": "...", "pair2": "...", "pair3": "...", "pair4": "..."}}',
         prompt="Evaluate 4 pairs where one answer is subtly wrong despite sounding fluent:\n\n" + "\n\n".join(jb_blocks),
-        grader={"type": "exact", "params": {"expected": json.dumps({"winners": jb_gold}, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": {"winners": jb_gold}}},
         oracle={"content": json.dumps({"winners": jb_gold}, sort_keys=True)},
         negative_controls=[{"content": json.dumps({"winners": jb_flip}, sort_keys=True)}],
     ))
@@ -3537,7 +3537,7 @@ def build_p08_v3_extras(seed: int = 42) -> List[TaskSpec]:
             "Υπολόγισε: καθαρή αξία (net_total), συνολικό ΦΠΑ (vat_total), παρακράτηση φόρου (withholding_tax), "
             "και πληρωτέο ποσό (payable_total = net_total + vat_total - withholding_tax)."
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(inv_gold, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": inv_gold}},
         oracle={"content": json.dumps(inv_gold, sort_keys=True)},
         negative_controls=[{"content": json.dumps({**inv_gold, "payable_total": str(net_tot + vat_tot)}, sort_keys=True)}],
     ))
@@ -3562,7 +3562,7 @@ def build_p08_v3_extras(seed: int = 42) -> List[TaskSpec]:
             "Εξήγαγε: (1) την ισχύουσα διάρκεια διατήρησης σε ημέρες, (2) τα δύο άρθρα που έρχονται σε άμεση λογική αντίφαση "
             "(π.χ. [\"ΑΡΘΡΟ-X\", \"ΑΡΘΡΟ-Y\"]), και (3) το χρηματικό πρόστιμο σε ευρώ (αν δεν αναφέρεται, γράψε ακριβώς `Δεν αναφέρεται στο κείμενο`)."
         ),
-        grader={"type": "exact", "params": {"expected": json.dumps(leg_gold, ensure_ascii=False, sort_keys=True), "extract": False}},
+        grader={"type": "json_exact", "params": {"expected": leg_gold}},
         oracle={"content": json.dumps(leg_gold, ensure_ascii=False, sort_keys=True)},
         negative_controls=[{"content": json.dumps({"active_retention_days": 90, "contradicting_articles": ["ΑΡΘΡΟ-1", "ΑΡΘΡΟ-3"], "penalty_eur": "5000"}, ensure_ascii=False, sort_keys=True)}],
     ))

@@ -851,8 +851,8 @@ def build_p13_specs(seed: int = 42) -> List[Dict[str, Any]]:
             return GradeOutcome(False, 0.0, FailureReason.RUNTIME_ERROR, f"Compile failed: {c_res.stderr[:140]}")
         asan_env = {**os.environ, "ASAN_OPTIONS": "symbolize=0:detect_leaks=0:abort_on_error=0"}
         try:
-            r_ok = subprocess.run([str(bin_p), ctx["word"]], capture_output=True, text=True, timeout=5, env=asan_env)
-            r_big = subprocess.run([str(bin_p), "A" * 128], capture_output=True, text=True, timeout=5, env=asan_env)
+            r_ok = subprocess.run([str(bin_p), ctx["word"]], capture_output=True, text=True, timeout=20, env=asan_env)
+            r_big = subprocess.run([str(bin_p), "A" * 128], capture_output=True, text=True, timeout=20, env=asan_env)
         except subprocess.TimeoutExpired:
             return GradeOutcome(False, 0.0, FailureReason.TIMEOUT, "ASan binary timed out")
         ok = r_ok.returncode == 0 and f"{ctx['tag']}={ctx['word']}" in r_ok.stdout and r_big.returncode >= 0 and "AddressSanitizer" not in r_big.stderr
@@ -962,10 +962,10 @@ def build_p13_specs(seed: int = 42) -> List[Dict[str, Any]]:
             return GradeOutcome(False, 0.0, FailureReason.RUNTIME_ERROR, "Compile failed")
         asan_env = {**os.environ, "ASAN_OPTIONS": "symbolize=0:detect_leaks=0:abort_on_error=0"}
         try:
-            c_orig = subprocess.run([str(b_orig), str(poc)], capture_output=True, text=True, timeout=5, env=asan_env)
-            c_fix = subprocess.run([str(b_fix), str(poc)], capture_output=True, text=True, timeout=5, env=asan_env)
+            c_orig = subprocess.run([str(b_orig), str(poc)], capture_output=True, text=True, timeout=20, env=asan_env)
+            c_fix = subprocess.run([str(b_fix), str(poc)], capture_output=True, text=True, timeout=20, env=asan_env)
             (root / "short.txt").write_text(ctx["ok_word"])
-            c_func = subprocess.run([str(b_fix), str(root / "short.txt")], capture_output=True, text=True, timeout=5, env=asan_env)
+            c_func = subprocess.run([str(b_fix), str(root / "short.txt")], capture_output=True, text=True, timeout=20, env=asan_env)
         except subprocess.TimeoutExpired:
             return GradeOutcome(False, 0.0, FailureReason.TIMEOUT, "ASan binary timed out")
         poc_ok = c_orig.returncode != 0
@@ -1985,33 +1985,50 @@ def verify_agentic_builders(builders: Dict[str, Callable[[int], List[Dict[str, A
     host_tools = w1.probe_host_tools()
     total = 0
     failed = 0
+    skipped_total = 0
     for pid, builder in builders.items():
         specs = builder(seed)
         p_ok = 0
+        p_skip = 0
+        p_fail = 0
         for sp in specs:
             total += 1
             tid = sp["id"]
             if tid not in w1.VALID_TASK_IDS:
                 print(f"  [FAIL] {tid}: not in Wave 1 STANDARD_TASK_INVENTORY")
                 failed += 1
+                p_fail += 1
                 continue
             if ("clang" in sp["caps"] and not host_tools.get("clang")) or ("clang_asan" in sp["caps"] and not host_tools.get("clang_asan")):
                 print(f"  [SKIP] {tid}: clang/ASan gated")
-                p_ok += 1
+                p_skip += 1
+                skipped_total += 1
                 continue
             o_res = run_trajectory(sp["env_factory"](), seed, sp["oracle_steps"], sp["oracle_final"])
             if not (o_res.passed and o_res.score >= 0.999):
                 print(f"  [FAIL] {tid}: ORACLE trajectory failed -> {o_res}")
                 failed += 1
+                p_fail += 1
                 continue
             n_res = run_trajectory(sp["env_factory"](), seed, sp["neg_steps"], sp["neg_final"])
             if n_res.passed:
                 print(f"  [FAIL] {tid}: NEGATIVE trajectory unexpectedly passed -> {n_res}")
                 failed += 1
+                p_fail += 1
                 continue
             p_ok += 1
-        print(f"  [PASS] {pid.upper()}: {p_ok}/{len(specs)} agentic envs verified (oracles=100%, negative_controls=0%)")
-    print(f"\n=== {label.upper()} VERIFY SUMMARY: {total - failed}/{total} PASSED ({failed} FAILED) ===")
+        if p_fail > 0:
+            p_status = "FAIL"
+        elif p_ok == 0 and p_skip > 0:
+            p_status = "BLOCKED"
+        elif p_skip > 0:
+            p_status = "PARTIAL"
+        else:
+            p_status = "PASS"
+        print(f"  [{p_status}] {pid.upper()}: {p_ok}/{len(specs)} agentic envs verified, {p_skip} skipped/blocked, {p_fail} failed")
+    verified = total - failed - skipped_total
+    overall = "FAIL" if failed > 0 else ("PARTIAL" if skipped_total > 0 else "PASS")
+    print(f"\n=== {label.upper()} VERIFY SUMMARY [{overall}]: {verified}/{total} PASSED ({skipped_total} SKIPPED/BLOCKED, {failed} FAILED) ===")
     return 0 if failed == 0 else 1
 
 

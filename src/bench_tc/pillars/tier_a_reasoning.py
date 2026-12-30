@@ -884,7 +884,7 @@ def _make_ruler_task(tid: str, target_tokens: int, seed: int, cap_req: str) -> T
         grader={"type": "exact", "params": {"expected": exp_ans}},
         oracle={"content": f"FINAL_ANSWER: {exp_ans}"},
         negative_controls=[{"content": f"FINAL_ANSWER: {code_a}:{old_b + val_c}"}],
-        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 360, "target_tokens": target_tokens},
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 360, "target_tokens": target_tokens, "needle_depth_pct": 58},
     )
 
 
@@ -978,6 +978,7 @@ def build_p06_longctx(seed: int = 42) -> List[TaskSpec]:
         grader={"type": "exact", "params": {"expected": person}},
         oracle={"content": f"FINAL_ANSWER: {person}"},
         negative_controls=[{"content": "FINAL_ANSWER: Nobody"}],
+        budgets={"max_tokens": 4096, "max_turns": 1, "wall_s": 300, "target_tokens": 16384, "needle_depth_pct": 50},
     ))
 
     # p06_longmem_01: Multi-session temporal knowledge update (~16K tokens)

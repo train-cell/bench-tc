@@ -663,7 +663,7 @@ def build_p09_specs(seed: int = 42) -> List[Dict[str, Any]]:
         app = root / ctx["bin_name"]
         if not app.exists():
             return GradeOutcome(False, 0.0, FailureReason.WRONG_ANSWER, f"Binary ./{ctx['bin_name']} not built")
-        r = subprocess.run([str(app)], capture_output=True, text=True, timeout=5)
+        r = subprocess.run([str(app)], capture_output=True, text=True, timeout=15)
         expected = f"{ctx['tag']}={ctx['tri']}"
         ok = r.returncode == 0 and r.stdout.strip() == expected
         return GradeOutcome(ok, 1.0 if ok else 0.0, FailureReason.NONE if ok else FailureReason.WRONG_ANSWER, f"stdout={r.stdout.strip()!r} exp={expected!r}")
