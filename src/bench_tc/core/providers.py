@@ -139,7 +139,7 @@ def call_anthropic_chat(
     max_tokens: int = 2048,
     timeout: float = 180.0,
     stream: bool = True,
-) -> Tuple[Dict[str, Any], float]:
+) -> Tuple[Dict[str, Any], Optional[float]]:
     """Call native Anthropic /v1/messages with true SSE streaming (falling back cleanly to JSON) + TTFT & ITL."""
     sys_prompt, ant_msgs = _openai_msgs_to_anthropic(messages)
     payload: Dict[str, Any] = {
@@ -209,9 +209,14 @@ def call_anthropic_chat(
                     idx = int(ev.get("index", 0))
                     delta = ev.get("delta") or {}
                     dt = delta.get("type")
-                    if dt in ("text_delta", "thinking_delta", "input_json_delta"):
+                    has_real = (
+                        (dt == "text_delta" and bool(delta.get("text")))
+                        or (dt == "thinking_delta" and bool(delta.get("thinking")))
+                        or (dt == "input_json_delta" and bool(delta.get("partial_json")))
+                    )
+                    if has_real:
                         if ttft is None:
-                            ttft = now - t0
+                            ttft = max(1e-5, now - t0)
                         chunk_times.append(now)
                     if dt == "text_delta":
                         text_parts.append(str(delta.get("text") or ""))
@@ -224,8 +229,6 @@ def call_anthropic_chat(
                     u = ev.get("usage") or {}
                     if u.get("output_tokens") is not None:
                         out_tok = int(u.get("output_tokens") or out_tok)
-            if ttft is None:
-                ttft = max(1e-5, time.perf_counter() - t0)
             tool_calls: List[Dict[str, Any]] = []
             for idx in sorted(tool_builders):
                 tb = tool_builders[idx]
@@ -246,9 +249,10 @@ def call_anthropic_chat(
                 "itl_ms": itl_ms,
                 "streamed": True,
                 "error": None,
-            }, max(1e-5, ttft)
+            }, ttft
         raw = json.loads(resp.read().decode("utf-8"))
-    ttft = max(1e-5, time.perf_counter() - t0)
+    # Non-streaming response: TTFT is unknown (NEVER masquerade E2E as TTFT!)
+    ttft = None
 
     text_parts = []
     think_parts = []
@@ -350,7 +354,7 @@ def call_gemini_chat(
     max_tokens: int = 2048,
     timeout: float = 180.0,
     stream: bool = True,
-) -> Tuple[Dict[str, Any], float]:
+) -> Tuple[Dict[str, Any], Optional[float]]:
     """Call native Google Gemini streamGenerateContent?alt=sse (with automatic non-streaming fallback) + TTFT & ITL."""
     sys_inst, contents = _openai_msgs_to_gemini(messages)
     payload: Dict[str, Any] = {
@@ -385,7 +389,7 @@ def call_gemini_chat(
             if p.get("thought") and p.get("text"):
                 think_acc.append(str(p["text"]))
                 got = True
-            elif "text" in p:
+            elif p.get("text"):
                 text_acc.append(str(p["text"]))
                 got = True
             elif "functionCall" in p:
@@ -440,10 +444,8 @@ def call_gemini_chat(
                 parts = ((cand.get("content") or {}).get("parts")) or []
                 if _consume_gemini_parts(parts, text_parts, think_parts, tool_calls):
                     if ttft is None:
-                        ttft = now - t0
+                        ttft = max(1e-5, now - t0)
                     chunk_times.append(now)
-            if ttft is None:
-                ttft = max(1e-5, time.perf_counter() - t0)
             itl_ms = [round((chunk_times[i] - chunk_times[i - 1]) * 1000.0, 2) for i in range(1, len(chunk_times))]
             fin = "length" if "MAX_TOKENS" in fr else ("tool_calls" if tool_calls else "stop")
             return {
@@ -459,9 +461,10 @@ def call_gemini_chat(
                 "itl_ms": itl_ms,
                 "streamed": True,
                 "error": None,
-            }, max(1e-5, ttft)
+            }, ttft
         raw = json.loads(resp.read().decode("utf-8"))
-    ttft = max(1e-5, time.perf_counter() - t0)
+    # Non-streaming response: TTFT is unknown (NEVER masquerade E2E as TTFT!)
+    ttft = None
 
     cand = ((raw.get("candidates") or [{}])[0]) or {}
     parts = ((cand.get("content") or {}).get("parts")) or []
@@ -571,7 +574,8 @@ def estimate_cost_usd(
     pricing = mc.get("pricing") or bc.get("pricing") or {}
     in_rate = float(pricing.get("input_per_1m_usd") or 0.0)
     out_rate = float(pricing.get("output_per_1m_usd") or 0.0)
-    cached_rate = float(pricing.get("cached_input_per_1m_usd") if pricing.get("cached_input_per_1m_usd") is not None else in_rate * 0.25)
+    raw_cached = pricing.get("cached_input_per_1m_usd")
+    cached_rate = float(raw_cached) if isinstance(raw_cached, (int, float)) else (in_rate * 0.25)
     uncached_in = max(0, int(prompt_tokens) - int(cached_tokens))
     cost = (uncached_in * in_rate + int(cached_tokens) * cached_rate + int(completion_tokens) * out_rate) / 1_000_000.0
     return round(cost, 6)
